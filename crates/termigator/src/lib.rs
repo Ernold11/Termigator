@@ -212,9 +212,10 @@ pub fn run() -> ExitCode {
     if cfg!(windows) || std::env::var_os("TERMIGATOR_ALT_MENU").is_some_and(|v| !v.is_empty()) {
         shell_qobj::qobject::install_alt_tap_menu();
     }
-    shell_qobj::qobject::apply_fixed_look(&QString::from(
-        preferences_qobj::configured_ui_theme(&startup.cfg).as_str(),
-    ));
+    shell_qobj::qobject::apply_fixed_look(
+        &QString::from(preferences_qobj::configured_ui_theme(&startup.cfg).as_str()),
+        &QString::from(preferences_qobj::configured_accent(&startup.cfg).as_str()),
+    );
     // Same rule as KDE applications: an explicit user choice of style wins.
     if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
         let available: Vec<String> = preferences_qobj::qobject::available_quick_styles()

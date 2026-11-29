@@ -309,3 +309,27 @@ fn background_opacity_and_blur_are_shown_and_stored_only_when_changed() {
     apply_values(&mut c, &draft);
     assert_eq!(page_values(&c)["background_opacity"], 30);
 }
+
+#[test]
+fn accent_follows_the_desktop_until_one_is_chosen() {
+    let mut c = cfg("{}");
+    let shown = page_values(&c);
+    assert_eq!(shown["accent_color"], "");
+    apply_values(&mut c, &shown);
+    assert_eq!(section(&c, "window").get("accent_color"), None);
+    let mut draft = page_values(&c);
+    draft["accent_color"] = json!(" #B875DC ");
+    apply_values(&mut c, &draft);
+    assert_eq!(configured_accent(&c), "#b875dc");
+    // A malformed colour changes nothing; "" goes back to the desktop's accent.
+    draft["accent_color"] = json!("purple");
+    apply_values(&mut c, &draft);
+    assert_eq!(configured_accent(&c), "#b875dc");
+    draft["accent_color"] = json!("");
+    apply_values(&mut c, &draft);
+    assert_eq!(configured_accent(&c), "");
+    assert_eq!(
+        configured_accent(&cfg("window: {accent_color: '#12345'}")),
+        ""
+    );
+}

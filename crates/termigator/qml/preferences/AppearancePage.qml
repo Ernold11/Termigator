@@ -1,4 +1,6 @@
 import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
@@ -113,6 +115,62 @@ PrefPage {
             }
         ]
         Kirigami.FormData.label: qsTr("Colours:")
+    }
+    // The accent: the desktop's (KDE's accent colour, the macOS / Windows one) or one chosen here.
+    RowLayout {
+        id: accentRow
+
+        readonly property string current: page.prefsWindow?.draft?.accent_color ?? ""
+
+        Kirigami.FormData.label: qsTr("Accent colour:")
+        Layout.fillWidth: true
+
+        QQC2.ComboBox {
+            id: accentMode
+
+            objectName: "accent_color"
+            Layout.fillWidth: true
+            model: [qsTr("Follow the desktop"), qsTr("Custom…")]
+            currentIndex: accentRow.current === "" ? 0 : 1
+            onActivated: index => {
+                if (index === 0)
+                    page.prefsWindow.edit("accent_color", "");
+                else
+                    accentRow.choose();
+                // A cancelled choice shows the stored state again.
+                currentIndex = Qt.binding(() => accentRow.current === "" ? 0 : 1);
+            }
+            Accessible.name: qsTr("Accent colour")
+        }
+        QQC2.Button {
+            visible: accentRow.current !== ""
+            onClicked: accentRow.choose()
+            Accessible.name: qsTr("Choose the accent colour")
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.text: accentRow.current
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            contentItem: Rectangle {
+                implicitWidth: Kirigami.Units.iconSizes.smallMedium * 2
+                implicitHeight: Kirigami.Units.iconSizes.smallMedium
+                radius: Kirigami.Units.cornerRadius
+                color: accentRow.current || "transparent"
+                border.color: Kirigami.Theme.textColor
+                border.width: 1
+            }
+        }
+
+        function choose() {
+            accentDialog.selectedColor = accentRow.current || Kirigami.Theme.highlightColor;
+            accentDialog.open();
+        }
+
+        ColorDialog {
+            id: accentDialog
+
+            title: qsTr("Accent colour")
+            onAccepted: page.prefsWindow.edit("accent_color", String(selectedColor))
+        }
     }
     PrefHint {
         objectName: "style_restart_hint"

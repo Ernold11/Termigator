@@ -32,7 +32,9 @@ void setAppIcon(const QString &assetsDir);
 // "auto" (follows the desktop's light/dark preference; a KDE Plasma session is left alone),
 // "light" or "dark". Everything is set in this process only, no environment variable, so the
 // shells and ssh started from here inherit nothing. Call right after the QApplication exists.
-void applyFixedLook(const QString &mode);
+// `accent`: "#rrggbb" chosen in Preferences, or "" for the desktop's accent (KDE's AccentColor,
+// the macOS / Windows accent); applied to the colour scheme as Plasma does.
+void applyFixedLook(const QString &mode, const QString &accent);
 
 // The config could not be loaded: a critical box with the error and a button that opens the
 // config folder, before the app quits (the files are left as they are).

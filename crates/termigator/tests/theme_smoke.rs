@@ -59,3 +59,39 @@ fn light_switches_to_dark_without_a_restart() {
 fn dark_switches_to_light_without_a_restart() {
     switch("dark", "light");
 }
+
+/// An accent chosen in Preferences is applied as Plasma applies one: the selection is the accent at
+/// 70 % over Breeze Dark's view background (#b875dc over 20,22,24 → 134,88,161, the value Plasma
+/// writes to kdeglobals for that accent), at once and stored.
+#[test]
+fn a_chosen_accent_colours_the_selection_like_plasma() {
+    let mut run = common::launch(
+        "theme-accent",
+        "window: {ui_theme: dark}\n",
+        &[
+            "--smoke-check=shell/ThemeSwitchCheck.qml",
+            "--switch-theme=dark",
+            "--accent=#B875DC",
+        ],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}, stderr:\n{log}");
+    assert!(log.contains("highlight #8658a1"), "{log}");
+    let saved = std::fs::read_to_string(run.config.join("config.yaml")).expect("config");
+    assert!(saved.contains("accent_color: '#b875dc'"), "{saved}");
+}
+
+/// In the ☰ menu a submenu's entry (Session, Tools, Settings, Help, More) asks for a small icon,
+/// in every style (it used to ask for the theme icon's natural size, larger in some sessions).
+#[test]
+fn hamburger_submenu_entries_ask_for_small_icons() {
+    for style in ["Fusion", "FluentWinUI3", "org.kde.desktop"] {
+        let log = common::run_check(
+            &format!("menu-icons-{style}"),
+            &format!("window: {{quick_style: {style}}}\n"),
+            "shell/MenuIconsCheck.qml",
+        );
+        assert!(log.contains("menu icons checked: "), "{style}: {log}");
+    }
+}

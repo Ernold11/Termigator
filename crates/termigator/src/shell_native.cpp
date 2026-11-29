@@ -2,7 +2,11 @@
 
 #include "termigator/src/shell_native.h"
 
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
+#include <QtCore/QTemporaryDir>
+#include <QtGui/QPalette>
 #include <QtCore/QSize>
 #include <QtCore/QStringList>
 #include <QtCore/QPointer>
@@ -263,16 +267,158 @@ static QString bundledShare()
     return QString();
 }
 
-void applyFixedLook(const QString &mode)
+// "r,g,b" of a colour scheme / kdeglobals entry; invalid for anything else.
+static QColor rgbEntry(const QString &value)
 {
+    const QStringList parts = value.split(QLatin1Char(','));
+    if (parts.size() != 3)
+        return QColor();
+    int rgb[3];
+    for (int i = 0; i < 3; ++i) {
+        bool ok = false;
+        rgb[i] = parts[i].trimmed().toInt(&ok);
+        if (!ok || rgb[i] < 0 || rgb[i] > 255)
+            return QColor();
+    }
+    return QColor(rgb[0], rgb[1], rgb[2]);
+}
+
+static QString rgbText(const QColor &c)
+{
+    return QStringLiteral("%1,%2,%3").arg(c.red()).arg(c.green()).arg(c.blue());
+}
+
+// Plasma's accent background: the accent at 70 % over `bg`, in integers as Plasma rounds.
+static QColor accentOver(const QColor &accent, const QColor &bg)
+{
+    return QColor((7 * accent.red() + 3 * bg.red()) / 10, (7 * accent.green() + 3 * bg.green()) / 10,
+                  (7 * accent.blue() + 3 * bg.blue()) / 10);
+}
+
+// `key=value` lines of an INI-style file by `[section]`, for the few entries read here.
+static QHash<QString, QString> iniEntries(const QString &text)
+{
+    QHash<QString, QString> entries;
+    QString section;
+    for (const QString &raw : text.split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']')))
+            section = line.mid(1, line.size() - 2);
+        else if (const qsizetype eq = line.indexOf(QLatin1Char('=')); eq > 0)
+            entries.insert(section + QLatin1Char('/') + line.left(eq).trimmed(), line.mid(eq + 1).trimmed());
+    }
+    return entries;
+}
+
+static QString fileText(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(f.readAll()) : QString();
+}
+
+// The desktop's accent: KDE's [General] AccentColor (kdeglobals); on macOS and Windows the
+// platform palette's. Invalid when there is none: the scheme then keeps its own.
+// shortcut: other Linux desktops (GNOME's accent through the settings portal) are not read.
+static QColor systemAccent(const QColor &platformAccent)
+{
+    const QString kdeglobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals"));
+    if (const QColor kde = rgbEntry(iniEntries(fileText(kdeglobals)).value(QStringLiteral("General/AccentColor"))); kde.isValid())
+        return kde;
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    return platformAccent;
+#else
+    Q_UNUSED(platformAccent);
+    return QColor();
+#endif
+}
+
+// `scheme` (a .colors file or kdeglobals) with Plasma's accent rules: focus, hover, active and
+// link decorations take the accent in every colour group, the selection background is the accent
+// over the view background (the button's alternate background over the button's), and text on the
+// selection stays light unless the selection is light.
+static QString withAccent(const QString &scheme, const QColor &accent)
+{
+    const QHash<QString, QString> entries = iniEntries(scheme);
+    const auto background = [&](const QString &group, const QColor &fallback) {
+        const QColor c = rgbEntry(entries.value(group + QStringLiteral("/BackgroundNormal")));
+        return c.isValid() ? c : fallback;
+    };
+    const QColor selection = accentOver(accent, background(QStringLiteral("Colors:View"), Qt::white));
+    const QColor buttonAlternate = accentOver(accent, background(QStringLiteral("Colors:Button"), Qt::white));
+    const QColor selectionText = qGray(selection.rgb()) > 160 ? QColor(35, 38, 41) : QColor(255, 255, 255);
+
+    QStringList lines = scheme.split(QLatin1Char('\n'));
+    QString section;
+    for (QString &line : lines) {
+        const QString t = line.trimmed();
+        if (t.startsWith(QLatin1Char('[')) && t.endsWith(QLatin1Char(']'))) {
+            section = t.mid(1, t.size() - 2);
+            continue;
+        }
+        const qsizetype eq = t.indexOf(QLatin1Char('='));
+        if (eq <= 0 || !section.startsWith(QLatin1String("Colors:")))
+            continue;
+        const QString key = t.left(eq).trimmed();
+        const bool isSelection = section == QLatin1String("Colors:Selection");
+        QColor value;
+        if (key == QLatin1String("DecorationFocus") || key == QLatin1String("DecorationHover")
+            || key == QLatin1String("ForegroundActive") || (key == QLatin1String("ForegroundLink") && !isSelection))
+            value = accent;
+        else if (isSelection && (key == QLatin1String("BackgroundNormal") || key == QLatin1String("BackgroundAlternate")))
+            value = selection;
+        else if (isSelection && (key == QLatin1String("ForegroundNormal") || key == QLatin1String("ForegroundInactive")))
+            value = selectionText;
+        else if (section == QLatin1String("Colors:Button") && key == QLatin1String("BackgroundAlternate"))
+            value = buttonAlternate;
+        if (value.isValid())
+            line = key + QLatin1Char('=') + rgbText(value);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+// A copy of `path` with `accent` (withAccent), in a folder removed when the app quits; `path` itself
+// when that fails. One file per scheme and accent: KSharedConfig caches a file by its path.
+static QString accentedScheme(const QString &path, const QColor &accent)
+{
+    static QTemporaryDir dir;
+    const QString text = fileText(path);
+    if (!dir.isValid() || text.isEmpty())
+        return path;
+    const QString out = dir.filePath(accent.name().mid(1) + QLatin1Char('-') + QFileInfo(path).fileName());
+    QFile f(out);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        return path;
+    f.write(withAccent(text, accent).toUtf8());
+    return out;
+}
+
+// Kirigami.Theme and the Qt palette read the same file; kdeglobals is ignored.
+static void useScheme(const QString &scheme)
+{
+    qApp->setProperty("KDE_COLOR_SCHEME_PATH", scheme);
+#if TERMIGATOR_HAVE_KCOLORSCHEME
+    qApp->setPalette(KColorScheme::createApplicationPalette(KSharedConfig::openConfig(scheme)));
+#endif
+}
+
+void applyFixedLook(const QString &mode, const QString &accentName)
+{
+    // The platform's own accent (macOS, Windows), read before any palette of ours replaces it.
+    static const QColor platformAccent = QGuiApplication::palette().color(QPalette::Accent);
+    const QColor chosen = accentName.isEmpty() ? QColor() : QColor(accentName);
     // FluentWinUI3 (and Fusion on Windows) take light or dark from the colour scheme, not from the
     // palette; Plasma's platform theme ignores the request, AppPalette covers the palette there.
     QGuiApplication::styleHints()->setColorScheme(mode == QLatin1String("dark") ? Qt::ColorScheme::Dark
                                                   : mode == QLatin1String("light") ? Qt::ColorScheme::Light
                                                                                    : Qt::ColorScheme::Unknown);
     const bool plasma = QApplication::style()->name().compare(QStringLiteral("breeze"), Qt::CaseInsensitive) == 0;
-    if (mode == QLatin1String("auto") && plasma)
+    if (mode == QLatin1String("auto") && plasma) {
+        // Plasma's own colours, its accent included; only an accent chosen here changes them.
+        const QString kdeglobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals"));
+        if (chosen.isValid() && !kdeglobals.isEmpty())
+            useScheme(accentedScheme(kdeglobals, chosen));
         return;
+    }
     const bool dark = mode == QLatin1String("dark")
         || (mode != QLatin1String("light") && QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark);
 
@@ -286,11 +432,9 @@ void applyFixedLook(const QString &mode)
     else
         scheme = QStandardPaths::locate(QStandardPaths::GenericDataLocation, file);
     if (!scheme.isEmpty()) {
-        // Kirigami.Theme and the Qt palette read the same file; kdeglobals is ignored.
-        qApp->setProperty("KDE_COLOR_SCHEME_PATH", scheme);
-#if TERMIGATOR_HAVE_KCOLORSCHEME
-        qApp->setPalette(KColorScheme::createApplicationPalette(KSharedConfig::openConfig(scheme)));
-#endif
+        // The accent chosen in Preferences, else the desktop's (Breeze's own blue without either).
+        const QColor accent = chosen.isValid() ? chosen : systemAccent(platformAccent);
+        useScheme(accent.isValid() ? accentedScheme(scheme, accent) : scheme);
     }
 
 #if TERMIGATOR_HAVE_BREEZE_ICONS

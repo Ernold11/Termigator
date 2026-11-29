@@ -147,36 +147,48 @@ PrefWindow {
                 activeFocusOnTab: true
                 currentIndex: 0
                 Accessible.name: qsTr("Pages")
+                // Other styles tint every icon one colour, which turns Breeze's coloured app icons
+                // into filled squares: their monochrome ones there.
                 model: [
                     {
                         "title": qsTr("Appearance"),
-                        "icon": "preferences-desktop-theme"
+                        "icon": "preferences-desktop-theme",
+                        "mono": "preferences-desktop-theme-global-symbolic"
                     },
                     {
                         "title": qsTr("Terminal"),
-                        "icon": "utilities-terminal"
+                        "icon": "utilities-terminal",
+                        "mono": "utilities-terminal-symbolic"
                     },
                     {
                         "title": qsTr("Clipboard"),
-                        "icon": "edit-paste"
+                        "icon": "edit-paste",
+                        "mono": "edit-paste-symbolic"
                     },
                     {
                         "title": qsTr("Logging"),
-                        "icon": "document-save"
+                        "icon": "document-save",
+                        "mono": "document-save-symbolic"
                     },
                     {
                         "title": qsTr("Connections"),
-                        "icon": "network-connect"
+                        "icon": "network-connect",
+                        "mono": "network-connect-symbolic"
                     },
                     {
                         "title": qsTr("Labels"),
-                        "icon": "preferences-desktop-color"
+                        "icon": "preferences-desktop-color",
+                        "mono": "color-management-symbolic"
                     },
                     {
                         "title": qsTr("Application"),
-                        "icon": "preferences-system"
+                        "icon": "preferences-system",
+                        "mono": "preferences-system-symbolic"
                     }
-                ]
+                ].map(p => ({
+                        "title": p.title,
+                        "icon": dlg.runningStyle.toLowerCase() === "org.kde.desktop" ? p.icon : p.mono
+                    }))
                 delegate: QQC2.ItemDelegate {
                     required property var modelData
                     required property int index

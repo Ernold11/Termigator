@@ -48,6 +48,23 @@ pub fn configured_ui_theme(cfg: &Value) -> String {
     }
 }
 
+/// `window.accent_color`: "#rrggbb" (lower case) chosen in Preferences, or "" (default) for the
+/// desktop's accent. Anything else counts as "".
+pub fn configured_accent(cfg: &Value) -> String {
+    accent_color(&text_of(section(cfg, "window"), "accent_color"))
+}
+
+/// `text` as "#rrggbb" in lower case, or "" when it is not such a colour.
+fn accent_color(text: &str) -> String {
+    let chosen = strip_space(text).to_lowercase();
+    let hex = chosen.strip_prefix('#').unwrap_or_default();
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        chosen
+    } else {
+        String::new()
+    }
+}
+
 /// The style to start with: the configured one when it is installed, else the default.
 pub fn startup_style(cfg: &Value, available: &[String]) -> String {
     let wanted = configured_style(cfg);
@@ -141,16 +158,20 @@ impl qobject::PreferencesController {
         let Some(draft) = crate::qml_json::value("apply", &draft.to_string()) else {
             return;
         };
-        let theme = with_app(|app| {
-            let before = configured_ui_theme(&app.cfg);
+        let look = with_app(|app| {
+            let before = (configured_ui_theme(&app.cfg), configured_accent(&app.cfg));
             apply_values(&mut app.cfg, &draft);
-            let after = configured_ui_theme(&app.cfg);
+            let after = (configured_ui_theme(&app.cfg), configured_accent(&app.cfg));
             (after != before).then_some(after)
         });
-        // Light / Dark take effect at once (palette, Breeze style, icon theme). Automatic inside a
-        // Plasma session keeps the look this process already has until a restart.
-        if let Some(theme) = theme {
-            crate::shell_qobj::qobject::apply_fixed_look(&QString::from(theme.as_str()));
+        // Light / Dark and the accent take effect at once (palette, Breeze style, icon theme).
+        // Automatic inside a Plasma session keeps the look this process already has until a
+        // restart, an accent chosen here aside.
+        if let Some((theme, accent)) = look {
+            crate::shell_qobj::qobject::apply_fixed_look(
+                &QString::from(theme.as_str()),
+                &QString::from(accent.as_str()),
+            );
         }
     }
 
@@ -241,6 +262,7 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
     );
     put("quick_style", json!(configured_style(cfg)));
     put("ui_theme", json!(configured_ui_theme(cfg)));
+    put("accent_color", json!(configured_accent(cfg)));
     put(
         "embedded_pyte_history",
         json!(number_of(
@@ -423,6 +445,12 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     let ui_theme = stripped("ui_theme");
     if !ui_theme.is_empty() && ui_theme != configured_ui_theme(cfg) {
         store(cfg, "window", "ui_theme", Value::Str(ui_theme));
+    }
+    // "" (the desktop's accent) is a choice too; a malformed colour changes nothing.
+    let typed = stripped("accent_color");
+    let accent = accent_color(&typed);
+    if (typed.is_empty() || !accent.is_empty()) && accent != configured_accent(cfg) {
+        store(cfg, "window", "accent_color", Value::Str(accent));
     }
     // Not in the defaults table: stored only when changed, like the style.
     let history_limit = num(quick_history::LIMIT_KEY, 0, quick_history::MAX_LIMIT as i64);

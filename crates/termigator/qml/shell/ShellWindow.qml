@@ -311,6 +311,26 @@ QQC2.ApplicationWindow {
 
     title: "Termigator"
     color: seeThrough ? "transparent" : palette.window
+    // While the terminals are see-through the window is transparent; the bars keep an opaque base
+    // whatever the style draws (FluentWinUI3's tool bars are see-through, over Mica on Windows).
+    background: Item {
+        visible: root.seeThrough
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: (root.menuBar && root.menuBar.visible ? root.menuBar.height : 0) + (root.header && root.header.visible ? root.header.height : 0)
+            color: root.palette.window
+        }
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: root.footer && root.footer.visible ? root.footer.height : 0
+            color: root.palette.window
+        }
+    }
     onXChanged: noteGeometry()
     onYChanged: noteGeometry()
     onWidthChanged: noteGeometry()

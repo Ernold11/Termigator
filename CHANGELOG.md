@@ -3,6 +3,19 @@
 All notable changes to Termigator. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Look
+
+- **Accent colour**: the window follows the desktop's accent (KDE's accent colour, the macOS / Windows
+  one) also with *Colours: Light / Dark* and outside Plasma, where it used to be Breeze's blue; Preferences →
+  Appearance → *Accent colour* can set another one. Applied as Plasma applies an accent.
+- With an interface style other than org.kde.desktop (Fusion, FluentWinUI3): the ☰ menu's Session, Tools,
+  Settings, Help and More entries no longer have larger icons than the rest, the pages of the settings window
+  have their icons (they were blank squares), and the tool bar and status bar no longer let the desktop show
+  through while the terminal background is see-through.
+- macOS (experimental): the Breeze style and 13 pt text, and shortcuts shown as ⌘⇧T.
+
 ## [0.4.1] - 2026-11-28
 
 Fixes from an audit of the embedded terminal.

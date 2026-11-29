@@ -1250,7 +1250,12 @@ FocusScope {
     Component {
         id: menuComponent
 
-        QQC2.Menu {}
+        // A submenu's entry takes its icon size from the Menu: unset, Fusion and FluentWinUI3 draw
+        // the theme icon at its natural size, larger than the other entries' 16 px.
+        QQC2.Menu {
+            icon.width: Kirigami.Units.iconSizes.small
+            icon.height: Kirigami.Units.iconSizes.small
+        }
     }
 
     Component {

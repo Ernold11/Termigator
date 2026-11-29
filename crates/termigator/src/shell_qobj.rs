@@ -68,7 +68,7 @@ pub mod qobject {
         #[rust_name = "set_app_icon"]
         fn setAppIcon(assets_dir: &QString);
         #[rust_name = "apply_fixed_look"]
-        fn applyFixedLook(mode: &QString);
+        fn applyFixedLook(mode: &QString, accent: &QString);
         #[rust_name = "startup_error"]
         fn startupError(text: &QString, folder: &QString);
         #[rust_name = "instance_not_responding"]

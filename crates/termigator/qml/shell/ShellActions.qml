@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import org.kde.kirigami as Kirigami
 
 // The action table (AppController.actionsJson, core/actions.rs) as QQC2 Actions, menus and
 // shortcuts: the single source for the menu bar, the toolbar and the window's keys (ADR-11).
@@ -193,7 +194,12 @@ Item {
     Component {
         id: menuComponent
 
-        QQC2.Menu {}
+        // A submenu's entry takes its icon size from the Menu: unset, Fusion and FluentWinUI3 draw
+        // the theme icon at its natural size, larger than the other entries' 16 px.
+        QQC2.Menu {
+            icon.width: Kirigami.Units.iconSizes.small
+            icon.height: Kirigami.Units.iconSizes.small
+        }
     }
 
     Component {
