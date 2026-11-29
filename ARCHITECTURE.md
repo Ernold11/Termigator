@@ -2,7 +2,8 @@
 
 Termigator is an SSH/RDP/VNC/telnet/serial launcher with an embedded terminal, built for KDE Plasma.
 It is written in Rust (edition 2024) with Qt 6 through cxx-qt 0.10, QML (Kirigami, QQC2
-`org.kde.desktop`) and KDE Frameworks 6. It runs on Linux and on Windows 11.
+`org.kde.desktop`) and KDE Frameworks 6. It runs on Linux and on Windows 11; macOS on Apple Silicon is
+experimental.
 
 ADR numbers in this document (ADR-n) are cited from code comments; keep them stable.
 
@@ -107,7 +108,7 @@ exactly because its C ABI is unstable). The bridge session draws from engine sna
 ```
  Rust: proc::pty::spawn(argv, env) --> Child + PTY        (bash -lc <cmd> | <shell> -l)
                                            |
-  Linux (descriptor mode):  C++ GhosttySession duplicates the master fd, reads it with a
+  Linux, macOS (descriptor): C++ GhosttySession duplicates the master fd, reads it with a
                             QSocketNotifier on the GUI thread
   Windows (feed mode):      a Rust reader thread reads ConPTY and feeds the session
                             (platform.rs: attach / detach / write)
@@ -159,7 +160,7 @@ names are `Vec<u8>` from listing through transfers and sync; QML sees only a row
 
 | Work | Where | Mechanism |
 |---|---|---|
-| Terminal I/O, tap to Rust | GUI thread (Linux) / reader thread feeding the session (Windows) | QSocketNotifier + synchronous Rust call / feed threads |
+| Terminal I/O, tap to Rust | GUI thread (Linux, macOS) / reader thread feeding the session (Windows) | QSocketNotifier + synchronous Rust call / feed threads |
 | Session liveness, reconnect, startup commands | GUI thread | QTimer driven by `session_state` (clock injected in tests) |
 | ssh listing, mkdir/rename/delete/chmod | worker thread | `proc::runner` (killable, timeout) -> `CxxQtThread::queue` |
 | scp/sftp transfers | one thread per transfer (parallelism limit 2) | `proc::transfer` under a pty -> progress events |
@@ -233,17 +234,19 @@ Core never uses `cfg` in domain code. `crates/termigator-core/src/platform/{mod,
 exposes free functions (executable/readable checks, `PATH` lookup, current user and home, private
 file/dir creation and permissions, uid/ownership checks, process groups and termination,
 OS-string/bytes conversion, IPC endpoint detection, file locking, ...). `unix.rs` implements them
-with POSIX calls; `windows.rs` implements them with Windows equivalents or reports "unsupported"
-where there is none. The core must compile for Windows (`cargo check -p termigator-core --target
-x86_64-pc-windows-msvc`).
+with POSIX calls (Linux and macOS); `windows.rs` implements them with Windows equivalents or reports
+"unsupported" where there is none. The core must compile for Windows and macOS (`cargo check -p
+termigator-core --target x86_64-pc-windows-msvc`, `--target aarch64-apple-darwin`).
 
-| | Linux | Windows 11 |
-|---|---|---|
-| Qt/KF6 | system packages | KDE Craft |
-| PTY | Unix pty; bridge reads the master fd | ConPTY; Rust reader thread feeds the bridge ("feed mode") |
-| RDP | FreeRDP | `mstsc.exe` with a temporary `.rdp` file (`rdp_windows.rs`) |
-| Global shortcut | KGlobalAccel | not available |
-| Packaging | deb, bundled deb, AppImage, Arch package | Inno Setup installer |
+| | Linux | Windows 11 | macOS (Apple Silicon, experimental) |
+|---|---|---|---|
+| Qt/KF6 | system packages | KDE Craft | KDE Craft |
+| PTY | Unix pty; bridge reads the master fd | ConPTY; Rust reader thread feeds the bridge ("feed mode") | as on Linux |
+| SSH password | `sshpass -e` (askpass helper through a jump host) | askpass helper | askpass helper |
+| RDP | FreeRDP | `mstsc.exe` with a temporary `.rdp` file (`rdp_windows.rs`) | FreeRDP (Homebrew) |
+| Global shortcut | KGlobalAccel | not available | not available |
+| External terminal | `launch.template` (Konsole) | not available | not available |
+| Packaging | deb, bundled deb, AppImage, Arch package, Fedora RPM | Inno Setup installer | `.app` in a DMG |
 
 Packaging scripts live in `scripts/` and `packaging/`:
 
@@ -252,6 +255,12 @@ Packaging scripts live in `scripts/` and `packaging/`:
 - `scripts/make-appimage.sh` builds an AppImage; `scripts/test-appimage-distros.sh` checks it in
   containers of several distributions.
 - `scripts/make-arch.sh` builds with `packaging/arch/PKGBUILD` in an Arch container.
+- `scripts/make-rpm.sh` builds with `packaging/fedora/termigator.spec` in a Fedora 45 container.
+- `scripts/make-macos.sh` builds `Termigator.app` and a DMG on macOS with KDE Craft (`packaging/macos/`);
+  `.github/workflows/release.yml` runs it on GitHub's macOS runners.
+- `.github/workflows/release.yml`, on a tag `v*`, runs these scripts (but the Windows one) on GitHub's runners
+  and puts the packages, the sources archives and `SHA256SUMS` in a draft Release; the Windows installer
+  is built on Windows and added by hand.
 - `scripts/make-windows-installer.ps1` stages the app and runs Inno Setup on
   `packaging/windows/termigator.iss`.
 - `scripts/fetch-ghostty.sh` fetches libghostty-vt into a local cache so builds work offline.

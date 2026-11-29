@@ -17,7 +17,7 @@ param(
     # Folder with color-schemes\Breeze{Light,Dark}.colors, fonts\*.ttf and icons\breeze-dark.rcc
     # (scripts/windows-share.sh).
     [Parameter(Mandatory = $true)][string]$Share,
-    [string]$Out = "dist\windows",
+    [string]$Out = "target\windows",
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [switch]$SkipBuild
 )

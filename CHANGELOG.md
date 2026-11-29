@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### macOS (experimental)
+
+- **Termigator runs on macOS 13+ on Apple Silicon**: `Termigator-<version>-macos-arm64.dmg` with its own Qt,
+  KF6 and the Breeze style (from KDE Craft), the same look as on Linux. Built and started on GitHub's macOS
+  runners; not yet tested by people on a Mac — reports welcome. Ad-hoc signed, not notarized: the first time,
+  right-click the app → Open.
+- The embedded terminal, SSH (saved passwords through the built-in askpass helper, no `sshpass`), SFTP and the
+  Files panel, tunnels, telnet and serial work as on Linux; the core's tests pass on macOS.
+- The Control key works as Control in the terminal (Ctrl+C, Ctrl+R); the app's shortcuts use ⌘ and are shown
+  the macOS way (⌘⇧T). Started from Finder or the Dock, Termigator still finds Homebrew's tools (FreeRDP,
+  TigerVNC, picocom).
+- Not on macOS: the external-terminal mode, the global show / hide shortcut and the Remmina import.
+
 ### Packages
 
 - **Fedora 45**: a native package (`termigator-<version>-1.fc45.x86_64.rpm`, `scripts/make-rpm.sh`) on
@@ -19,7 +32,6 @@ versions follow [Semantic Versioning](https://semver.org/).
   Settings, Help and More entries no longer have larger icons than the rest, the pages of the settings window
   have their icons (they were blank squares), and the tool bar and status bar no longer let the desktop show
   through while the terminal background is see-through.
-- macOS (experimental): the Breeze style and 13 pt text, and shortcuts shown as ⌘⇧T.
 
 ## [0.4.1] - 2026-11-28
 

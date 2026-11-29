@@ -134,8 +134,8 @@ jobs:
       - name: Tests (termigator-core)
         run: cargo test -p termigator-core
 
-  # The core (no Qt) on macOS, Apple Silicon. The app itself (KDE Craft, .app, DMG) is built by
-  # hand: .github/workflows/macos.yml.
+  # The core (no Qt) on macOS, Apple Silicon. The app itself (KDE Craft, .app, DMG) is built
+  # with the other packages: .github/workflows/release.yml.
   macos-core:
     runs-on: macos-latest
     steps:

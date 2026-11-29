@@ -5,8 +5,10 @@ in `CONTRIBUTING.md`; the architecture and its decisions (ADR-n, cited in code c
 `ARCHITECTURE.md`.
 
 Termigator is an SSH / RDP / VNC / telnet / serial launcher with an embedded terminal for KDE: Rust
-(edition 2024, 1.99+), Qt 6.10+ through cxx-qt 0.10 (pinned `=0.10.0`), QML, KF6. Linux and Windows 11.
-CI (`.github/workflows/ci.yml`) runs the Linux checks and the core on Windows; run the checks below locally before pushing.
+(edition 2024, 1.99+), Qt 6.10+ through cxx-qt 0.10 (pinned `=0.10.0`), QML, KF6. Linux, Windows 11 and, experimental,
+macOS on Apple Silicon. CI (`.github/workflows/ci.yml`) runs the Linux checks and the core on Windows and macOS;
+`.github/workflows/release.yml` (a tag `v*`) builds every package but the Windows installer, smoke-tests them
+and makes a draft GitHub Release. Run the checks below locally before pushing.
 
 ## Commands
 
@@ -23,12 +25,14 @@ scripts/qmllint.sh                          # ratchet against scripts/qmllint.ba
 scripts/secret-audit.sh                     # heuristics + optional gitleaks (.gitleaks.toml)
 cargo deny check                            # licences, advisories, sources
 cargo check -p termigator-core --target x86_64-pc-windows-msvc  # core must build for Windows
+cargo check -p termigator-core --target aarch64-apple-darwin    # and for macOS
 ./run-termigator.sh                         # cargo run --release -p termigator; log in /tmp/termigator.log
 ```
 
 Packages: `scripts/make-deb.sh` (podman/docker; `--bundled` for Mint 22.x / Ubuntu 24.04),
-`scripts/make-arch.sh`, `scripts/make-appimage.sh`, `scripts/make-windows-installer.ps1` (on Windows
-with KDE Craft), `./install.sh` (last commit, for the current user), `scripts/release-assets.sh`
+`scripts/make-arch.sh`, `scripts/make-rpm.sh` (Fedora 45), `scripts/make-appimage.sh`,
+`scripts/make-windows-installer.ps1` (on Windows with KDE Craft), `scripts/make-macos.sh` (on macOS with KDE
+Craft, or the `release.yml` workflow), `./install.sh` (last commit, for the current user), `scripts/release-assets.sh`
 (packages of one commit + `SHA256SUMS` for a GitHub Release).
 
 ## Lints
@@ -54,7 +58,7 @@ Three crates, dependencies only downward:
   core controllers, data to QML as properties / signals / JSON (`qml_json.rs` logs bad JSON), and
   `src/*_native.{h,cpp}` wrappers for Qt APIs outside cxx-qt-lib, without business logic.
 
-Terminal I/O: Rust creates the PTY. On Linux the C++ side reads the descriptor; on Windows (ConPTY) a
+Terminal I/O: Rust creates the PTY. On Linux and macOS the C++ side reads the descriptor; on Windows (ConPTY) a
 Rust reader thread feeds the bytes in ("feed mode", `crates/termigator/src/platform.rs`). A tap sends
 the output to Rust too (session log, asciicast, OSC 7, distro detection). A session belongs to its tab
 controller; QML views are disposable, so split / detach attach a new view to the existing session.
@@ -69,7 +73,7 @@ controller; QML views are disposable, so split / detach attach a new view to the
 
 ## Configuration
 
-User config: `~/.config/termigator/` (Windows: `%APPDATA%\termigator`; override with
+User config: `~/.config/termigator/` (also on macOS; Windows: `%APPDATA%\termigator`; override with
 `TERMIGATOR_CONFIG_DIR`) with `config.yaml` and `session.yaml`; templates in `config/*.example.yaml`.
 Never commit a real configuration.
 

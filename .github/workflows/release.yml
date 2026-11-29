@@ -1,0 +1,219 @@
+# Release packages: every package except the Windows installer (built on a Windows machine with
+# scripts/make-windows-installer.ps1 and added by hand), each from this commit with the same scripts
+# as on a workstation, each smoke-tested in a clean container; then a DRAFT GitHub Release with the
+# packages, the sources archives and SHA256SUMS. Nothing is published: the draft is visible to the
+# repository's writers only until someone presses Publish. The jobs' artifacts (packages, start-up
+# screenshots) stay on the run too.
+#
+# A tag v<version> (Cargo.toml's version) makes the draft of that tag, with the clean package names
+# and the notes of its CHANGELOG section. A push to the working branch below makes a TEST draft
+# ("test-<run>", Unreleased notes, +git package names) to delete after a look.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [agent_macos]
+  workflow_dispatch:
+
+# Read-only, except the last job, which creates the draft.
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: deb-ubuntu
+            run: scripts/make-deb.sh
+          - name: bundled-appimage # Mint 22.x / Ubuntu 24.04 .deb, AppImage, linux-sources.tar
+            run: scripts/make-deb.sh --appimage
+          - name: arch
+            run: scripts/make-arch.sh
+          - name: fedora
+            run: JOBS=4 scripts/make-rpm.sh
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # The bundled tree, its sources (~1 GB) and the containers need more room than the image leaves.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # All history and tags: a build of the tag v<version> gets the clean package version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Build and smoke-test
+        run: ${{ matrix.run }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pkg-${{ matrix.name }}
+          if-no-files-found: ignore
+          path: |
+            target/deb/*.deb
+            target/deb/*-sources.tar
+            target/deb/smoke-*.png
+            target/appimage/*.AppImage
+            target/arch/*.pkg.tar.zst
+            target/arch/smoke-*.png
+            target/fedora/*.rpm
+            target/fedora/smoke-*.png
+
+  # macOS: Termigator.app in a DMG (ad-hoc signed, not notarized) for Apple Silicon, with KDE Craft's
+  # Qt 6 / KF6 as on Windows (scripts/make-macos.sh), started from the DMG on Cocoa and offscreen.
+  # The Breeze colour schemes, fonts and dark icons the app carries (Craft has none of them).
+  macos-share:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      # The data (Breeze, fonts, rcc) and the packages whose licence texts the DMG carries. The image
+      # skips usr/share/doc (NoExtract), where some licence files link to (xz): extract it, and
+      # install without --needed so what the image already has is reinstalled with it.
+      - name: System packages
+        run: |
+          sed -i '/^NoExtract.*usr\/share\/doc/d' /etc/pacman.conf
+          pacman -Syu --noconfirm nodejs git curl python licenses \
+            qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style karchive kcolorscheme kconfig kcoreaddons \
+            kguiaddons ki18n kiconthemes kwidgetsaddons sonnet breeze breeze-icons noto-fonts ttf-hack \
+            icu freetype2 harfbuzz brotli bzip2 gettext libjpeg-turbo openssl xz libpng pcre2 zlib zstd libb2 \
+            glib2 libffi sqlite libxml2 kauth fftw kconfigwidgets kwindowsystem knotifications
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: share data and licence texts
+        run: scripts/windows-share.sh share --macos
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: share
+          path: share
+
+  macos:
+    needs: macos-share
+    strategy:
+      fail-fast: false
+      # Apple Silicon only: no Intel builds (and Craft's x86_64 cache ships an arm64-only 7zz).
+      matrix:
+        runner: [macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain (pinned, as in CI)
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+
+      # Binary cache (files.kde.org/craft): Qt, Kirigami and the style come prebuilt. The runner
+      # image has the Android SDK and NDK set, and with both Craft picks an Android ABI.
+      - name: KDE Craft (Qt 6, Kirigami, qqc2-desktop-style)
+        run: |
+          unset ANDROID_SDK_ROOT ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK_LATEST_HOME ANDROID_HOME
+          curl -fsSL -o "$RUNNER_TEMP/CraftBootstrap.py" \
+            https://invent.kde.org/packaging/craft/-/raw/master/setup/CraftBootstrap.py
+          python3 "$RUNNER_TEMP/CraftBootstrap.py" --prefix "$HOME/CraftRoot" --use-defaults
+          source "$HOME/CraftRoot/craft/craftenv.sh"
+          grep -E '^ABI *= *macos-' "$HOME/CraftRoot/etc/CraftSettings.ini" # stop early on a wrong ABI
+          # qttools: macdeployqt (Qt 6 moved it out of qtbase).
+          # kde/plasma/breeze: the Breeze widget style, so the app looks as on Linux.
+          craft -i libs/qt6/qttools kirigami qqc2-desktop-style kcolorscheme kiconthemes breeze-icons kde/plasma/breeze
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: share
+          path: share
+
+      # Without the Android variables here too: make-macos.sh runs `craft --fetch` for the sources.
+      - name: Termigator.app + DMG
+        run: |
+          unset ANDROID_SDK_ROOT ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK_LATEST_HOME ANDROID_HOME
+          SHARE="$PWD/share" CRAFT_ROOT="$HOME/CraftRoot" scripts/make-macos.sh # -> target/macos, as on a Mac
+
+      # The app from the DMG starts and draws its main window, saved by LookCheck itself: offscreen,
+      # then on Cocoa (a real window in the runner's desktop session).
+      - name: Start-up check (LookCheck, offscreen and Cocoa)
+        timeout-minutes: 10
+        run: |
+          hdiutil attach target/macos/*.dmg -mountpoint /Volumes/tg -nobrowse
+          look() {
+            local cfg
+            cfg=$(mktemp -d)
+            TERMIGATOR_CONFIG_DIR="$cfg" TERMIGATOR_CONTROL_SOCKET="$cfg/s.sock" \
+              TERMIGATOR_SMOKE_TEST="$PWD/target/macos/look-$1-${{ matrix.runner }}.png" \
+              /Volumes/tg/Termigator.app/Contents/MacOS/termigator --smoke-check=shell/LookCheck.qml
+            test -s "target/macos/look-$1-${{ matrix.runner }}.png"
+          }
+          QT_QPA_PLATFORM=offscreen look offscreen
+          look cocoa
+          hdiutil detach /Volumes/tg
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pkg-macos-${{ matrix.runner }}
+          path: |
+            target/macos/*.dmg
+            target/macos/*-sources.tar
+            target/macos/*.sha256
+            target/macos/look-*.png
+
+  draft:
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Only for Cargo.toml and CHANGELOG.md; no third-party action runs with the write token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pkg-*
+          path: built
+          merge-multiple: true
+
+      - name: Release files, SHA256SUMS and notes
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir rel
+          # Artifacts keep their folders below target/ (deb/, arch/, ...): look in all of them.
+          find built -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' -o -name '*.rpm' \
+            -o -name '*.dmg' -o -name '*-sources.tar' \) -exec cp {} rel/ \;
+          # The AppImage carries no version in its name (as scripts/release-assets.sh names it).
+          if [ -e rel/Termigator-x86_64.AppImage ]; then
+            mv rel/Termigator-x86_64.AppImage "rel/Termigator-$ver-x86_64.AppImage"
+          fi
+          (cd rel && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then section="$ver"; else section="Unreleased"; fi
+          {
+            awk -v s="## [$section]" 'index($0, s) == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md
+            echo
+            echo "The Windows installer (termigator-$ver-setup.exe) and its sources archive are built on Windows and"
+            echo "added to this draft by hand, with a SHA256SUMS that lists them too."
+            echo
+            echo "Check a download against SHA256SUMS: \`sha256sum -c SHA256SUMS --ignore-missing\`."
+          } >notes.md
+          cat notes.md
+          ls -la rel
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh release create "$GITHUB_REF_NAME" rel/* --draft --verify-tag \
+              --title "Termigator ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          else
+            gh release create "test-$GITHUB_RUN_NUMBER" rel/* --draft --target "$GITHUB_SHA" \
+              --title "TEST build ${GITHUB_SHA::7} — delete me" --notes-file notes.md
+          fi

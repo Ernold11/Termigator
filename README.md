@@ -8,7 +8,9 @@ file sidebar, tunnels, and RDP / VNC / telnet / serial launching. Written in Rus
 QML, KF6).
 
 **Platform:** Linux (developed and tested on KDE Plasma 6; other desktops work with the KDE
-frameworks installed) and Windows 11 x64 (installer with its own Qt and KF6; tested on Windows 11).
+frameworks installed), Windows 11 x64 (installer with its own Qt and KF6; tested on Windows 11) and,
+experimental, macOS 13+ on Apple Silicon (a DMG with its own Qt and KF6; built and started on GitHub's
+macOS runners, not yet tested by people on a Mac).
 
 ![Host tree with labels and a split terminal](assets/screenshots/hosts.png)
 
@@ -47,7 +49,8 @@ frameworks installed) and Windows 11 x64 (installer with its own Qt and KF6; tes
 - **Window:** the menu bar is hidden by default and its menus sit behind the toolbar's **☰**, laid out as
   in KDE applications; `Ctrl+Shift+M` shows the menu bar (as in Konsole), and on Windows a lone `Alt`
   does too. The status bar summarises the side panel's tab in front (hosts or files) and hides with it.
-- **Desktop integration:** KDE look and feel (identical look elsewhere), global show / hide through
+- **Desktop integration:** KDE look and feel (identical look elsewhere), with the desktop's accent colour or
+  one you pick (Settings → Appearance), global show / hide through
   `termigator --toggle` (bind it in System Settings → Shortcuts), `termigator --show`. With the tray
   icon on, closing the window asks whether to hide it in the tray or exit (the answer can be remembered).
   One instance per user: starting Termigator again brings the running window forward, also from the
@@ -69,10 +72,11 @@ Ready-made packages are attached to each [GitHub release](https://github.com/Ern
 | `termigator-<version>-1-x86_64.pkg.tar.zst` | Arch Linux |
 | `termigator-<version>-1.fc45.x86_64.rpm` | Fedora 45 (uses the system's Qt 6 and KF6) |
 | `termigator-<version>-setup.exe` | Windows 11 x64 (not signed, so SmartScreen asks before the first start) |
+| `Termigator-<version>-macos-arm64.dmg` | macOS 13+ on Apple Silicon, experimental (not notarized: the first time, right-click the app → Open) |
 
 Check the download against `SHA256SUMS` from the same release (`sha256sum -c SHA256SUMS --ignore-missing`).
-The `*-sources.tar` files there are the sources of the libraries the AppImage, the Mint package and the
-Windows installer carry.
+The `*-sources.tar` files there are the sources of the libraries the AppImage, the Mint package, the
+Windows installer and the macOS DMG carry.
 
 ```bash
 sudo apt install ./termigator_*_ubuntu26.04_amd64.deb    # Ubuntu 26.04 (or the mint22.3 file on Mint)
@@ -141,20 +145,21 @@ scripts/windows-share.sh share            # on Linux; copy the share folder to t
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\make-windows-installer.ps1 -Share C:\path\to\share
-# -> dist\windows\termigator-<version>-setup.exe
+# -> target\windows\termigator-<version>-setup.exe (+ its sources archive)
 ```
 
 **macOS (Apple Silicon) — experimental, not yet tested on a Mac** (`Termigator-<version>-macos-arm64.dmg`,
 ad-hoc signed and not notarized, so macOS asks before the first start: right-click → Open). Built like the
 Windows installer, with Qt and KF6 from [KDE Craft](https://community.kde.org/Craft) (`qttools`, `kirigami`,
-`qqc2-desktop-style`, `kcolorscheme`, `kiconthemes`, `breeze-icons`), Rust and the Xcode command line tools;
+`qqc2-desktop-style`, `kcolorscheme`, `kiconthemes`, `breeze-icons`, `kde/plasma/breeze`), Rust and the Xcode
+command line tools;
 the colour schemes, fonts, dark icons and licence texts come from an Arch Linux machine as for Windows. The configuration lives
-in `~/.config/termigator`, as on Linux. `.github/workflows/macos.yml` builds the DMG on GitHub's runners.
+in `~/.config/termigator`, as on Linux. `.github/workflows/release.yml` builds the DMG on GitHub's runners.
 
 ```bash
 scripts/windows-share.sh share --macos                         # on Arch Linux; copy share to the Mac
 SHARE=/path/to/share CRAFT_ROOT=~/CraftRoot scripts/make-macos.sh  # on macOS
-# -> target/macos/Termigator-<version>-macos-<arch>.dmg
+# -> target/macos/Termigator-<version>-macos-arm64.dmg (+ its sources archive)
 ```
 
 **From source** (builds the last commit and installs it for your user; `--uninstall` removes it):
@@ -224,8 +229,8 @@ agent (`ssh-add`).
 - **"Termigator cannot start: the configuration could not be read."** `config.yaml` or `session.yaml`
   has a YAML error; the window names the file and line. Fix or move the file (**Open folder**), then start
   again. Nothing is changed or overwritten.
-- **"Password is set but sshpass is not in PATH".** Install `sshpass` (Linux) or use an SSH key. Windows needs
-  no `sshpass`.
+- **"Password is set but sshpass is not in PATH".** Install `sshpass` (Linux) or use an SSH key. Windows and
+  macOS need no `sshpass`.
 - **The Files panel or the connection test fails with a passphrase-protected key.** Only the terminal can
   ask for a passphrase; background connections cannot. Add the key to your agent (`ssh-add`, or
   **Tools → SSH keys… → Add to agent**).
