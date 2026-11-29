@@ -67,6 +67,7 @@ Ready-made packages are attached to each [GitHub release](https://github.com/Ern
 | `termigator_<version>_mint22.3_amd64.deb` | Linux Mint 22.x, Ubuntu 24.04 (carries its own Qt and KF6 in `/opt/termigator`) |
 | `Termigator-<version>-x86_64.AppImage` | other distributions (needs FUSE 2) |
 | `termigator-<version>-1-x86_64.pkg.tar.zst` | Arch Linux |
+| `termigator-<version>-1.fc45.x86_64.rpm` | Fedora 45 (uses the system's Qt 6 and KF6) |
 | `termigator-<version>-setup.exe` | Windows 11 x64 (not signed, so SmartScreen asks before the first start) |
 
 Check the download against `SHA256SUMS` from the same release (`sha256sum -c SHA256SUMS --ignore-missing`).
@@ -76,6 +77,7 @@ Windows installer carry.
 ```bash
 sudo apt install ./termigator_*_ubuntu26.04_amd64.deb    # Ubuntu 26.04 (or the mint22.3 file on Mint)
 sudo pacman -U termigator-*-x86_64.pkg.tar.zst           # Arch Linux
+sudo dnf install ./termigator-*.fc45.x86_64.rpm          # Fedora 45
 chmod +x Termigator-*-x86_64.AppImage && ./Termigator-*-x86_64.AppImage
 ```
 
@@ -116,6 +118,14 @@ archlinux container (podman or docker), then installed and smoke-tested in a cle
 ```bash
 scripts/make-arch.sh                      # target/arch/termigator-<version>-1-x86_64.pkg.tar.zst
 sudo pacman -U target/arch/termigator-*-x86_64.pkg.tar.zst
+```
+
+**Fedora 45 — native package.** The same from `packaging/fedora/termigator.spec` in a Fedora 45 container
+(Qt 6, KF6 and Rust from Fedora, Zig 0.17 pinned); `dnf` pulls in Kirigami and the rest on install:
+
+```bash
+scripts/make-rpm.sh                       # target/fedora/termigator-<version>-<release>.fc45.x86_64.rpm
+sudo dnf install ./target/fedora/termigator-*.fc45.x86_64.rpm
 ```
 
 **Windows 11 — installer** (`termigator-<version>-setup.exe`; for the current user without administrator
@@ -181,8 +191,8 @@ Layout:
 | `crates/termigator-term-bridge/` | Qt view and session objects (cxx) on the Ghostty engine in Rust. |
 | `config/*.example.yaml` | Configuration templates. |
 | `compat/` | Golden JSON files and tools used by the tests. |
-| `packaging/` | Arch `PKGBUILD`, the Windows installer script (Inno Setup) and the macOS `Info.plist` / entitlements. |
-| `scripts/` | Packaging (`make-deb.sh`, `make-appimage.sh`, `install-appimage.sh`, `make-arch.sh`, `make-windows-installer.ps1`), distro checks, qmllint. |
+| `packaging/` | Arch `PKGBUILD`, the Fedora `termigator.spec`, the Windows installer script (Inno Setup) and the macOS `Info.plist` / entitlements. |
+| `scripts/` | Packaging (`make-deb.sh`, `make-appimage.sh`, `install-appimage.sh`, `make-arch.sh`, `make-rpm.sh`, `make-windows-installer.ps1`, `make-macos.sh`), distro checks, qmllint. |
 
 ## Configuration
 

@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Packages
+
+- **Fedora 45**: a native package (`termigator-<version>-1.fc45.x86_64.rpm`, `scripts/make-rpm.sh`) on
+  Fedora's own Qt 6 and KF6.
+
 ### Look
 
 - **Accent colour**: the window follows the desktop's accent (KDE's accent colour, the macOS / Windows

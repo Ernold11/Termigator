@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Collects the packages of one commit into target/release/<version>/ with SHA256SUMS, ready to
 # attach to a GitHub Release. Build them first, all from the same commit:
-#   scripts/make-deb.sh, scripts/make-deb.sh --bundled, scripts/make-arch.sh,
+#   scripts/make-deb.sh, scripts/make-deb.sh --bundled, scripts/make-arch.sh, scripts/make-rpm.sh,
 #   scripts/make-deb.sh --appimage (or make-appimage.sh), and the Windows installer copied to
 #   target/windows/ (scripts/make-windows-installer.ps1 on Windows), with the sources archives they
 #   write (target/deb/termigator-<v>-linux-sources.tar, target/windows/termigator-<v>-windows-sources.tar:
 #   the bundled LGPL / GPL libraries' sources must be published next to the binaries).
-# HEAD must be the release tag v<version>: the .deb and Arch builds of that tag carry the clean version
+# HEAD must be the release tag v<version>: the .deb, Arch and Fedora builds of that tag carry the clean version
 # (others are named +git<commit>). The AppImage, the Windows installer and the sources archives carry no
 # version source in their names, so the script lists their dates for you to check.
 set -euo pipefail
@@ -26,6 +26,7 @@ take() { [[ -f $1 ]] || die "missing $1 (build it from $rev first)"; cp "$1" "$o
 take "target/deb/termigator_${ver}_ubuntu26.04_amd64.deb" "termigator_${ver}_ubuntu26.04_amd64.deb"
 take "target/deb/termigator_${ver}_mint22.3_amd64.deb" "termigator_${ver}_mint22.3_amd64.deb"
 take "target/arch/termigator-${ver}-1-x86_64.pkg.tar.zst" "termigator-${ver}-1-x86_64.pkg.tar.zst"
+take "target/fedora/termigator-${ver}-1.fc45.x86_64.rpm" "termigator-${ver}-1.fc45.x86_64.rpm"
 take target/appimage/Termigator-x86_64.AppImage "Termigator-${ver}-x86_64.AppImage"
 take "target/windows/termigator-${ver}-setup.exe" "termigator-${ver}-setup.exe"
 take "target/deb/termigator-${ver}-linux-sources.tar" "termigator-${ver}-linux-sources.tar"
