@@ -4,6 +4,8 @@
 //! The "remote" side is always this machine: a fake `ssh` that execs `sftp-server` or a shell.
 // Unix-only for now: uses modes, symlinks, sockets or sh stubs.
 #![cfg(unix)]
+// One test is off on macOS (path_helper): its imports are unused there.
+#![cfg_attr(target_os = "macos", allow(unused_imports))]
 
 mod live;
 
@@ -551,6 +553,8 @@ fn sshpass_answers_the_prompt_with_the_credential_password() {
 /// A key with a passphrase and no agent is not loaded silently — OpenSSH asks for the
 /// passphrase right in the (embedded) terminal. Real `sshd` as this user on 127.0.0.1.
 #[test]
+// macOS: the login bash runs path_helper, which puts /usr/bin/ssh before the test's wrapper.
+#[cfg(not(target_os = "macos"))]
 fn encrypted_key_without_agent_asks_for_the_passphrase_in_the_terminal() {
     let _g = live::serial();
     let name = "encrypted_key_without_agent_asks_for_the_passphrase_in_the_terminal";

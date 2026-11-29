@@ -36,7 +36,10 @@ const SECS: Duration = Duration::from_secs(10);
 #[test]
 fn port_check_really_checks() {
     let _g = live::serial();
-    for prog in [Some("nc"), None] {
+    // The /dev/tcp fallback needs timeout(1), which macOS lacks; it always has nc, so the tool
+    // never takes that path there.
+    let fallback = (!cfg!(target_os = "macos")).then_some(None);
+    for prog in std::iter::once(Some("nc")).chain(fallback) {
         if let Some(p) = prog
             && !have("port_check_really_checks[nc]", &[p])
         {

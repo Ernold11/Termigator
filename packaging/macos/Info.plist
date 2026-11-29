@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Termigator.app/Contents/Info.plist; scripts/make-macos.sh fills in @VERSION@. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Termigator</string>
+    <key>CFBundleDisplayName</key>
+    <string>Termigator</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.ernold11.termigator</string>
+    <key>CFBundleExecutable</key>
+    <string>termigator</string>
+    <key>CFBundleIconFile</key>
+    <string>termigator</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <!-- Qt 6.10+ supports macOS 13 and later. -->
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT License</string>
+    <!-- macOS 15 asks before an app (and the ssh / vnc processes it starts) reaches the local network. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Termigator connects to SSH, RDP, VNC and telnet hosts on your local network.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>The Files panel and SCP transfers read and write the files you choose.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>The Files panel and SCP transfers read and write the files you choose.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>The Files panel and SCP transfers read and write the files you choose.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>The Files panel and SCP transfers read and write the files you choose.</string>
+</dict>
+</plist>

@@ -4,6 +4,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import "../shell/keys.js" as KeyNames
 
 // A pane of the split tree, or the tab area of a detached window: the tab bar with the pane's
 // "+" button, one view per tab, the empty-pane placeholder and the accent line over the
@@ -379,7 +380,7 @@ FocusScope {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: qsTr("No terminal open\n\nDouble-click a host, or press Ctrl+Shift+T for a local shell.")
+            text: KeyNames.text(qsTr("No terminal open\n\nDouble-click a host, or press Ctrl+Shift+T for a local shell."))
         }
     }
 

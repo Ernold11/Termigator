@@ -137,6 +137,13 @@ pub fn run() -> ExitCode {
             std::env::set_var(SMOKE_TEST_ENV, dir.join("warm-up.png"));
         }
     }
+    if cfg!(target_os = "macos")
+        && let Some(path) =
+            termigator_core::platform::path_with_homebrew(std::env::var_os("PATH").as_deref())
+    {
+        // SAFETY: as above, no other thread exists yet.
+        unsafe { std::env::set_var("PATH", path) };
+    }
     let (remote, _rest) = split_remote_args(std::env::args_os().skip(1));
     if let Some(command) = remote {
         let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();

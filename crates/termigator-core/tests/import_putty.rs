@@ -131,8 +131,12 @@ fn export_dispatch_matches_golden() {
 #[cfg(unix)]
 #[test]
 fn sessions_dir_matches_golden() {
+    let folds = common::folds_case();
     for case in common::golden("putty_dir") {
         let name = common::name(&case);
+        if common::case_collides(&case, folds) {
+            continue;
+        }
         let d = tmp(&format!("dir-{name}"));
         for (file, body) in case["files"].as_object().expect("files") {
             fs::write(d.join(file), body.as_str().expect("body")).expect("write");

@@ -14,14 +14,16 @@
         Debian/Ubuntu: the source packages (exact versions, `apt-get source --download-only`, needs
         deb-src) of the packages that own FILEs, into OUTDIR, plus OUTDIR/SOURCES.txt. For the trees
         that bundle LGPL / GPL libraries (AppImage, bundled .deb): shipped next to the binaries.
-    third-party-licenses.py craft-sources STAGE OUTDIR [--craft DIR] [--share-sources FILE]
+    third-party-licenses.py craft-sources STAGE OUTDIR [--craft DIR] [--share-sources FILE] [--macos]
         Windows: the KDE Craft packages whose files are in STAGE (matched by path and SHA-256 with
         Craft's install.db), their source archives (`craft --fetch`) and blueprints with patches,
         plus the upstream archives listed in FILE (scripts/windows-share.sh), into OUTDIR, plus
-        OUTDIR/SOURCES.txt.
+        OUTDIR/SOURCES.txt. --macos: STAGE is Termigator.app; macdeployqt rewrote the Mach-O files,
+        so they are matched by their path in Craft (Contents/Frameworks = lib, PlugIns = plugins,
+        Resources/qml = qml) or, failing that, by a file name only one Craft package has.
 
 Used by scripts/make-appimage.sh, make-deb.sh, make-arch.sh (PKGBUILD), windows-share.sh and
-make-windows-installer.ps1.
+make-windows-installer.ps1, make-macos.sh.
 Fails when a crate has no licence file or a file has no owning package, so nothing is shipped
 without its licence.
 """
@@ -277,7 +279,28 @@ CRAFT_NO_SOURCE = {
 }
 
 
-def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | None) -> None:
+# First bytes of a Mach-O binary (thin 64/32-bit, either byte order, and universal).
+MACHO_MAGIC = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe"}
+# Termigator.app's own binary.
+MACOS_OURS = "contents/macos/termigator"
+
+
+def is_macho(p: Path) -> bool:
+    with open(p, "rb") as f:
+        return f.read(4) in MACHO_MAGIC
+
+
+def macos_craft_paths(rel: str) -> list[str]:
+    """Where a file of Termigator.app (relative, case kept) sits in the Craft root."""
+    for bundle, root in (("Contents/Frameworks/", "lib/"), ("Contents/PlugIns/", "plugins/"),
+                         ("Contents/Resources/qml/", "qml/")):
+        if rel.startswith(bundle):
+            return [root + rel.removeprefix(bundle)]
+    return []
+
+
+def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | None,
+                  macos: bool = False) -> None:
     import sqlite3
     import urllib.request
 
@@ -289,6 +312,8 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
     db = sqlite3.connect(craft / "etc" / "blueprints" / "install.db")
     known: dict[str, tuple[str, str]] = {}  # craft-relative path (lower, "/") -> package, version
     by_hash: dict[str, set[tuple[str, str, str]]] = {}  # hash -> package, version, file name
+    by_path: dict[str, tuple[str, str]] = {}  # craft-relative path -> package, version (macOS)
+    by_name: dict[str, set[tuple[str, str]]] = {}  # file name -> packages (macOS)
     for pkg, ver, fn, h in db.execute(
         "select p.packagePath, p.version, f.filename, f.fileHash "
         "from fileList f join packageList p using(packageId)"
@@ -297,13 +322,36 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
         h = (h or "").removeprefix("[SHA256]").lower()
         known[rel + "|" + h] = (pkg, ver)
         by_hash.setdefault(h, set()).add((pkg, ver, rel.rsplit("/", 1)[-1]))
+        by_path[rel] = (pkg, ver)
+        by_name.setdefault(rel.rsplit("/", 1)[-1], set()).add((pkg, ver))
     revs = dict(db.execute("select packagePath, revision from packageList"))
     revision = (f"craft-blueprints-kde {revs.get('craft/craft-blueprints-kde', '?')}, "
                 f"craft-core {revs.get('craft/craft-core', '?')}")
     used: dict[tuple[str, str], int] = {}
-    unmatched = []
-    for f in sorted(p for p in stage.rglob("*") if p.is_file()):
+    unmatched: list[str] = []
+    stray: list[str] = []  # macOS: binaries from no Craft package
+    for f in sorted(p for p in stage.rglob("*") if p.is_file() and not p.is_symlink()):
         rel = f.relative_to(stage).as_posix().lower()
+        if macos:
+            if "/_codesignature/" in rel or rel == MACOS_OURS:
+                continue
+            cands = macos_craft_paths(f.relative_to(stage).as_posix())
+            # macdeployqt names a library as it was linked (libX.6.dylib), which in Craft may be a
+            # link to the file install.db lists (libX.6.20.0.dylib).
+            real = [(craft / c).resolve() for c in cands if (craft / c).exists()]
+            cands += [r.relative_to(craft.resolve()).as_posix() for r in real
+                      if r.is_relative_to(craft.resolve())]
+            hit = next((by_path[c.lower()] for c in cands if c.lower() in by_path), None)
+            if hit is None:
+                cands = by_name.get(rel.rsplit("/", 1)[-1], set())
+                hit = next(iter(cands)) if len(cands) == 1 else None
+            if hit is None:
+                unmatched.append(rel)
+                if is_macho(f):
+                    stray.append(rel)
+            else:
+                used[hit] = used.get(hit, 0) + 1
+            continue
         h = sha256(f)
         # Staged as bin/<craft bin file>, bin/qml/... (craft qml/...), bin/<plugin dir>/... (plugins/...).
         inner = rel.removeprefix("bin/")
@@ -317,18 +365,32 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
         else:
             used[hit] = used.get(hit, 0) + 1
     # Ours, Microsoft's runtime (copied from the MSVC tools) and share/ (from Linux, below).
-    stray = [u for u in unmatched if u.endswith(".dll") and not re.match(
-        r"bin/(msvcp|vcruntime|vccorlib|concrt|vcomp)", u)]
+    if not macos:
+        stray = [u for u in unmatched if u.endswith(".dll") and not re.match(
+            r"bin/(msvcp|vcruntime|vccorlib|concrt|vcomp)", u)]
     if stray:
-        sys.exit("staged DLLs from no Craft package:\n  " + "\n  ".join(stray))
+        sys.exit("staged binaries from no Craft package:\n  " + "\n  ".join(stray))
     pkgs = sorted(p for p in used if p[0] not in CRAFT_NO_SOURCE)
     outdir.mkdir(parents=True, exist_ok=True)
     fetch = [p for p, _ in pkgs]
-    r = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-         f". '{craft / 'craft' / 'craftenv.ps1'}' | Out-Null; craft --fetch " + " ".join(fetch)],
-        capture_output=True, text=True)
-    if r.returncode != 0 or "fetch succeeded" not in r.stdout:
+    env = None
+    if macos:
+        cmd = ["bash", "-c", f"source '{craft / 'craft' / 'craftenv.sh'}' >/dev/null; craft --fetch "
+               + " ".join(fetch)]
+        # shortcut: Craft blueprints (breeze-icons.py) use urllib.parse without importing it, which
+        # Python 3.14+ no longer imports with urllib; preload it in Craft's Python until Craft does.
+        pre = outdir / ".craft-pythonpath"
+        pre.mkdir(parents=True, exist_ok=True)
+        (pre / "sitecustomize.py").write_text("import urllib.parse  # noqa: F401\n")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            p for p in (str(pre), os.environ.get("PYTHONPATH", "")) if p))
+    else:
+        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+               f". '{craft / 'craft' / 'craftenv.ps1'}' | Out-Null; craft --fetch " + " ".join(fetch)]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    if macos:
+        shutil.rmtree(outdir / ".craft-pythonpath", ignore_errors=True)  # not part of the sources
+    if r.returncode != 0 or "fetch succeeded" not in r.stdout + r.stderr:
         sys.exit(f"craft --fetch failed:\n{r.stdout[-3000:]}\n{r.stderr[-2000:]}")
     # KDE's blueprint repository, and the core one (zlib, openssl, icu, ...) that comes with Craft.
     blueprints = [craft / "etc" / "blueprints" / "locations" / "craft-blueprints-kde",
@@ -345,10 +407,10 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
             (dest / "archives").mkdir(parents=True, exist_ok=True)
             shutil.copy2(a, dest / "archives" / a.name)
         # The blueprint: how Craft built it, with the patches it applied.
-        # Platform-specific blueprints sit in <category>/_windows/<name> (libs/_windows/iconv).
+        # Platform-specific blueprints sit in <category>/_<platform>/<name> (libs/_windows/iconv).
         head, _, name = pkg.rpartition("/")
-        bp = next((d for b in blueprints for d in (b / pkg, b / head / "_windows" / name) if d.is_dir()),
-                  None)
+        bp = next((d for b in blueprints for d in (b / pkg, *sorted((b / head).glob(f"_*/{name}")))
+                   if d.is_dir()), None)
         if bp is None:
             sys.exit(f"{pkg}: no blueprint in {' or '.join(map(str, blueprints))}")
         shutil.copytree(bp, dest / "blueprint", ignore=shutil.ignore_patterns("__pycache__"),
@@ -363,14 +425,15 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
         if sha256(dest) != want:
             sys.exit(f"{url}: checksum mismatch")
         rows.append(f"{name}\t{ver}\t{dest.name} ({url})")
-    archive = os.environ.get("SOURCES_ARCHIVE", "termigator-<version>-windows-sources.tar")
+    archive = os.environ.get(
+        "SOURCES_ARCHIVE", f"termigator-<version>-{'macos' if macos else 'windows'}-sources.tar")
     (outdir / "SOURCES.txt").write_text(
         SOURCES_NOTE.format(archive=archive)
         + f"KDE Craft builds ({revision}); each folder holds the source archive\n"
         "and the blueprint with the patches Craft applied.\n\n"
         + "\n".join(rows) + "\n\nNo sources needed: "
-        + "; ".join(f"{k} ({v})" for k, v in CRAFT_NO_SOURCE.items())
-        + "; the fonts (SIL OFL / MIT).\n"
+        + "".join(f"{k} ({v}); " for k, v in ({} if macos else CRAFT_NO_SOURCE).items())
+        + "the fonts (SIL OFL / MIT).\n"
     )
     print(f"{outdir}: {len(pkgs)} Craft packages, {len(unmatched)} files of our own / not from Craft")
 
@@ -396,6 +459,7 @@ def main() -> None:
     c.add_argument("outdir", type=Path)
     c.add_argument("--craft", type=Path, default=Path("C:/CraftRoot"))
     c.add_argument("--share-sources", type=Path)
+    c.add_argument("--macos", action="store_true", help="STAGE is Termigator.app")
     a = ap.parse_args()
     if a.cmd == "rust":
         rust(a.out, a.target)
@@ -404,7 +468,7 @@ def main() -> None:
     elif a.cmd == "sources":
         sources(a.outdir, a.files or [], a.packages or [])
     else:
-        craft_sources(a.stage, a.outdir, a.craft, a.share_sources)
+        craft_sources(a.stage, a.outdir, a.craft, a.share_sources, a.macos)
 
 
 if __name__ == "__main__":

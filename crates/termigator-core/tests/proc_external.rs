@@ -25,6 +25,7 @@ fn script(path: &Path, body: &str) {
     live::script(path, &format!("#!/bin/bash\n{body}\n"));
 }
 
+#[cfg(target_os = "linux")]
 fn wait_for(path: &Path) -> String {
     let t0 = Instant::now();
     loop {
@@ -43,6 +44,7 @@ fn wait_for(path: &Path) -> String {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // setsid(1): the external terminal is Linux-only
 fn spawn_returns_pid_new_session_env_and_args() {
     let d = dir("spawn");
     let (term, out) = (d.join("term"), d.join("out"));

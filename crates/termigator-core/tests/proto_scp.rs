@@ -1,7 +1,7 @@
 //! `termigator_core::proto::scp`: golden corpus
 //! (compat/golden/scp_*.json) and inline scp/sftp cases.
-// Some cases are Unix-only (#[cfg(unix)]): their helpers and imports are unused on Windows.
-#![cfg_attr(windows, allow(unused_imports, dead_code))]
+// Some cases need sshpass (Linux only): their helpers and imports are unused on Windows and macOS.
+#![cfg_attr(any(windows, target_os = "macos"), allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -108,14 +108,18 @@ fn build_matches_golden() {
             &env,
         );
         if case.get("error").is_some() {
+            if common::sshpass_error(&s(&case["message"], &fix)) {
+                continue;
+            }
             assert_eq!(got, Err(s(&case["message"], &fix)), "{n}");
         } else {
-            assert_eq!(got, Ok(s(&case["expect"], &fix)), "{n}");
+            let want = common::platform_line(s(&case["expect"], &fix));
+            assert_eq!(got, Ok(want), "{n}");
         }
     }
 }
 
-#[cfg(unix)] // golden argv uses sshpass; Windows uses askpass
+#[cfg(all(unix, not(target_os = "macos")))] // golden argv uses sshpass; Windows and macOS use askpass
 #[test]
 fn argv_matches_golden() {
     let fix = fix_dir();

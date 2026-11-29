@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import "keys.js" as KeyNames
 
 // One compact row — New ▾, Quick connect, splits, MultiExec, tunnels, Files, and ☰ with the menus
 // while the menu bar is hidden (View → Show menubar, Ctrl+Shift+M; Alt on Windows), as in KDE applications.
@@ -57,7 +58,7 @@ QQC2.ToolBar {
             enabled: newTab !== null && newTab.enabled
             onClicked: newTab.trigger()
             QQC2.ToolTip.visible: hovered
-            QQC2.ToolTip.text: qsTr("New local shell (Ctrl+Shift+T) — arrow: new connection")
+            QQC2.ToolTip.text: KeyNames.text(qsTr("New local shell (Ctrl+Shift+T) — arrow: new connection"))
             QQC2.ToolTip.delay: 700
         }
 
@@ -115,7 +116,7 @@ QQC2.ToolBar {
             display: QQC2.AbstractButton.IconOnly
             Accessible.name: qsTr("Menu")
             QQC2.ToolTip.visible: hovered
-            QQC2.ToolTip.text: Qt.platform.os === "windows" ? qsTr("Menu (Alt or Ctrl+Shift+M shows the menu bar)") : qsTr("Menu (Ctrl+Shift+M shows the menu bar)")
+            QQC2.ToolTip.text: Qt.platform.os === "windows" ? qsTr("Menu (Alt or Ctrl+Shift+M shows the menu bar)") : KeyNames.text(qsTr("Menu (Ctrl+Shift+M shows the menu bar)"))
             QQC2.ToolTip.delay: 700
             onClicked: {
                 if (bar.mainMenu)

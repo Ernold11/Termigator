@@ -161,8 +161,8 @@ fn sync_plan_rows_and_messages_follow_golden() {
     );
 }
 
-// Windows has no external terminal (terminal_mode_for_entry), which this test relies on.
-#[cfg(not(windows))]
+// Windows and macOS have no external terminal (EXTERNAL_TERMINAL), which this test relies on.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn scp_plan_runs_in_the_terminal_and_pauses_an_external_one() {
     let cfg = Value::Map(Vec::new());

@@ -376,6 +376,11 @@ impl PtyChild {
     }
 }
 
+/// Base for the private runtime directory: `%TEMP%`.
+pub fn runtime_tmp_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
 pub fn hostname() -> Option<String> {
     std::env::var("COMPUTERNAME").ok().filter(|h| !h.is_empty())
 }

@@ -933,11 +933,12 @@ pub fn ssh_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultErro
 }
 
 /// Whether a saved password goes to ssh through the askpass helper rather than `sshpass -e`:
-/// always on Windows (no sshpass), and with a jump host everywhere — sshpass answers the first
-/// password prompt, which is the jump host's, so the target's password would reach it.
-/// The helper answers only the target's own prompt there.
+/// always on Windows and macOS (no sshpass there), and with a jump host everywhere — sshpass
+/// answers the first password prompt, which is the jump host's, so the target's password would
+/// reach it. The helper answers only the target's own prompt there.
 pub fn password_via_askpass(conn: &Value) -> bool {
-    cfg!(windows) || normalize_proxy_jump_hops(conn).is_ok_and(|hops| !hops.is_empty())
+    cfg!(any(windows, target_os = "macos"))
+        || normalize_proxy_jump_hops(conn).is_ok_and(|hops| !hops.is_empty())
 }
 
 /// `(major, minor)` of the local OpenSSH (`ssh -V`), read once; `None` when unknown.

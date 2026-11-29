@@ -87,7 +87,7 @@ pub fn control_socket_path(env: &dyn EnvSource) -> Option<PathBuf> {
     let dir = private_runtime_dir_in(
         Layout::ACTIVE,
         env,
-        &std::env::temp_dir(),
+        &platform::runtime_tmp_dir(),
         platform::current_uid(),
         &[],
     )?;

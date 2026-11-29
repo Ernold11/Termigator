@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import "keys.js" as KeyNames
 
 // Help → Keyboard shortcuts, built from the action table (core actions::shortcut_rows),
 // grouped by menu, with a search over action and keys.
@@ -96,7 +97,7 @@ Window {
                             Layout.fillWidth: true
                         }
                         QQC2.Label {
-                            text: entry.keys
+                            text: KeyNames.text(entry.keys)
                         }
                     }
                 }

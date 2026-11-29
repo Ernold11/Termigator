@@ -1,10 +1,10 @@
 # CI: Rust workspace (fmt, clippy, QML lint, offscreen tests, release install), cargo-deny, and the
-# core on Windows. GitHub Actions; Gitea Actions reads .github/workflows too when .gitea/workflows is absent.
+# core on Windows and macOS. GitHub Actions; Gitea Actions reads .github/workflows too when .gitea/workflows is absent.
 name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, "agent_*"]
   pull_request:
   workflow_dispatch:
 
@@ -133,3 +133,23 @@ jobs:
 
       - name: Tests (termigator-core)
         run: cargo test -p termigator-core
+
+  # The core (no Qt) on macOS, Apple Silicon. The app itself (KDE Craft, .app, DMG) is built by
+  # hand: .github/workflows/macos.yml.
+  macos-core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain (pinned, as in the rust job)
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal -c clippy
+          rustup default "$rust"
+
+      - name: Clippy (termigator-core)
+        run: cargo clippy -p termigator-core --all-targets -- -D warnings
+
+      # --no-fail-fast: a young platform; one run lists every failing test binary, not the first.
+      - name: Tests (termigator-core)
+        run: cargo test -p termigator-core --no-fail-fast

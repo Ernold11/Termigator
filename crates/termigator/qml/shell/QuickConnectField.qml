@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import "keys.js" as KeyNames
 
 // Quick connect — a saved entry's name or user@host[:port]. Empty, a click, the ▾ button or Down
 // shows the history (newest first, `termigator_core::quick_history`); typing filters the history
@@ -86,7 +87,7 @@ Kirigami.ActionTextField {
     placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
     Accessible.name: qsTr("Quick connect")
     QQC2.ToolTip.visible: hovered && !historyPopup.visible
-    QQC2.ToolTip.text: qsTr("Quick connect — Enter connects, Down shows recent targets (Ctrl+Shift+O opens the full dialog)")
+    QQC2.ToolTip.text: KeyNames.text(qsTr("Quick connect — Enter connects, Down shows recent targets (Ctrl+Shift+O opens the full dialog)"))
     QQC2.ToolTip.delay: 700
     leftActions: Kirigami.Action {
         icon.name: "network-connect"

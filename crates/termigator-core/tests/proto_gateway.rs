@@ -1,7 +1,7 @@
 //! `termigator_core::proto::gateway` against the golden corpus (compat/golden/gateway_*.json)
 //! and the gateway logic (live socat / pty tests are separate).
-// Some cases are Unix-only (#[cfg(unix)]): their helpers and imports are unused on Windows.
-#![cfg_attr(windows, allow(unused_imports, dead_code))]
+// Some cases need sshpass (Linux only): their helpers and imports are unused on Windows and macOS.
+#![cfg_attr(any(windows, target_os = "macos"), allow(unused_imports, dead_code))]
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers decode trusted golden JSON
 
 mod common;
@@ -111,7 +111,7 @@ fn find_matches_golden() {
     }
 }
 
-#[cfg(unix)] // golden argv uses sshpass; Windows uses askpass
+#[cfg(all(unix, not(target_os = "macos")))] // golden argv uses sshpass; Windows and macOS use askpass
 #[test]
 fn tunnel_matches_golden() {
     let fix = fix_dir();
@@ -133,7 +133,7 @@ fn tunnel_matches_golden() {
     }
 }
 
-#[cfg(unix)] // golden argv uses sshpass; Windows uses askpass
+#[cfg(all(unix, not(target_os = "macos")))] // golden argv uses sshpass; Windows and macOS use askpass
 #[test]
 fn via_matches_golden() {
     let fix = fix_dir();

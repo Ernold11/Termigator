@@ -9,6 +9,8 @@ PrefPage {
     // The settings window these controls live in, typed so qmllint checks draft / edit() / ok().
     readonly property PrefWindow prefsWindow: Window.window as PrefWindow
     readonly property bool windows: Qt.platform.os === "windows"
+    // An external terminal (setsid + launch.template) exists on Linux only.
+    readonly property bool externalTerminal: Qt.platform.os === "linux"
     // Detected once the page has its window (the dialog), not on every draft change.
     readonly property var shells: windows && prefsWindow ? JSON.parse(prefsWindow.controller.localShells()) : []
 
@@ -79,10 +81,10 @@ PrefPage {
         Kirigami.FormData.isSection: true
         Kirigami.FormData.label: qsTr("New sessions")
     }
-    // Windows has no external terminal: sessions always open embedded there.
+    // Windows and macOS have no external terminal: sessions always open embedded there.
     PrefCombo {
         key: "default_terminal"
-        visible: !page.windows
+        visible: page.externalTerminal
         model: [
             {
                 "text": qsTr("Embedded in Termigator"),
@@ -113,7 +115,7 @@ PrefPage {
     }
     PrefField {
         key: "template"
-        visible: !page.windows
+        visible: page.externalTerminal
         placeholderText: "konsole -e bash -lc {cmd_quoted}"
         tip: qsTr("{cmd_quoted} is replaced by the session command")
         Kirigami.FormData.label: qsTr("External terminal:")

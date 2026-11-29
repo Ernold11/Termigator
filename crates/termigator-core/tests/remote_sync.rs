@@ -2,6 +2,8 @@
 //! the path traversal table, and real directories for `scan_local`.
 // Unix-only for now: uses modes, symlinks, sockets or sh stubs.
 #![cfg(unix)]
+// The non-UTF-8 scan test is off on macOS: its helpers and imports are unused there.
+#![cfg_attr(target_os = "macos", allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -300,7 +302,7 @@ fn argv_matches_golden() {
                 .iter()
                 .map(|a| replace_fix(&common::bytes(a), &fix))
                 .collect();
-            assert_eq!(got, Ok(want), "{n}");
+            assert_eq!(got, Ok(common::platform_argv(want)), "{n}");
         }
     }
 }
@@ -313,6 +315,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))] // writes a non-UTF-8 name, which APFS refuses
 fn scan_local_lists_files_and_folders_but_not_symlinks() {
     let root = tmp("scan");
     fs::create_dir_all(root.join("sub/deep")).expect("mkdir");

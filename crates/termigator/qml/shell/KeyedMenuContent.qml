@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import "keys.js" as KeyNames
 
 // A context-menu entry's icon and text with its key at the right edge: the contentItem of a
 // MenuItem with `shortcutText`. Not an Action shortcut: that one would be live while the menu is
@@ -32,7 +33,7 @@ RowLayout {
         color: keyedRow.textColor
     }
     QQC2.Label {
-        text: keyedRow.menuItem ? keyedRow.menuItem.shortcutText : ""
+        text: keyedRow.menuItem ? KeyNames.text(keyedRow.menuItem.shortcutText) : ""
         verticalAlignment: Text.AlignVCenter
         color: keyedRow.textColor
     }

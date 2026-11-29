@@ -653,11 +653,23 @@ fn color(rgb: Rgb) -> Value {
 /// `Qt::Key` -> neutral key. Qt constants are stable and this is the only place that knows them;
 /// Qt's `KeyboardModifiers` bits as engine modifiers.
 fn qt_mods(modifiers: u32) -> crate::engine::Mods {
+    qt_mods_for(modifiers, cfg!(target_os = "macos"))
+}
+
+/// On macOS Qt reports Command as `ControlModifier` and the Control key as `MetaModifier`;
+/// the terminal needs the Control key as ctrl (Ctrl+C is ^C) and Command as super.
+fn qt_mods_for(modifiers: u32, macos: bool) -> crate::engine::Mods {
+    let (control, meta) = (0x0400_0000, 0x1000_0000);
+    let (ctrl, super_key) = if macos {
+        (meta, control)
+    } else {
+        (control, meta)
+    };
     crate::engine::Mods {
         shift: modifiers & 0x0200_0000 != 0,
-        ctrl: modifiers & 0x0400_0000 != 0,
+        ctrl: modifiers & ctrl != 0,
         alt: modifiers & 0x0800_0000 != 0,
-        super_key: modifiers & 0x1000_0000 != 0,
+        super_key: modifiers & super_key != 0,
         ..crate::engine::Mods::default()
     }
 }

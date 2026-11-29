@@ -49,6 +49,7 @@ fn read_to_end(pty: &mut Pty) -> String {
 }
 
 /// `/proc/<pid>/<file>` once the child has exec'd (before that it still shows this process).
+#[cfg(target_os = "linux")]
 fn proc_file(pid: u32, file: &str) -> Vec<u8> {
     let me = fs::read(format!("/proc/{}/{file}", id())).unwrap();
     for _ in 0..200 {
@@ -105,6 +106,7 @@ fn env_is_exact() {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // reads /proc/<pid>/environ
 fn secret_in_child_env_but_not_argv_or_debug() {
     let s = spec(ShellCommand::BashLc("sleep 30".into()), None);
     assert!(!format!("{s:?}").contains("hunter2"));
@@ -123,6 +125,7 @@ fn secret_in_child_env_but_not_argv_or_debug() {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // reads /proc/<pid>/cmdline
 fn login_shell_vs_bash_lc() {
     let mut a = Pty::spawn_session(
         &spec(ShellCommand::LoginShell("/bin/bash".into()), None),

@@ -125,7 +125,11 @@ fn run_case(case: &J) -> (Value, Value) {
 fn profiles_match_golden() {
     let cases = common::golden("remmina");
     assert!(cases.len() > 150);
+    let folds = common::folds_case();
     for case in cases {
+        if common::case_collides(&case, folds) {
+            continue;
+        }
         let (got, want) = run_case(&case);
         assert_eq!(got, want, "{}", common::name(&case));
     }

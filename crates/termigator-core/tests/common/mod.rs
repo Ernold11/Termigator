@@ -97,3 +97,48 @@ pub fn without_win_key_paths(
         other => other.clone(),
     }
 }
+
+/// The golden data writes a saved password as `sshpass -e …`; macOS has no sshpass and always
+/// uses the askpass helper (`password_via_askpass`). Windows gates these tests on its own.
+pub const SSHPASS: bool = !cfg!(target_os = "macos");
+
+/// A golden command line as this platform builds it: no leading `sshpass -e ` without [`SSHPASS`].
+pub fn platform_line(s: String) -> String {
+    match s.strip_prefix("sshpass -e ") {
+        Some(rest) if !SSHPASS => rest.to_owned(),
+        _ => s,
+    }
+}
+
+/// [`platform_line`] for an argv of byte strings.
+pub fn platform_argv(v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if !SSHPASS && v.len() >= 2 && v[0] == b"sshpass" && v[1] == b"-e" {
+        return v[2..].to_vec();
+    }
+    v
+}
+
+/// A golden error that only a missing sshpass gives; nothing to compare without [`SSHPASS`].
+pub fn sshpass_error(message: &str) -> bool {
+    !SSHPASS && message.contains("sshpass")
+}
+
+/// The case writes `files` whose names differ only in letter case, and this disk folds case
+/// (macOS APFS by default): they would collapse into one, so the case cannot be replayed here.
+pub fn case_collides(case: &J, folds: bool) -> bool {
+    let Some(files) = case["files"].as_object() else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    folds && !files.keys().all(|f| seen.insert(f.to_lowercase()))
+}
+
+/// The temp dir folds letter case (see [`case_collides`]).
+pub fn folds_case() -> bool {
+    let d = std::env::temp_dir().join(format!("tg-case-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("Case"), b"x");
+    let folds = d.join("case").exists();
+    let _ = std::fs::remove_dir_all(&d);
+    folds
+}

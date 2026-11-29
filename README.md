@@ -134,6 +134,19 @@ powershell -ExecutionPolicy Bypass -File scripts\make-windows-installer.ps1 -Sha
 # -> dist\windows\termigator-<version>-setup.exe
 ```
 
+**macOS (Apple Silicon) — experimental, not yet tested on a Mac** (`Termigator-<version>-macos-arm64.dmg`,
+ad-hoc signed and not notarized, so macOS asks before the first start: right-click → Open). Built like the
+Windows installer, with Qt and KF6 from [KDE Craft](https://community.kde.org/Craft) (`qttools`, `kirigami`,
+`qqc2-desktop-style`, `kcolorscheme`, `kiconthemes`, `breeze-icons`), Rust and the Xcode command line tools;
+the colour schemes, fonts, dark icons and licence texts come from an Arch Linux machine as for Windows. The configuration lives
+in `~/.config/termigator`, as on Linux. `.github/workflows/macos.yml` builds the DMG on GitHub's runners.
+
+```bash
+scripts/windows-share.sh share --macos                         # on Arch Linux; copy share to the Mac
+SHARE=/path/to/share CRAFT_ROOT=~/CraftRoot scripts/make-macos.sh  # on macOS
+# -> target/macos/Termigator-<version>-macos-<arch>.dmg
+```
+
 **From source** (builds the last commit and installs it for your user; `--uninstall` removes it):
 
 ```bash
@@ -168,7 +181,7 @@ Layout:
 | `crates/termigator-term-bridge/` | Qt view and session objects (cxx) on the Ghostty engine in Rust. |
 | `config/*.example.yaml` | Configuration templates. |
 | `compat/` | Golden JSON files and tools used by the tests. |
-| `packaging/` | Arch `PKGBUILD` and the Windows installer script (Inno Setup). |
+| `packaging/` | Arch `PKGBUILD`, the Windows installer script (Inno Setup) and the macOS `Info.plist` / entitlements. |
 | `scripts/` | Packaging (`make-deb.sh`, `make-appimage.sh`, `install-appimage.sh`, `make-arch.sh`, `make-windows-installer.ps1`), distro checks, qmllint. |
 
 ## Configuration
@@ -225,8 +238,10 @@ agent (`ssh-add`).
 - Mosh entries cannot use a saved password (use a key).
 - Windows: no port scan in the network tools, serial lines need `plink` (PuTTY), no external-terminal mode
   (Konsole is Linux-only).
+- macOS (experimental): no external-terminal mode and no global "Show / hide" shortcut; RDP and VNC need
+  a client on `PATH` (FreeRDP, TigerVNC); saved SSH passwords go through the built-in askpass helper.
 - Linux desktops other than KDE Plasma work with the KDE frameworks installed but get less testing.
-- Only x86-64 packages are built.
+- Only x86-64 packages are built for Linux and Windows, and only Apple Silicon (arm64) for macOS.
 
 ## Contributing
 

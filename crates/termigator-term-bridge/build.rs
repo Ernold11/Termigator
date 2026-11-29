@@ -41,11 +41,12 @@ fn main() -> Result<()> {
         );
         glue.file(format!("src/{name}.cpp")).file(header_moc.cpp);
     }
-    // KDE integration (shortcut, window raising) exists on Linux only; kde.cpp builds as stubs without it.
-    let kf6 = if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
-        Vec::new()
-    } else {
+    // KDE integration (shortcut, window raising) exists on Linux only; kde.cpp builds as stubs
+    // without it (Windows, macOS: no KGlobalAccel daemon there).
+    let kf6 = if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux") {
         kf6_paths()?
+    } else {
+        Vec::new()
     };
     // Qt needs a correct `__cplusplus` from MSVC.
     if glue.get_compiler().is_like_msvc() {

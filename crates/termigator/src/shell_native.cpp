@@ -195,8 +195,9 @@ static void ensureIconTheme()
         return;
     done = true;
     QIcon::setFallbackThemeName(QStringLiteral("breeze"));
-#if defined(Q_OS_WIN) && TERMIGATOR_HAVE_BREEZE_ICONS
-    // Windows has no icon theme of its own: Breeze, compiled into KF6BreezeIcons, is the theme.
+#if (defined(Q_OS_WIN) || defined(Q_OS_MACOS)) && TERMIGATOR_HAVE_BREEZE_ICONS
+    // Windows and macOS have no icon theme of their own: Breeze, compiled into KF6BreezeIcons, is
+    // the theme.
     BreezeIcons::initIcons();
     QIcon::setThemeName(breezeThemeFor(QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark));
 #endif
@@ -250,11 +251,16 @@ void setAppIcon(const QString &assetsDir)
         QGuiApplication::setWindowIcon(icon);
 }
 
-// The AppImage keeps its data next to the loader: <app dir>/../share (qt.conf sits there too).
+// The AppImage keeps its data next to the loader: <app dir>/../share (qt.conf sits there too);
+// a macOS bundle in Contents/Resources/share (scripts/make-macos.sh).
 static QString bundledShare()
 {
-    const QDir share(QCoreApplication::applicationDirPath() + QStringLiteral("/../share"));
-    return share.exists(QStringLiteral("color-schemes")) ? share.absolutePath() : QString();
+    for (const QString &rel : {QStringLiteral("/../share"), QStringLiteral("/../Resources/share")}) {
+        const QDir share(QCoreApplication::applicationDirPath() + rel);
+        if (share.exists(QStringLiteral("color-schemes")))
+            return share.absolutePath();
+    }
+    return QString();
 }
 
 void applyFixedLook(const QString &mode)
@@ -300,8 +306,14 @@ void applyFixedLook(const QString &mode)
         for (const QString &f : {QStringLiteral("NotoSans-Regular.ttf"), QStringLiteral("NotoSans-Bold.ttf"),
                                  QStringLiteral("Hack-Regular.ttf"), QStringLiteral("Hack-Bold.ttf")})
             QFontDatabase::addApplicationFont(share + QStringLiteral("/fonts/") + f);
+        // macOS counts 72 points per inch, not 96: 13 pt there is Linux's 10 pt (and the system size).
+#ifdef Q_OS_MACOS
+        constexpr int uiPoints = 13;
+#else
+        constexpr int uiPoints = 10;
+#endif
         if (QFontDatabase::families().contains(QStringLiteral("Noto Sans")))
-            QApplication::setFont(QFont(QStringLiteral("Noto Sans"), 10));
+            QApplication::setFont(QFont(QStringLiteral("Noto Sans"), uiPoints));
     }
 }
 

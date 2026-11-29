@@ -1,6 +1,8 @@
 //! `proc::pty` without a GUI: exact bytes, exit status, resize, kill after reap, environment.
 // Unix-only for now: uses modes, symlinks, sockets or sh stubs.
 #![cfg(unix)]
+// Some tests read /proc (Linux only): their helpers are unused on macOS.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 #![allow(clippy::unwrap_used)]
 
 use std::{
@@ -174,6 +176,7 @@ fn sig_mask(pid: u32, field: &str) -> u64 {
 /// without CLOEXEC) nor ignored or blocked signals: a shell started from a launcher that ignores
 /// SIGHUP must still die when its tab closes. The setup is process-wide, so it runs in a child.
 #[test]
+#[cfg(target_os = "linux")] // reads /proc/<pid>/stat
 fn child_starts_clean() {
     use nix::sys::signal::{SigHandler, SigSet, SigmaskHow, Signal, sigprocmask};
     const CHILD: &str = "TERMIGATOR_TEST_PTY_CLEAN_CHILD";

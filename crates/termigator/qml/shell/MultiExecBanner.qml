@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import "keys.js" as KeyNames
 
 // The MultiExec warning above the terminals, in the main window and in every
 // detached one, naming the sessions that receive what is typed or pasted.
@@ -27,6 +28,6 @@ Rectangle {
         wrapMode: Text.Wrap
         color: Kirigami.Theme.textColor
         font.weight: Font.DemiBold
-        text: qsTr("MultiExec — what you type or paste goes to %1 remote session(s): %2. Ctrl+Alt+M or Session → MultiExec stops it; new sessions stay out until included from the tab menu.").arg(banner.shell.multiexecTargets).arg(banner.shell.multiexecNames || "—")
+        text: KeyNames.text(qsTr("MultiExec — what you type or paste goes to %1 remote session(s): %2. Ctrl+Alt+M or Session → MultiExec stops it; new sessions stay out until included from the tab menu.")).arg(banner.shell.multiexecTargets).arg(banner.shell.multiexecNames || "—")
     }
 }

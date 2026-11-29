@@ -199,11 +199,22 @@ pub fn group_kill(pid: u32) {
 }
 
 /// Has the leader exited? Peeks with `WNOWAIT`, leaving the zombie so its pid stays ours.
+#[cfg(not(target_vendor = "apple"))]
 pub fn has_exited(child: &mut Child) -> bool {
     use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
     let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap_or(i32::MAX));
     let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
     !matches!(waitid(Id::Pid(pid), flags), Ok(WaitStatus::StillAlive))
+}
+
+/// Has the leader exited? nix has no `waitid` on Apple, so this reaps (std keeps the status for
+/// the later `wait`).
+/// shortcut: after the reap the group id could in theory be reused while a grandchild still holds
+/// the pipes; macOS hands out pids sequentially, so that needs a pid wrap within KILL_GRACE. Use
+/// `waitid(WNOWAIT)` here too if that ever shows up.
+#[cfg(target_vendor = "apple")]
+pub fn has_exited(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
 }
 
 /// Signal that ended the process, if it was one.
@@ -291,10 +302,21 @@ impl PtyChild {
     }
 }
 
-/// Machine name (`gethostname`).
+/// Machine name (`gethostname`; macOS has no `/proc`).
 pub fn hostname() -> Option<String> {
-    let h = fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    let h = nix::unistd::gethostname().ok()?.into_string().ok()?;
     Some(h.trim().to_owned()).filter(|h| !h.is_empty())
+}
+
+/// Base for the private runtime directory when `$XDG_RUNTIME_DIR` is unset. macOS: `/tmp`, since
+/// `$TMPDIR` (`/var/folders/…/T/`) is so long that ssh's ControlPath socket would pass the
+/// 104-byte limit of a Unix socket path and multiplexing would silently stop.
+pub fn runtime_tmp_dir() -> PathBuf {
+    if cfg!(target_vendor = "apple") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 /// fsync of a directory, so a rename inside it survives a crash.

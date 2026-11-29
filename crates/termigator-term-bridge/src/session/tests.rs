@@ -1,5 +1,12 @@
 use super::*;
 
+/// The Control key: Qt's MetaModifier on macOS (see qt_mods_for).
+const CTRL_KEY: u32 = if cfg!(target_os = "macos") {
+    0x1000_0000
+} else {
+    0x0400_0000
+};
+
 #[test]
 fn find_next_selects_the_match_in_the_screen() {
     let mut engine = SessionEngine::new(20, 5, None).expect("engine");
@@ -115,7 +122,7 @@ fn konsole_scheme_sets_defaults_and_the_ansi_palette() {
 /// Ctrl+Z suspends, Ctrl+R searches history, k9s/vim/tmux use many of them.
 #[test]
 fn every_ctrl_key_sends_its_control_byte() {
-    let ctrl = 0x0400_0000;
+    let ctrl = CTRL_KEY;
     let mut engine = SessionEngine::new(20, 4, None).expect("engine");
     for (i, letter) in (b'A'..=b'Z').enumerate() {
         let byte = u8::try_from(i + 1).expect("1..=26");
@@ -151,14 +158,25 @@ fn every_ctrl_key_sends_its_control_byte() {
 }
 
 #[test]
+fn macos_control_key_is_ctrl_and_command_is_super() {
+    let (control, meta) = (0x0400_0000, 0x1000_0000);
+    let linux = qt_mods_for(control, false);
+    assert!(linux.ctrl && !linux.super_key);
+    let mac_control_key = qt_mods_for(meta, true);
+    assert!(mac_control_key.ctrl && !mac_control_key.super_key);
+    let mac_command = qt_mods_for(control, true);
+    assert!(mac_command.super_key && !mac_command.ctrl);
+}
+
+#[test]
 fn qt_keymapper_handles_text_modifiers_and_special_keys() {
     let mut engine = SessionEngine::new(20, 4, None).expect("engine");
     // Ctrl+C is a control byte, not the letter.
-    assert_eq!(engine.encode_qt_key(0x43, 0x0400_0000, "c"), b"\x03");
+    assert_eq!(engine.encode_qt_key(0x43, CTRL_KEY, "c"), b"\x03");
     // Qt delivers the control byte itself as the event text for Ctrl+letter.
-    assert_eq!(engine.encode_qt_key(0x43, 0x0400_0000, "\x03"), b"\x03");
-    assert_eq!(engine.encode_qt_key(0x44, 0x0400_0000, "\x04"), b"\x04");
-    assert_eq!(engine.encode_qt_key(0x5a, 0x0400_0000, "\x1a"), b"\x1a");
+    assert_eq!(engine.encode_qt_key(0x43, CTRL_KEY, "\x03"), b"\x03");
+    assert_eq!(engine.encode_qt_key(0x44, CTRL_KEY, "\x04"), b"\x04");
+    assert_eq!(engine.encode_qt_key(0x5a, CTRL_KEY, "\x1a"), b"\x1a");
     // Lowercase and uppercase letters keep the user's text.
     assert_eq!(engine.encode_qt_key(0x41, 0, "a"), b"a");
     assert_eq!(engine.encode_qt_key(0x41, 0x0200_0000, "A"), b"A");

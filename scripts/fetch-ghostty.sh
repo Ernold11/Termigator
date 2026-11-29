@@ -5,6 +5,7 @@
 #
 #   scripts/fetch-ghostty.sh                 # Linux/macOS sources + deps (~10 MB)
 #   scripts/fetch-ghostty.sh --windows       # also the Windows GNU prebuilt zip
+#   scripts/fetch-ghostty.sh --macos         # also the Apple XCFramework (macOS needs no Zig)
 #   GHOSTTY_RELEASE_DIR=/some/cache scripts/fetch-ghostty.sh
 #
 # Zig 0.17.x is still needed for the Linux source build (`zig` on PATH or ZIG=<binary>); the
@@ -14,15 +15,18 @@ set -euo pipefail
 RELEASE=1.0.1
 BASE="https://release.files.ghostty.org/libghostty-vt/$RELEASE"
 DIR="${GHOSTTY_RELEASE_DIR:-$HOME/.cache/ghostty-vt-release}"
-WINDOWS=0
+WINDOWS=0 MACOS=0
 for a in "$@"; do
     case $a in
         --windows) WINDOWS=1 ;;
-        *) echo "usage: $0 [--windows]" >&2; exit 2 ;;
+        --macos) MACOS=1 ;;
+        *) echo "usage: $0 [--windows] [--macos]" >&2; exit 2 ;;
     esac
 done
 
 log() { echo "==> $*" >&2; }
+# macOS has shasum, not sha256sum.
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 mkdir -p "$DIR"
 
 # name sha256
@@ -33,17 +37,21 @@ files=(
 ((WINDOWS)) && files+=(
     "ghostty-vt-$RELEASE-x86_64-windows-gnu.zip 8e2eb9e1822e85d786b456c8beb86f49d09c318c91f0c2913f91e7ffa12cda29"
 )
+# xcframework_sha256 in ghostty-vt-sys's GHOSTTY.lock.
+((MACOS)) && files+=(
+    "ghostty-vt-$RELEASE.xcframework.zip c0f9631277f726154c8f521954d17cdc41aac4626fc0df8cf925a19ee58e829b"
+)
 
 for entry in "${files[@]}"; do
     set -- $entry
     name=$1 sha=$2
-    if [[ -f $DIR/$name ]] && [[ $(sha256sum "$DIR/$name" | cut -d' ' -f1) == "$sha" ]]; then
+    if [[ -f $DIR/$name ]] && [[ $(sha256 "$DIR/$name") == "$sha" ]]; then
         log "$name already in $DIR"
         continue
     fi
     log "downloading $name"
     curl -fsSL --retry 3 -o "$DIR/$name.part" "$BASE/$name"
-    got=$(sha256sum "$DIR/$name.part" | cut -d' ' -f1)
+    got=$(sha256 "$DIR/$name.part")
     [[ $got == "$sha" ]] || { rm -f "$DIR/$name.part"; echo "$name: sha256 $got != $sha" >&2; exit 1; }
     mv "$DIR/$name.part" "$DIR/$name"
 done

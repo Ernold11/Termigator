@@ -4,6 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import "../shell/keys.js" as KeyNames
 
 // The Hosts side tab: search, Add ▾, the local-shell button, the host tree, its context menus, drag
 // & drop and keys. The rows and every config change come from HostListModel (sidebar_qobj.rs);
@@ -812,7 +813,7 @@ FocusScope {
         // The importers: the File → Import actions, live once something handles them.
         for (const [text, id] of [[qsTr("Import MobaXterm sessions…"), "file.import.mobaxterm"], [qsTr("Import PuTTY sessions…"), "file.import.putty"], [qsTr("Import SuperPuTTY sessions…"), "file.import.superputty"], [qsTr("Import ~/.ssh/config hosts…"), "file.import.ssh_config"], [qsTr("Import Remmina profiles…"), "file.import.remmina"]]) {
             const act = importAction(id);
-            const linuxOnly = id === "file.import.remmina" && Qt.platform.os === "windows";
+            const linuxOnly = id === "file.import.remmina" && Qt.platform.os !== "linux";
             add(m, linuxOnly ? text + " " + qsTr("(Linux only)") : text, () => act.trigger(), act !== null && act.enabled && !linuxOnly);
         }
         return m;
@@ -957,7 +958,7 @@ FocusScope {
                 placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
                 Accessible.name: qsTr("Filter list")
                 QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: qsTr("Filter by label, host, user, tag or command (Ctrl+Shift+H from anywhere)")
+                QQC2.ToolTip.text: KeyNames.text(qsTr("Filter by label, host, user, tag or command (Ctrl+Shift+H from anywhere)"))
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 KeyNavigation.tab: listView
                 leftActions: Kirigami.Action {

@@ -125,11 +125,15 @@ fn missing_program_fails() {
     assert!(matches!(evs.as_slice(), [Event::Failed { .. }]));
 }
 
+/// Running and not a zombie (`ps` state, so it works without /proc too).
 fn alive(pid: &str) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(s) => !s.contains(") Z "),
-        Err(_) => false,
-    }
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .is_ok_and(|o| {
+            let state = String::from_utf8_lossy(&o.stdout);
+            !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+        })
 }
 
 #[test]
@@ -260,7 +264,7 @@ fn resume_writes_private_batch_and_removes_it() {
         "sftp",
         &format!(
             "for a; do prev=$last; last=$a; if [ \"$prev\" = -b ]; then b=$a; fi; done\n\
-             cp \"$b\" {rec}.batch\nstat -c %a \"$b\" > {rec}.mode\necho \"$b\" > {rec}.path\nexit 0\n",
+             cp \"$b\" {rec}.batch\n{{ stat -c %a \"$b\" 2>/dev/null || stat -f %Lp \"$b\"; }} > {rec}.mode\necho \"$b\" > {rec}.path\nexit 0\n",
             rec = rec.display()
         ),
     );

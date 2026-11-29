@@ -179,10 +179,10 @@ fn status_texts_like_golden() {
     assert!(!status(&on, true).text.contains("Locked"));
 }
 
-/// What ssh gets for `pw`: `SSHPASS` for sshpass, on Windows the askpass channel (one token per
-/// password, so asking again gives the same environment).
+/// What ssh gets for `pw`: `SSHPASS` for sshpass, on Windows and macOS the askpass channel (one
+/// token per password, so asking again gives the same environment).
 fn pw_env(pw: &str) -> PasswordEnv {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         let conn = cfg(&format!("{{password: '{pw}'}}"));
         PasswordEnv::Env(ssh_password_env(&conn).expect("askpass env"))
     } else {

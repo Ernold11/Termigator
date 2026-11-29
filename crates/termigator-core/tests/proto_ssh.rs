@@ -117,9 +117,13 @@ fn build_matches_golden() {
         let launch = from_golden(&case["launch"], &fix);
         let got = build_ssh_command_with(&conn, &launch, &case_env(case, &fix));
         if case.get("error").is_some() {
+            if common::sshpass_error(&message(case, &fix)) {
+                continue;
+            }
             assert_eq!(got, Err(message(case, &fix)), "{n}");
         } else {
-            assert_eq!(got, Ok(expected(case, &fix)), "{n}");
+            let want = common::platform_line(expected(case, &fix));
+            assert_eq!(got, Ok(want), "{n}");
         }
     }
 }
@@ -168,6 +172,8 @@ fn misc_matches_golden() {
                 strings(&case["expect"]),
                 "{n}"
             ),
+            // Without sshpass the environment is the askpass helper's (askpass.rs tests).
+            "password_env" if !common::SSHPASS => {}
             "password_env" => {
                 let got = ssh_password_env(&conn());
                 if case.get("error").is_some() {
@@ -279,6 +285,7 @@ fn keepalive_opts() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))] // SSHPASS; macOS always uses askpass
 fn password_env_refuses_sealed() {
     let err = ssh_password_env(&conn(&[("password", s("enc:v1:AAAA"))])).expect_err("sealed");
     assert_eq!(
@@ -318,6 +325,7 @@ fn injection_table() {
 /// Through a jump host the saved password does not go to sshpass (it would
 /// answer the jump host's prompt) but to the askpass helper, which answers only the target.
 #[test]
+#[cfg(not(target_os = "macos"))] // compares with the sshpass line; macOS always uses askpass
 fn a_password_through_a_jump_host_reaches_only_the_target() {
     use termigator_core::proto::askpass::{CHANNEL_ENV, TOKEN_ENV, fetch};
     let jumped = conn(&[
@@ -410,6 +418,7 @@ fn remote_command_and_mosh() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))] // sshpass; macOS always uses askpass
 fn basics_and_password() {
     let c = conn(&[("host", s("h")), ("user", s("u"))]);
     assert_eq!(build(&c, &nk(), &[]), Ok("ssh u@h".to_owned()));

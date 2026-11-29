@@ -341,8 +341,8 @@ fn choices_come_from_the_config() {
     assert_eq!(edit["form"]["baud"], "115200");
 }
 
-// Windows has no external terminal (terminal_mode_for_entry), which this test relies on.
-#[cfg(not(windows))]
+// Windows and macOS have no external terminal (EXTERNAL_TERMINAL), which this test relies on.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn terminal_follows_the_entry_then_the_config() {
     let c = cfg("window: {default_terminal: external}\n");

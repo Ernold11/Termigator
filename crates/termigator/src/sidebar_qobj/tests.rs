@@ -107,8 +107,8 @@ fn tooltips_follow_the_protocol() {
     assert!(connection_tooltip(&ser, None).ends_with("\n\nSerial console"));
 }
 
-// Windows has no external terminal (terminal_mode_for_entry), which this test relies on.
-#[cfg(not(windows))]
+// Windows and macOS have no external terminal (EXTERNAL_TERMINAL), which this test relies on.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn rows_carry_icons_tooltips_and_errors() {
     let c = cfg(

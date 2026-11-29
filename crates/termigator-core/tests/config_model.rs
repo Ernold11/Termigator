@@ -92,8 +92,10 @@ fn golden_terminal() {
             Some("entry") => terminal_mode_for_entry(Some(&a[0]), &a[1]),
             other => panic!("{}: fn {other:?}", common::name(c)),
         };
-        // Windows has no external terminal: the effective mode is always embedded.
-        let want = if cfg!(windows) && matches!(c["fn"].as_str(), Some("default" | "entry")) {
+        // Windows and macOS have no external terminal: the effective mode is always embedded.
+        let want = if !termigator_core::config::model::EXTERNAL_TERMINAL
+            && matches!(c["fn"].as_str(), Some("default" | "entry"))
+        {
             s("embedded")
         } else {
             from_golden(&c["expect"])
@@ -234,8 +236,8 @@ fn terminal_modes() {
         "window",
         cfg(vec![("default_terminal", s("external"))]),
     )]);
-    // No external terminal on Windows.
-    let external = if cfg!(windows) {
+    // No external terminal on Windows and macOS.
+    let external = if !termigator_core::config::model::EXTERNAL_TERMINAL {
         "embedded"
     } else {
         "external"

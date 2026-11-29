@@ -1,4 +1,5 @@
 import QtQuick
+import "../shell/keys.js" as KeyNames
 
 // Preferences: clipboard options.
 PrefPage {
@@ -16,10 +17,10 @@ PrefPage {
     PrefCheck {
         key: "paste_on_right_click"
         text: qsTr("Paste with a right-click")
-        tip: qsTr("The context menu then opens with Ctrl+right-click")
+        tip: KeyNames.text(qsTr("The context menu then opens with Ctrl+right-click"))
     }
     PrefHint {
-        text: qsTr("With right-click paste on, Ctrl+right-click opens the terminal's menu.")
+        text: KeyNames.text(qsTr("With right-click paste on, Ctrl+right-click opens the terminal's menu."))
     }
     PrefCheck {
         key: "paste_on_middle_click"

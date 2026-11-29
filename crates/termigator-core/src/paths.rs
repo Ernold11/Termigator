@@ -145,7 +145,7 @@ pub fn private_runtime_dir(sub: &[&str]) -> Option<PathBuf> {
     private_runtime_dir_in(
         Layout::ACTIVE,
         &ProcessEnv,
-        &std::env::temp_dir(),
+        &platform::runtime_tmp_dir(),
         platform::current_uid(),
         sub,
     )

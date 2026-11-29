@@ -3,6 +3,8 @@
 //! the listing/mkdir/rename/delete/chmod commands run for real by a local `sh` on non-UTF-8 names.
 // Unix-only for now: uses modes, symlinks, sockets or sh stubs.
 #![cfg(unix)]
+// The real-command tests are off on macOS: their helpers and imports are unused there.
+#![cfg_attr(target_os = "macos", allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -17,7 +19,7 @@ use termigator_core::proto::ssh::Env;
 use termigator_core::remote::listing::{
     LS_MARKER, RemoteEntry, RemoteOps, browse_conn, display_name, edit_cache_path, host_key,
     human_size, is_auth_failure, mode_bits, parse_ls_output, quote_bytes, remote_join,
-    remote_parent, with_typed_password,
+    remote_parent,
 };
 
 fn fix_dir() -> String {
@@ -129,13 +131,16 @@ fn argv_matches_golden() {
         };
         if case.get("error").is_some() {
             let msg = case["message"].as_str().expect("message");
+            if common::sshpass_error(msg) {
+                continue;
+            }
             assert_eq!(got, Err(msg.to_owned()), "{n}");
         } else {
             let want: Vec<Vec<u8>> = byte_list(&case["expect"])
                 .into_iter()
                 .map(|a| replace_fix(&a, &fix))
                 .collect();
-            assert_eq!(got, Ok(want), "{n}");
+            assert_eq!(got, Ok(common::platform_argv(want)), "{n}");
         }
     }
 }
@@ -163,6 +168,9 @@ fn parse_matches_golden() {
         let got = parse_ls_output(&common::bytes(&case["input"]));
         if case.get("error").is_some() {
             let msg = case["message"].as_str().expect("message");
+            if common::sshpass_error(msg) {
+                continue;
+            }
             assert_eq!(got, Err(msg.to_owned()), "{n}");
         } else {
             let want = (
@@ -280,6 +288,9 @@ fn conn() -> Value {
 }
 
 #[test]
+// The "server" is this machine: on macOS APFS refuses non-UTF-8 names and the tools are BSD's,
+// while the panel's commands are for Linux servers.
+#[cfg(not(target_os = "macos"))]
 fn real_listing_keeps_non_utf8_newline_and_arrow_names() {
     let dir = scratch("list");
     let names: [&[u8]; 6] = [
@@ -342,6 +353,9 @@ fn real_listing_keeps_non_utf8_newline_and_arrow_names() {
 }
 
 #[test]
+// The "server" is this machine: on macOS APFS refuses non-UTF-8 names and the tools are BSD's,
+// while the panel's commands are for Linux servers.
+#[cfg(not(target_os = "macos"))]
 fn real_stat_gives_size_and_mtime() {
     let dir = scratch("stat");
     let file = dir.join("it's.txt");
@@ -392,6 +406,9 @@ fn real_tilde_expands_and_missing_dir_fails() {
 }
 
 #[test]
+// The "server" is this machine: on macOS APFS refuses non-UTF-8 names and the tools are BSD's,
+// while the panel's commands are for Linux servers.
+#[cfg(not(target_os = "macos"))]
 fn real_rename_never_clobbers_and_moves_non_utf8() {
     let d = scratch("rename");
     let p = |n: &[u8]| path_bytes(&d, n);
@@ -421,6 +438,9 @@ fn real_rename_never_clobbers_and_moves_non_utf8() {
 }
 
 #[test]
+// The "server" is this machine: on macOS APFS refuses non-UTF-8 names and the tools are BSD's,
+// while the panel's commands are for Linux servers.
+#[cfg(not(target_os = "macos"))]
 fn real_mkdir_delete_chmod_hit_the_right_non_utf8_files() {
     let d = scratch("ops");
     let p = |n: &[u8]| path_bytes(&d, n);
@@ -575,6 +595,7 @@ fn a_refused_login_is_told_from_other_failures() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))] // sshpass; macOS always uses askpass
 fn a_typed_password_lifts_batch_mode() {
     let launch = Value::Null;
     let env = Env {
@@ -600,7 +621,7 @@ fn a_typed_password_lifts_batch_mode() {
         "{before}"
     );
 
-    let typed = with_typed_password(&plain, "s3cret");
+    let typed = termigator_core::remote::listing::with_typed_password(&plain, "s3cret");
     assert_eq!(host_key(&typed), host_key(&plain));
     let ops = RemoteOps {
         conn: &typed,

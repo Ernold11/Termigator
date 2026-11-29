@@ -29,6 +29,46 @@ pub struct RegKeyValues {
     pub values: Vec<(String, RegData)>,
 }
 
+/// `PATH` for a macOS app started from Finder or the Dock: launchd gives it only
+/// `/usr/bin:/bin:/usr/sbin:/sbin`, so Homebrew's tools (FreeRDP, TigerVNC, picocom, nmap, …) would
+/// not be found. Appends Homebrew's directories that are missing (after the given ones, so a
+/// `PATH` set by the user still wins); `None` when nothing is missing.
+pub fn path_with_homebrew(path: Option<&std::ffi::OsStr>) -> Option<std::ffi::OsString> {
+    const HOMEBREW: [&str; 3] = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"];
+    let mut dirs: Vec<std::path::PathBuf> = path
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let before = dirs.len();
+    for d in HOMEBREW {
+        if !dirs.iter().any(|x| x.as_os_str() == d) {
+            dirs.push(d.into());
+        }
+    }
+    (dirs.len() != before)
+        .then(|| std::env::join_paths(dirs).ok())
+        .flatten()
+}
+
+#[cfg(all(test, unix))] // `:`-separated, as on macOS
+mod tests {
+    use super::path_with_homebrew;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn homebrew_dirs_are_appended_once() {
+        let got = path_with_homebrew(Some(OsStr::new("/usr/bin:/opt/homebrew/bin")));
+        assert_eq!(
+            got.as_deref(),
+            Some(OsStr::new(
+                "/usr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin"
+            ))
+        );
+        let full = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin";
+        assert_eq!(path_with_homebrew(Some(OsStr::new(full))), None);
+        assert!(path_with_homebrew(None).is_some());
+    }
+}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

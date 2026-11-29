@@ -1,7 +1,7 @@
 //! `termigator_core::proto::tunnels` against the golden corpus (compat/golden/tools_tunnels.json)
 //! and the tunnel logic (the live socat manager is not covered here).
-// Some cases are Unix-only (#[cfg(unix)]): their helpers and imports are unused on Windows.
-#![cfg_attr(windows, allow(unused_imports, dead_code))]
+// Some cases need sshpass (Linux only): their helpers and imports are unused on Windows and macOS.
+#![cfg_attr(any(windows, target_os = "macos"), allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -64,7 +64,7 @@ fn strings(v: &J) -> Vec<String> {
         .collect()
 }
 
-#[cfg(unix)] // golden argv uses sshpass; Windows uses askpass
+#[cfg(all(unix, not(target_os = "macos")))] // golden argv uses sshpass; Windows and macOS use askpass
 #[test]
 fn golden_corpus() {
     let cases = common::golden("tools_tunnels");

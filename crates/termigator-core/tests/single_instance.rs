@@ -187,8 +187,8 @@ fn at_most_eight_connections_are_served_at_once() {
     let replies: Vec<Vec<u8>> = slow
         .into_iter()
         .map(|mut c| {
-            c.set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("timeout");
+            // macOS refuses (EINVAL) a timeout on a socket the server already closed (over the cap).
+            let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
             let mut got = Vec::new();
             c.read_to_end(&mut got).expect("read");
             got

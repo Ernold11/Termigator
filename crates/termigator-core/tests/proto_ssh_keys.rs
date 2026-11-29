@@ -159,8 +159,9 @@ fn golden_corpus() {
                     c["with_password"].as_bool().unwrap(),
                     &|name| tools.iter().any(|t| t == name),
                 );
-                if cfg!(windows) && c["with_password"].as_bool().unwrap() {
-                    // Windows has no sshpass: a saved password goes through askpass.
+                if cfg!(any(windows, target_os = "macos")) && c["with_password"].as_bool().unwrap()
+                {
+                    // Windows and macOS have no sshpass: a saved password goes through askpass.
                     assert!(got.as_ref().map_or(true, |a| a[0] != "sshpass"), "{n}");
                 } else if c.get("error").is_some() {
                     assert_eq!(got, Err(message(c)), "{n}");
@@ -304,9 +305,9 @@ fn copy_id_guards_and_password() {
         &all,
     )
     .unwrap();
-    // Windows has no sshpass: a saved password goes through askpass instead.
+    // Windows and macOS have no sshpass: a saved password goes through askpass instead.
     let tail = ["ssh-copy-id", "-i", "/k.pub", "-p", "2200", "u@h"];
-    let want: Vec<&str> = if cfg!(windows) {
+    let want: Vec<&str> = if cfg!(any(windows, target_os = "macos")) {
         tail.to_vec()
     } else {
         ["sshpass", "-e"].iter().chain(&tail).copied().collect()

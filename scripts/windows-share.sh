@@ -5,8 +5,21 @@
 # pass it to scripts/make-windows-installer.ps1 -Share.
 #
 #   scripts/windows-share.sh <out-dir>
+#   scripts/windows-share.sh <out-dir> --macos       # the same for scripts/make-macos.sh SHARE=
+#                                                    # (the Rust licences are collected on the Mac)
+#   scripts/windows-share.sh <out-dir> --data-only   # only the data, no licences/sources
 set -euo pipefail
-out="${1:?usage: $0 <out-dir>}"
+usage="usage: $0 <out-dir> [--macos] [--data-only]"
+out="${1:?$usage}"
+shift
+data_only=0 macos=0
+for a in "$@"; do
+    case $a in
+        --data-only) data_only=1 ;;
+        --macos) macos=1 ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+done
 first() { for f in "$@"; do [[ -f $f ]] && { echo "$f"; return; }; done; echo "missing: $1" >&2; exit 1; }
 mkdir -p "$out/color-schemes" "$out/fonts"
 cp /usr/share/color-schemes/Breeze{Light,Dark}.colors "$out/color-schemes/"
@@ -29,6 +42,7 @@ qrc=$(mktemp --suffix=.qrc); trap 'rm -f "$qrc"' EXIT
     echo '</qresource></RCC>'
 } >"$qrc"
 "$rcc" --binary "$qrc" -o "$out/icons/breeze-dark.rcc"
+((data_only)) && { echo "share (data only): $out"; exit 0; }
 
 # Licences of what the installer carries: Termigator's, the Rust crates and libghostty-vt for the
 # Windows target, and the projects behind the Qt / KF6 / other DLLs from KDE Craft (taken from this
@@ -38,21 +52,33 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 lic="$out/licenses"
 rm -rf "$lic"
 install -Dm644 -t "$lic/termigator" "$repo/LICENSE"
-python3 -I "$repo/scripts/third-party-licenses.py" rust "$lic/termigator/THIRD-PARTY-RUST.txt" --target x86_64-pc-windows-msvc
-python3 -I "$repo/scripts/third-party-licenses.py" system "$lic/packages" --packages \
+((macos)) || python3 -I "$repo/scripts/third-party-licenses.py" rust "$lic/termigator/THIRD-PARTY-RUST.txt" --target x86_64-pc-windows-msvc
+# The macOS bundle has a few more libraries from Craft than the Windows installer.
+extra=()
+((macos)) && extra=(glib2 libffi sqlite libxml2 kauth fftw kconfigwidgets kwindowsystem knotifications)
+python3 -I "$repo/scripts/third-party-licenses.py" system "$lic/packages" --packages "${extra[@]}" \
     qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style karchive kcolorscheme kconfig kcoreaddons \
     kguiaddons ki18n kiconthemes kwidgetsaddons sonnet breeze breeze-icons noto-fonts ttf-hack \
     icu freetype2 harfbuzz brotli bzip2 gettext libjpeg-turbo openssl xz libpng pcre2 zlib zstd libb2
 # GNU libiconv (iconv.dll) has no package here: glibc has its own iconv.
 install -Dm644 /usr/share/licenses/spdx/LGPL-2.1-or-later.txt "$lic/packages/libiconv/LGPL-2.1-or-later.txt"
 printf 'libiconv\t(KDE Craft build)\tLGPL-2.1-or-later\thttps://www.gnu.org/software/libiconv/\n' >>"$lic/packages/PACKAGES.txt"
-cat >>"$lic/packages/PACKAGES.txt" <<'EOF2'
+if ((macos)); then
+    cat >>"$lic/packages/PACKAGES.txt" <<'EOF2'
+
+On macOS these libraries are KDE Craft's builds of the same projects (https://community.kde.org/Craft);
+the versions above are those of the Linux packages the licence texts were taken from. The versions
+shipped, and their sources, are in SOURCES.txt (written by scripts/make-macos.sh).
+EOF2
+else
+    cat >>"$lic/packages/PACKAGES.txt" <<'EOF2'
 
 On Windows these libraries are KDE Craft's builds of the same projects (https://community.kde.org/Craft);
 the versions above are those of the Linux packages the licence texts were taken from. The versions
 shipped, and their sources, are in SOURCES.txt (written by scripts/make-windows-installer.ps1). The
 Microsoft Visual C++ runtime DLLs are redistributed under Microsoft's Visual Studio redistribution terms.
 EOF2
+fi
 # share\ holds data from this machine's packages (Breeze colour schemes and dark icons; the fonts
 # are OFL / MIT): the upstream release archives of those versions, for the sources archive that
 # make-windows-installer.ps1 builds. KDE's archives are the source of Arch's packages.
@@ -67,7 +93,7 @@ for pkg in breeze-icons breeze; do
     esac
     f="$cache/${url##*/}"
     if [[ ! -s $f ]]; then
-        curl -fsSL --retry 3 -o "$f.part" "$url"
+        curl -fsSL --retry 3 --retry-all-errors -o "$f.part" "$url"
         mv "$f.part" "$f"
     fi
     printf '%s\t%s\t%s\t%s\n' "$pkg" "$ver" "$url" "$(sha256sum "$f" | cut -d' ' -f1)" >>"$out/upstream-sources.txt"

@@ -37,6 +37,8 @@ const QML_FILES: &[&str] = &[
     "qml/shell/UpdateCheck.qml",
     "qml/shell/EnvMark.qml",
     "qml/shell/KeyedMenuContent.qml",
+    // Lower-case: a JavaScript library imported by path, not a QML type in the qmldir.
+    "qml/shell/keys.js",
     "qml/shell/SingleInstanceSmoke.qml",
     "qml/shell/SmokeCheck.qml",
     "qml/shell/StartupCheck.qml",
@@ -178,10 +180,11 @@ fn main() {
             ),
         );
     // applyFixedLook (shell_native.cpp): KF6 colour schemes and the Breeze icon theme.
-    // Windows: KF6 comes from the same KDE Craft root as qmake (`<root>\\bin\\qmake.exe`), headers
-    // in `<root>\\include\\KF6`, import libraries in `<root>\\lib`. With it the Breeze icon theme
-    // compiled into KF6BreezeIcons.dll is the app's icon theme there (no system theme on Windows).
-    let craft_root = (std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows"))
+    // Windows and macOS: KF6 comes from the same KDE Craft root as qmake (`<root>/bin/qmake`),
+    // headers in `<root>/include/KF6`, libraries in `<root>/lib`. With it the Breeze icon theme
+    // compiled into KF6BreezeIcons is the app's icon theme there (no system theme).
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let craft_root = (target_os == "windows" || target_os == "macos")
         .then(|| std::env::var_os("QMAKE"))
         .flatten()
         .map(std::path::PathBuf::from)
@@ -192,6 +195,11 @@ fn main() {
             "cargo:rustc-link-search=native={}",
             root.join("lib").display()
         );
+    }
+    // macOS: room in the Mach-O header for macdeployqt to rewrite every library path to the
+    // bundle's (install_name_tool: "larger updated load commands do not fit").
+    if target_os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-headerpad_max_install_names");
     }
     // MessageBeep (message_native.cpp): the message box and bell sounds on Windows.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

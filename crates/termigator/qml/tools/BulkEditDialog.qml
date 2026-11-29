@@ -148,7 +148,7 @@ ToolDialog {
         QQC2.CheckBox {
             id: terminalTick
 
-            visible: Qt.platform.os !== "windows" // no external terminal there
+            visible: Qt.platform.os === "linux" // no external terminal elsewhere
             text: qsTr("Terminal:")
         }
         DataCombo {

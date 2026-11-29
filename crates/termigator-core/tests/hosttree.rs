@@ -127,8 +127,8 @@ fn golden_build() {
         let e = &c["expect"];
         let name = common::name(c);
         let mut want: Vec<J> = e["rows"].as_array().cloned().unwrap_or_default();
-        // Windows has no external terminal (terminal_mode_for_entry), so no "ext" badge.
-        if cfg!(windows) {
+        // Windows and macOS have no external terminal (EXTERNAL_TERMINAL), so no "ext" badge.
+        if !termigator_core::config::model::EXTERNAL_TERMINAL {
             for row in &mut want {
                 if row["badge"] == "ext" {
                     row["badge"] = "".into();

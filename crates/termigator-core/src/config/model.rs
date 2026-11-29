@@ -208,19 +208,22 @@ pub fn normalize_terminal_mode(value: Option<&Value>) -> &'static str {
     }
 }
 
-/// `window.default_terminal`; always `embedded` on Windows, which has no external terminal
-/// (launch.template runs through setsid(1) and a POSIX shell line).
+/// An external terminal (launch.template runs through setsid(1), default Konsole) exists only on
+/// Linux: Windows and macOS have no setsid(1).
+pub const EXTERNAL_TERMINAL: bool = !cfg!(any(windows, target_os = "macos"));
+
+/// `window.default_terminal`; always `embedded` without [`EXTERNAL_TERMINAL`].
 pub fn default_terminal_from_cfg(cfg: &Value) -> &'static str {
-    if cfg!(windows) {
+    if !EXTERNAL_TERMINAL {
         return TERMINAL_EMBEDDED;
     }
     normalize_terminal_mode(section(cfg, "window").get("default_terminal"))
 }
 
 /// The entry's own `terminal` when set (not `None`, not blank), else the config default; always
-/// `embedded` on Windows (see [`default_terminal_from_cfg`]).
+/// `embedded` without [`EXTERNAL_TERMINAL`] (see [`default_terminal_from_cfg`]).
 pub fn terminal_mode_for_entry(entry: Option<&Value>, cfg: &Value) -> &'static str {
-    if cfg!(windows) {
+    if !EXTERNAL_TERMINAL {
         return TERMINAL_EMBEDDED;
     }
     let own = entry
