@@ -6,14 +6,13 @@
 # screenshots) stay on the run too.
 #
 # A tag v<version> (Cargo.toml's version) makes the draft of that tag, with the clean package names
-# and the notes of its CHANGELOG section. A push to the working branch below makes a TEST draft
-# ("test-<run>", Unreleased notes, +git package names) to delete after a look.
+# and the notes of its CHANGELOG section. Run by hand (Actions → Release → Run workflow) on a branch,
+# it makes a TEST draft ("test-<run>", +git package names) to delete after a look.
 name: Release
 
 on:
   push:
     tags: ["v*"]
-    branches: [agent_macos]
   workflow_dispatch:
 
 # Read-only, except the last job, which creates the draft.
@@ -194,7 +193,8 @@ jobs:
             mv rel/Termigator-x86_64.AppImage "rel/Termigator-$ver-x86_64.AppImage"
           fi
           (cd rel && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
-          if [ "$GITHUB_REF_TYPE" = tag ]; then section="$ver"; else section="Unreleased"; fi
+          section="$ver"
+          if [ "$GITHUB_REF_TYPE" != tag ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then section="Unreleased"; fi
           {
             awk -v s="## [$section]" 'index($0, s) == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md
             echo
