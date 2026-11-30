@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -265,6 +266,24 @@ def sources(outdir: Path, files: list[str], packages: list[str]) -> None:
     print(f"{outdir}: {len(srcs)} source packages for {len(rows)} packages")
 
 
+def download(url: str, dest: Path, tries: int = 5) -> None:
+    """`url` into `dest`. download.kde.org sends each request to a mirror of its choosing and one may
+    be down (ftp.icm.edu.pl timed out twice in a row for the 0.5.0 installer): ask again, a few times."""
+    import urllib.request
+
+    for attempt in range(1, tries + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f)
+            return
+        except OSError as e:  # URLError, timeouts and connection errors are OSErrors
+            dest.unlink(missing_ok=True)
+            if attempt == tries:
+                raise
+            print(f"{url}: {e}; trying again ({attempt}/{tries - 1})", file=sys.stderr)
+            time.sleep(5 * attempt)
+
+
 def sha256(p: Path) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -421,7 +440,7 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
         dest = outdir / "share" / url.rsplit("/", 1)[-1]
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.is_file() or sha256(dest) != want:
-            urllib.request.urlretrieve(url, dest)
+            download(url, dest)
         if sha256(dest) != want:
             sys.exit(f"{url}: checksum mismatch")
         rows.append(f"{name}\t{ver}\t{dest.name} ({url})")
