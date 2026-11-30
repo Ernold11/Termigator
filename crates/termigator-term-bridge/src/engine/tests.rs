@@ -363,3 +363,68 @@ fn the_cursor_is_hidden_while_the_view_shows_the_history() {
     engine.scroll_to_bottom();
     assert!(engine.snapshot().expect("snapshot").cursor.visible);
 }
+
+#[test]
+fn copying_a_soft_wrapped_line_gives_one_line() {
+    let mut engine = Engine::new(10, 5, None, CELL).expect("engine");
+    engine.feed("zażółć gęślą jaźń\r\n".as_bytes());
+    assert!(engine.snapshot().expect("snapshot").row_data[0].wrapped);
+    engine.select((0, 0), (6, 1), false).expect("select");
+    assert_eq!(engine.selected_text().expect("text"), "zażółć gęślą jaźń");
+}
+
+#[test]
+fn copying_keeps_hard_line_ends_and_joins_soft_wraps() {
+    let mut engine = Engine::new(10, 6, None, CELL).expect("engine");
+    // Row 0-1: one logical line; row 2: its own line; row 3-4: another wrapped line.
+    engine.feed(b"0123456789abc\r\nshort\r\nABCDEFGHIJxyz");
+    engine.select((0, 0), (2, 4), false).expect("select");
+    assert_eq!(
+        engine.selected_text().expect("text"),
+        "0123456789abc\nshort\nABCDEFGHIJxyz"
+    );
+}
+
+#[test]
+fn copying_a_fragment_across_a_soft_wrap() {
+    let mut engine = Engine::new(10, 5, None, CELL).expect("engine");
+    engine.feed(b"one two three four");
+    // "two three" starts at column 4 of row 0 and ends at column 2 of row 1.
+    engine.select((4, 0), (2, 1), false).expect("select");
+    assert_eq!(engine.selected_text().expect("text"), "two three");
+}
+
+#[test]
+fn copying_keeps_inner_spaces_of_a_wrapped_line() {
+    let mut engine = Engine::new(10, 5, None, CELL).expect("engine");
+    // A space falls exactly on the wrap boundary (column 9) and there are runs of spaces.
+    engine.feed(b"a  b     c   d  e");
+    engine.select((0, 0), (6, 1), false).expect("select");
+    assert_eq!(engine.selected_text().expect("text"), "a  b     c   d  e");
+}
+
+#[test]
+fn copying_after_a_resize_follows_the_new_wrapping() {
+    let mut engine = Engine::new(20, 5, None, CELL).expect("engine");
+    engine.feed(b"0123456789abcdefghij-tail\r\nnext");
+    engine.resize(8, 8, CELL).expect("narrow");
+    engine.select((0, 0), (3, 4), false).expect("select");
+    assert_eq!(
+        engine.selected_text().expect("text"),
+        "0123456789abcdefghij-tail\nnext"
+    );
+    engine.resize(40, 5, CELL).expect("wide");
+    engine.select((0, 0), (3, 1), false).expect("select");
+    assert_eq!(
+        engine.selected_text().expect("text"),
+        "0123456789abcdefghij-tail\nnext"
+    );
+}
+
+#[test]
+fn block_selection_keeps_one_line_per_row() {
+    let mut engine = Engine::new(10, 5, None, CELL).expect("engine");
+    engine.feed(b"0123456789abcdefghij");
+    engine.select((2, 0), (4, 1), true).expect("select");
+    assert_eq!(engine.selected_text().expect("text"), "234\ncde");
+}

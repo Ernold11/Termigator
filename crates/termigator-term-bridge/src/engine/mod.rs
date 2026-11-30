@@ -1067,9 +1067,19 @@ impl Engine {
         paste::is_safe(text)
     }
 
-    /// The current selection as plain text; empty when nothing is selected.
+    /// The current selection as plain text; empty when nothing is selected. Rows joined by a
+    /// soft wrap (the row's wrap flag, kept up to date by reflow) come out as one line; only
+    /// real line ends become `\n`. A block selection still gives one line per row.
     pub fn selected_text(&self) -> Result<String> {
-        let bytes = self.term.format_selection_alloc(FormatOptions::new())?;
+        let Some(selection) = self.term.selection()? else {
+            return Ok(String::new());
+        };
+        let unwrap = !selection.is_rectangle();
+        let bytes = self.term.format_selection_alloc(
+            FormatOptions::new()
+                .with_unwrap(unwrap)
+                .with_selection(&selection),
+        )?;
         Ok(bytes
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_default())
