@@ -3,7 +3,9 @@
 All notable changes to Termigator. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-11-30
+
+Termigator on Windows updates itself; copy and paste in the terminal work as in Konsole and PuTTY.
 
 ### Added
 
@@ -17,6 +19,20 @@ versions follow [Semantic Versioning](https://semver.org/).
   notes, **Remind Me Later** and **Skip This Version**. While Termigator runs, the daily check repeats
   itself, so a window left open for days still learns about a release. About shows whether a newer
   version is out.
+
+### Embedded terminal
+
+- **Copying a soft-wrapped line gives one line**: a long command or URL wrapped by the terminal width is
+  copied without the line breaks the wrapping put in (block selections still give one line per row).
+- **Konsole's clipboard keys**: Ctrl+Ins copies, Ctrl+Shift+Ins pastes the mouse selection (new
+  **Edit → Paste selection**) and Ctrl+middle-click pastes the selection and presses Enter.
+- **Windows and macOS**: the middle click pastes the clipboard, as in PuTTY and MobaXterm (it used to paste
+  the last mouse selection, so text copied elsewhere with Ctrl+C never came out). On Windows a mouse
+  selection is copied by default (Preferences → Clipboard). Linux is unchanged.
+
+### Packages
+
+- The sources archives retry a download from download.kde.org, whose mirrors are sometimes down.
 
 ## [0.5.0] - 2026-11-29
 
