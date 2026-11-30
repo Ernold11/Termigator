@@ -1004,6 +1004,52 @@ Item {
                 expect(!has(t, "CLIPKEEP"), "the middle-click pasted the clipboard");
             }
         },
+        // Konsole's Insert keys: Shift+Ins pastes the clipboard, Ctrl+Shift+Ins the mouse
+        // selection, Ctrl+Ins copies.
+        {
+            "name": "insert keys open",
+            "fn": () => {
+                held.ins = open("ins", "printf 'INS%s\\n' WORD; exec cat");
+            }
+        },
+        {
+            "name": "insert keys paste",
+            "fn": () => {
+                const t = held.ins, v = view(t);
+                if (!v || !v.term || !has(t, "INSWORD"))
+                    return false;
+                focusTab(t);
+                host.copyText("CLIPINS");
+                const p = v.term.mapToItem(null, 4, 4);
+                Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, Qt.NoModifier);
+                expect(v.term.selectedText() === "INSWORD", "double-click selected " + v.term.selectedText());
+                key(Qt.Key_Insert, Qt.ShiftModifier);
+                key(Qt.Key_Insert, Qt.ControlModifier | Qt.ShiftModifier);
+                key(Qt.Key_Return, Qt.NoModifier, "\r");
+            }
+        },
+        {
+            "name": "insert keys pasted",
+            "fn": () => {
+                const t = held.ins, v = view(t);
+                // The tty echo and cat's copy.
+                if (t.session.ext.history.split("CLIPINSINSWORD").length < 3)
+                    return false;
+                const p = v.term.mapToItem(null, 4, 4);
+                Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, Qt.NoModifier);
+                key(Qt.Key_Insert, Qt.ControlModifier);
+                key(Qt.Key_Insert, Qt.ShiftModifier);
+                key(Qt.Key_Return, Qt.NoModifier, "\r");
+            }
+        },
+        {
+            "name": "ctrl insert copied",
+            "fn": () => {
+                // INSWORD: the first line and the two of CLIPINSINSWORD, then the pasted copy twice.
+                if (held.ins.session.ext.history.split("INSWORD").length < 6)
+                    return false;
+            }
+        },
         // A program that reports the mouse gets plain drags; Shift selects and pastes anyway.
         {
             "name": "shift open",
@@ -1086,6 +1132,29 @@ Item {
                 if (view(held.mid).pasteDialog.visible)
                     return false;
                 expect(!held.midAccepted, "Enter on No pasted");
+            }
+        },
+        // As in Konsole, Ctrl+middle-click pastes the selection and presses Enter: the tty echo
+        // and cat's copy of the line.
+        {
+            "name": "ctrl middle",
+            "fn": () => {
+                const t = held.mid, v = view(t);
+                focusTab(t);
+                const p = v.term.mapToItem(null, 4, 4);
+                Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, Qt.NoModifier);
+                expect(v.term.selectedText() === "MIDWORD", "double-click selected " + v.term.selectedText());
+                held.midCount = t.session.ext.history.split("MIDWORD").length;
+                Probe.click(shell, p.x, p.y, Qt.MiddleButton, 1, Qt.ControlModifier);
+            }
+        },
+        {
+            "name": "ctrl middle pasted with Enter",
+            "fn": () => {
+                const t = held.mid;
+                if (t.session.ext.history.split("MIDWORD").length < held.midCount + 2)
+                    return false;
+                expect(!has(t, "CLIPKEEP"), "the Ctrl+middle-click pasted the clipboard");
             }
         },
         // The copy and paste keys, copy on select, paste on a right-click,

@@ -205,7 +205,8 @@
       {
        "text": "&Copy",
        "keys": [
-        "Ctrl+Shift+C"
+        "Ctrl+Shift+C",
+        "Ctrl+Ins"
        ],
        "checkable": false,
        "tip": "",
@@ -220,6 +221,16 @@
        ],
        "checkable": false,
        "tip": "",
+       "display_only": true,
+       "kind": "action"
+      },
+      {
+       "text": "Paste s&election",
+       "keys": [
+        "Ctrl+Shift+Ins"
+       ],
+       "checkable": false,
+       "tip": "Paste the last mouse selection (the primary selection on Linux)",
        "display_only": true,
        "kind": "action"
       },
@@ -785,12 +796,17 @@
     [
      "Edit",
      "Copy",
-     "Ctrl+Shift+C"
+     "Ctrl+Shift+C, Ctrl+Ins"
     ],
     [
      "Edit",
      "Paste",
      "Ctrl+Shift+V, Shift+Ins"
+    ],
+    [
+     "Edit",
+     "Paste selection",
+     "Ctrl+Shift+Ins"
     ],
     [
      "Edit",

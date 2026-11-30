@@ -113,7 +113,8 @@ public:
     Q_INVOKABLE bool findNext(const QString &needle, bool caseSensitive, bool regex, bool forward,
                               bool current);
     Q_INVOKABLE QString hotspotUrlAt(int x, int y);
-    Q_INVOKABLE void pasteSelection();
+    // appendReturn: Ctrl+middle click pastes and runs, as in Konsole.
+    Q_INVOKABLE void pasteSelection(bool appendReturn = false);
     Q_INVOKABLE void setScrollbarValue(int value);
 
 protected:

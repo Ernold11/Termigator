@@ -427,7 +427,7 @@ void GhosttyTerminalItem::pasteText(const QString &text, bool appendReturn)
     paste(data);
 }
 
-void GhosttyTerminalItem::pasteSelection()
+void GhosttyTerminalItem::pasteSelection(bool appendReturn)
 {
     if (m_session == nullptr)
         return;
@@ -445,10 +445,10 @@ void GhosttyTerminalItem::pasteSelection()
     if (text.isEmpty())
         return;
     if (m_confirmMultilinePaste && text.contains(QLatin1Char('\n'))) {
-        emit multilinePasteRequested(text, false);
+        emit multilinePasteRequested(text, appendReturn);
         return;
     }
-    paste(text);
+    pasteText(text, appendReturn);
 }
 
 void GhosttyTerminalItem::setScrollbarValue(int value)
@@ -588,7 +588,7 @@ void GhosttyTerminalItem::mousePressEvent(QMouseEvent *event)
     }
     if (button == 4) {
         if (m_pasteOnMiddleClick)
-            pasteSelection();
+            pasteSelection(event->modifiers().testFlag(Qt::ControlModifier));
         event->accept();
         return;
     }

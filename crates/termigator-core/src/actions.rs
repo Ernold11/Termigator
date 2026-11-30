@@ -278,7 +278,15 @@ pub const ACTIONS: &[Action] = &[
     .sep()
     .tip("Close every session and tunnel and exit"),
     // ---- Edit (terminal-handled keys, shown for discoverability)
-    act("edit.copy", "Edit", "&Copy", "edit-copy", &["Ctrl+Shift+C"]).ctx(DisplayOnly),
+    // The keys are Konsole's: Ctrl+Ins / Shift+Ins as in CUA, Ctrl+Shift+Ins for the selection.
+    act(
+        "edit.copy",
+        "Edit",
+        "&Copy",
+        "edit-copy",
+        &["Ctrl+Shift+C", "Ctrl+Ins"],
+    )
+    .ctx(DisplayOnly),
     act(
         "edit.paste",
         "Edit",
@@ -287,6 +295,15 @@ pub const ACTIONS: &[Action] = &[
         &["Ctrl+Shift+V", "Shift+Ins"],
     )
     .ctx(DisplayOnly),
+    act(
+        "edit.paste_selection",
+        "Edit",
+        "Paste s&election",
+        "edit-paste",
+        &["Ctrl+Shift+Ins"],
+    )
+    .ctx(DisplayOnly)
+    .tip("Paste the last mouse selection (the primary selection on Linux)"),
     act(
         "edit.find",
         "Edit",

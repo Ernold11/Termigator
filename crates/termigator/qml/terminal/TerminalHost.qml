@@ -323,6 +323,7 @@ Item {
         const a = shell.shellActions;
         a.handle("edit.copy", () => withView(v => v.copy()));
         a.handle("edit.paste", () => withView(v => v.paste()));
+        a.handle("edit.paste_selection", () => withView(v => v.pasteSelection()));
         a.handle("edit.find", () => thost.find());
         a.handle("view.zoom_in", () => withView(v => v.zoomIn()));
         a.handle("view.zoom_out", () => withView(v => v.zoomOut()));

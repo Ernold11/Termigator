@@ -37,6 +37,11 @@ FocusScope {
             term.pasteClipboard();
     }
 
+    function pasteSelection() {
+        if (term)
+            term.pasteSelection();
+    }
+
     // The zoom belongs to the tab (tab.zoom), not to this view: the view is made anew on every move.
     function zoomIn() {
         if (session)
@@ -118,7 +123,17 @@ FocusScope {
                 return;
             }
         }
-        if (ctrl && !alt && !meta) {
+        if (!alt && !meta && event.key === Qt.Key_Insert && (ctrl || shift)) {
+            // As in Konsole: Ctrl+Ins copies, Shift+Ins pastes the clipboard, Ctrl+Shift+Ins the
+            // mouse selection.
+            if (ctrl && shift)
+                pasteSelection();
+            else if (ctrl)
+                copy();
+            else
+                paste();
+            event.accepted = true;
+        } else if (ctrl && !alt && !meta) {
             // Zoom before the terminal sees the key (ADR-11); Ctrl+- but not Ctrl+_: that is undo
             // in readline and go-to-line in nano.
             if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
@@ -140,9 +155,6 @@ FocusScope {
                 toggleFind();
                 event.accepted = true;
             }
-        } else if (shift && !ctrl && !alt && !meta && event.key === Qt.Key_Insert) {
-            paste();
-            event.accepted = true;
         }
     }
 
@@ -183,7 +195,7 @@ FocusScope {
         }, {
             "text": qsTr("Paste Selection"),
             "tip": qsTr("Paste the last mouse selection (the primary selection on Linux)"),
-            "fn": () => term.pasteSelection()
+            "fn": () => pasteSelection()
         }, "-", {
             "text": qsTr("Enable folder tracking in this shell"),
             "tip": qsTr("Types a one-line prompt hook (bash / zsh) into this session so it reports its\ncurrent directory — the Files panel then follows every cd."),
