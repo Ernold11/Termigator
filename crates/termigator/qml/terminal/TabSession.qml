@@ -31,7 +31,7 @@ Item {
             "blinking_cursor": false,
             "bracketed_paste": true,
             "confirm_multiline": true,
-            "copy_on_select": false,
+            "copy_on_select": Qt.platform.os === "windows", // COPY_ON_SELECT in config/model.rs
             "paste_on_right_click": false,
             "paste_on_middle_click": true,
             "clipboard_write": true,

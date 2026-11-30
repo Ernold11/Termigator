@@ -9,8 +9,9 @@ use termigator_core::config::groups::{
     normalize_group_value,
 };
 use termigator_core::config::model::{
-    connection_protocol, default_config, default_terminal_from_cfg, launch_embedded_int,
-    normalize_terminal_mode, proxy_jump, proxy_jump_value, terminal_mode_for_entry, value_int,
+    COPY_ON_SELECT, connection_protocol, default_config, default_terminal_from_cfg,
+    launch_embedded_int, normalize_terminal_mode, proxy_jump, proxy_jump_value,
+    terminal_mode_for_entry, value_int,
 };
 
 fn from_golden(v: &J) -> Value {
@@ -62,11 +63,45 @@ fn cfg(pairs: Vec<(&str, Value)>) -> Value {
     Value::Map(pairs.into_iter().map(|(k, v)| (s(k), v)).collect())
 }
 
+/// The golden table holds Linux's defaults; `launch.copy_on_select` follows the platform.
+fn platform_defaults(mut cfg: Value) -> Value {
+    let Value::Map(sections) = &mut cfg else {
+        return cfg;
+    };
+    for (name, section) in sections.iter_mut() {
+        if let (Value::Str(name), Value::Map(pairs)) = (name, section)
+            && name == "launch"
+        {
+            for (key, value) in pairs.iter_mut() {
+                if matches!(key, Value::Str(k) if k == "copy_on_select") {
+                    *value = Value::Bool(COPY_ON_SELECT);
+                }
+            }
+        }
+    }
+    cfg
+}
+
 #[test]
 fn golden_defaults() {
     let cases = common::golden("model_defaults");
     assert_eq!(cases.len(), 1);
-    assert_eq!(default_config(), from_golden(&cases[0]["expect"]));
+    assert_eq!(
+        default_config(),
+        platform_defaults(from_golden(&cases[0]["expect"]))
+    );
+}
+
+#[test]
+fn copy_on_select_is_on_by_default_only_on_windows() {
+    // PuTTY and MobaXterm copy a mouse selection; Konsole keeps it as the primary selection.
+    assert_eq!(COPY_ON_SELECT, cfg!(windows));
+    let cfg = default_config();
+    let launch = cfg.get("launch").expect("launch");
+    assert_eq!(
+        launch.get("copy_on_select"),
+        Some(&Value::Bool(cfg!(windows)))
+    );
 }
 
 #[test]

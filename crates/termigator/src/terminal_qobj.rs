@@ -27,8 +27,8 @@ use cxx_qt_lib::{QString, QStringList};
 use serde_json::{Value as J, json};
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::{
-    DEFAULT_SCROLLBACK_LINES, launch_embedded_int, section, strip_space, truthy, value_int,
-    value_str,
+    COPY_ON_SELECT, DEFAULT_SCROLLBACK_LINES, launch_embedded_int, section, strip_space, truthy,
+    value_int, value_str,
 };
 use termigator_core::konsole::{
     XdgDirs, choose_color_scheme, default_appearance, effective_font_size, pick_terminal_font,
@@ -397,7 +397,7 @@ pub fn look_json(
         "blinking_cursor": opt_bool(lo, "blinking_cursor", false),
         "bracketed_paste": opt_bool(lo, "bracketed_paste", true),
         "confirm_multiline": opt_bool(lo, "confirm_multiline_paste", true),
-        "copy_on_select": opt_bool(lo, "copy_on_select", false),
+        "copy_on_select": opt_bool(lo, "copy_on_select", COPY_ON_SELECT),
         "paste_on_right_click": opt_bool(lo, "paste_on_right_click", false),
         "paste_on_middle_click": opt_bool(lo, "paste_on_middle_click", true),
         "clipboard_write": opt_bool(lo, "allow_clipboard_write", true),

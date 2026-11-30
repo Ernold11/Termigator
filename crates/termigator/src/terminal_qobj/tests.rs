@@ -54,7 +54,7 @@ fn look_follows_settings_and_the_entrys_own_font() {
     assert_eq!(j["blinking_cursor"], true);
     assert_eq!(j["bracketed_paste"], true);
     assert_eq!(j["confirm_multiline"], true);
-    assert_eq!(j["copy_on_select"], false);
+    assert_eq!(j["copy_on_select"], COPY_ON_SELECT);
     assert_eq!(j["paste_on_middle_click"], true);
     assert_eq!(j["clipboard_write"], true);
 

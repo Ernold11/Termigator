@@ -15,8 +15,8 @@ use termigator_core::close_action::{self, CloseAction};
 use termigator_core::config::doc::Value;
 use termigator_core::config::environments;
 use termigator_core::config::model::{
-    DEFAULT_SCROLLBACK_LINES, default_config, normalize_terminal_mode, section, strip_space,
-    truthy, value_int, value_str,
+    COPY_ON_SELECT, DEFAULT_SCROLLBACK_LINES, default_config, normalize_terminal_mode, section,
+    strip_space, truthy, value_int, value_str,
 };
 use termigator_core::konsole::{XdgDirs, scheme_dirs};
 use termigator_core::proto::rdp;
@@ -303,7 +303,10 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         "confirm_multiline_paste",
         json!(flag_of(l, "confirm_multiline_paste", true)),
     );
-    put("copy_on_select", json!(flag_of(l, "copy_on_select", false)));
+    put(
+        "copy_on_select",
+        json!(flag_of(l, "copy_on_select", COPY_ON_SELECT)),
+    );
     put(
         "paste_on_right_click",
         json!(flag_of(l, "paste_on_right_click", false)),

@@ -131,7 +131,7 @@ Item {
             expect(find("default_terminal").currentIndex === 0 && find("default_terminal").currentText === "Embedded in Termigator", "open sessions");
             expect(find("quick_style").count > 0 && find("quick_style").currentValue === "org.kde.desktop", "style combo " + find("quick_style").currentValue);
             expect(!find("style_restart_hint").visible, "restart hint before a style change");
-            expect(find("bracketed_paste").checked && !find("copy_on_select").checked && find("paste_on_middle_click").checked, "check boxes");
+            expect(find("bracketed_paste").checked && find("copy_on_select").checked === (Qt.platform.os === "windows") && find("paste_on_middle_click").checked, "check boxes");
             expect(find("ssh_keepalive_seconds").enabled, "keepalive seconds");
         },
         // Long model entries must not widen the form beyond the page, at the minimum window width.

@@ -75,7 +75,7 @@ pub fn default_config() -> Value {
                 ("shell", s("")),
                 ("editor", s("")),
                 ("confirm_multiline_paste", Bool(true)),
-                ("copy_on_select", Bool(false)),
+                ("copy_on_select", Bool(COPY_ON_SELECT)),
                 ("paste_on_right_click", Bool(false)),
                 ("paste_on_middle_click", Bool(true)),
                 ("allow_clipboard_write", Bool(true)),
@@ -207,6 +207,11 @@ pub fn normalize_terminal_mode(value: Option<&Value>) -> &'static str {
         _ => TERMINAL_EMBEDDED,
     }
 }
+
+/// `launch.copy_on_select`: a mouse selection goes to the clipboard on its own. On by default on
+/// Windows, as in PuTTY and MobaXterm (one clipboard, no primary selection); off elsewhere, as in
+/// Konsole (the selection is the primary selection, the clipboard takes an explicit copy).
+pub const COPY_ON_SELECT: bool = cfg!(windows);
 
 /// An external terminal (launch.template runs through setsid(1), default Konsole) exists only on
 /// Linux: Windows and macOS have no setsid(1).
