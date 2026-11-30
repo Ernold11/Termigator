@@ -19,8 +19,8 @@
 //! The view's QML API: `findNext()` + `searchResult`, `selectedText()`,
 //! `hotspotUrlAt()` + `linkActivated` (Ctrl+click, scheme allowlist),
 //! `confirmMultilinePaste` + `multilinePasteRequested` + `pasteText()`, `copyOnSelect`,
-//! `pasteOnRightClick`, `pasteOnMiddleClick` (the mouse selection, or the app's own copy of it where
-//! the platform has no primary selection; Shift overrides a program's mouse reporting),
+//! `pasteOnRightClick`, `pasteOnMiddleClick` (the primary selection, or the clipboard where the
+//! platform has none; Shift overrides a program's mouse reporting), `hasPrimarySelection()`,
 //! `bracketedPasteDisabled`; a program's cursor style (DECSCUSR) is drawn from
 //! the snapshot. Sessions: `historySize` (negative: unlimited), `history` (the whole scrollback as
 //! text, for "Save terminal output"), `clear()`, `bell`, `activity` + `monitorActivity`, and the

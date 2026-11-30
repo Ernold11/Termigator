@@ -25,7 +25,7 @@ PrefPage {
     PrefCheck {
         key: "paste_on_middle_click"
         text: qsTr("Paste the selection with a middle-click")
-        tip: qsTr("Select text, then middle-click to paste it; the clipboard stays as it is.")
+        tip: qsTr("Pastes the text last selected with the mouse, in any program; on Windows and macOS, which keep no such selection, the clipboard.")
     }
     PrefHint {
         text: qsTr("Hold Shift to select or paste in programs that use the mouse (mc, tmux, vim).")

@@ -192,11 +192,15 @@ FocusScope {
             "text": qsTr("Paste"),
             "tip": qsTr("Paste from the system clipboard"),
             "fn": () => paste()
-        }, {
-            "text": qsTr("Paste Selection"),
-            "tip": qsTr("Paste the last mouse selection (the primary selection on Linux)"),
-            "fn": () => pasteSelection()
-        }, "-", {
+        });
+        // Windows and macOS have no mouse selection apart from the clipboard: Paste is all there is.
+        if (term.hasPrimarySelection())
+            out.push({
+                "text": qsTr("Paste Selection"),
+                "tip": qsTr("Paste the text last selected with the mouse, in any program"),
+                "fn": () => pasteSelection()
+            });
+        out.push("-", {
             "text": qsTr("Enable folder tracking in this shell"),
             "tip": qsTr("Types a one-line prompt hook (bash / zsh) into this session so it reports its\ncurrent directory — the Files panel then follows every cd."),
             "fn": () => s.ext.sendText(" " + s.core.osc7Snippet() + "\n") // a leading space keeps it out of the history

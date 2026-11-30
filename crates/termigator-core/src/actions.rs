@@ -303,7 +303,7 @@ pub const ACTIONS: &[Action] = &[
         &["Ctrl+Shift+Ins"],
     )
     .ctx(DisplayOnly)
-    .tip("Paste the last mouse selection (the primary selection on Linux)"),
+    .tip("Paste the mouse selection (the clipboard on Windows and macOS)"),
     act(
         "edit.find",
         "Edit",

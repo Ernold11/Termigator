@@ -29,14 +29,6 @@ namespace termigator::term {
 
 namespace {
 
-// The last mouse selection in any terminal of the app: the primary selection where the platform
-// has none (Windows, macOS).
-QString &lastSelection()
-{
-    static QString text;
-    return text;
-}
-
 constexpr quint32 SNAPSHOT_MAGIC = 0x47535031; // "GSP1"
 
 // Auto-scroll while a selection is dragged above or below the rows: a tick per frame, and a
@@ -427,21 +419,20 @@ void GhosttyTerminalItem::pasteText(const QString &text, bool appendReturn)
     paste(data);
 }
 
+bool GhosttyTerminalItem::hasPrimarySelection() const
+{
+    return QGuiApplication::clipboard()->supportsSelection();
+}
+
 void GhosttyTerminalItem::pasteSelection(bool appendReturn)
 {
     if (m_session == nullptr)
         return;
+    // Windows and macOS have one clipboard and no primary selection: paste that clipboard, as
+    // PuTTY and MobaXterm do, so text copied in any other program is what comes out.
     QClipboard *clipboard = QGuiApplication::clipboard();
-    QString text;
-    if (clipboard->supportsSelection()) {
-        text = clipboard->text(QClipboard::Selection);
-    } else {
-        // Windows has no primary selection: the last mouse selection in any of our terminals,
-        // else the system clipboard.
-        text = lastSelection();
-        if (text.isEmpty())
-            text = clipboard->text();
-    }
+    const QString text = clipboard->text(clipboard->supportsSelection() ? QClipboard::Selection
+                                                                       : QClipboard::Clipboard);
     if (text.isEmpty())
         return;
     if (m_confirmMultilinePaste && text.contains(QLatin1Char('\n'))) {
@@ -464,12 +455,9 @@ void GhosttyTerminalItem::finishSelection()
     // Like X11 terminals: a mouse selection is the primary selection, without touching the
     // clipboard (that is what copyOnSelect is for).
     const QString text = selectedText(false);
-    if (!text.isEmpty()) {
-        lastSelection() = text;
-        QClipboard *clipboard = QGuiApplication::clipboard();
-        if (clipboard->supportsSelection())
-            clipboard->setText(text, QClipboard::Selection);
-    }
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (!text.isEmpty() && clipboard->supportsSelection())
+        clipboard->setText(text, QClipboard::Selection);
     if (m_copyOnSelect)
         copyClipboard();
     emit selectionChanged();

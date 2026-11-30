@@ -277,7 +277,9 @@ Item {
                     const item = v.menu.itemAt(i);
                     texts.push(item.text === undefined || item.text === "" ? "-" : item.text);
                 }
-                expect(texts.join("|") === "Show menubar|-|Copy|Paste|Paste Selection|-|Enable folder tracking in this shell|-|Find…|-|Zoom in|Zoom out|Reset zoom|-|Clear|-|Log output to file…", "menu " + texts.join("|"));
+                // Offscreen, like Windows and macOS, has no primary selection: no Paste Selection.
+                expect(!v.term.hasPrimarySelection(), "offscreen has a primary selection");
+                expect(texts.join("|") === "Show menubar|-|Copy|Paste|-|Enable folder tracking in this shell|-|Find…|-|Zoom in|Zoom out|Reset zoom|-|Clear|-|Log output to file…", "menu " + texts.join("|"));
                 v.menu.close();
             }
         },
@@ -973,8 +975,8 @@ Item {
                 v.scrollToValue(v.term.scrollbarMaximum);
             }
         },
-        // A double-click selects a word, a middle-click pastes it and leaves the clipboard alone
-        // (offscreen has no primary selection, so this is the app's own copy, as on Windows).
+        // Offscreen has no primary selection, as Windows and macOS: a middle-click pastes the
+        // clipboard (copied in another program), not the word last selected in a terminal.
         {
             "name": "middle open",
             "fn": () => {
@@ -999,13 +1001,13 @@ Item {
             "name": "middle pasted",
             "fn": () => {
                 const t = held.mid;
-                if (t.session.ext.history.split("MIDWORD").length < 3)
+                if (!has(t, "CLIPKEEP"))
                     return false;
-                expect(!has(t, "CLIPKEEP"), "the middle-click pasted the clipboard");
+                expect(t.session.ext.history.split("MIDWORD").length === 2, "the middle-click pasted the selection");
             }
         },
         // Konsole's Insert keys: Shift+Ins pastes the clipboard, Ctrl+Shift+Ins the mouse
-        // selection, Ctrl+Ins copies.
+        // selection (offscreen: the clipboard too), Ctrl+Ins copies.
         {
             "name": "insert keys open",
             "fn": () => {
@@ -1033,7 +1035,7 @@ Item {
             "fn": () => {
                 const t = held.ins, v = view(t);
                 // The tty echo and cat's copy.
-                if (t.session.ext.history.split("CLIPINSINSWORD").length < 3)
+                if (t.session.ext.history.split("CLIPINSCLIPINS").length < 3)
                     return false;
                 const p = v.term.mapToItem(null, 4, 4);
                 Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, Qt.NoModifier);
@@ -1045,8 +1047,8 @@ Item {
         {
             "name": "ctrl insert copied",
             "fn": () => {
-                // INSWORD: the first line and the two of CLIPINSINSWORD, then the pasted copy twice.
-                if (held.ins.session.ext.history.split("INSWORD").length < 6)
+                // INSWORD: the first line, then the pasted copy twice.
+                if (held.ins.session.ext.history.split("INSWORD").length < 4)
                     return false;
             }
         },
@@ -1070,12 +1072,13 @@ Item {
                 Probe.drag(shell, p.x, p.y, p.x + 160, p.y, Qt.LeftButton, Qt.ShiftModifier);
                 held.shiftSel = v.term.selectedText().trim();
                 expect(held.shiftSel.length > 2 && "SHIFTWORD".startsWith(held.shiftSel), "Shift+drag selected '" + held.shiftSel + "'");
+                host.copyText("SHIFTPASTE");
                 Probe.click(shell, p.x, p.y + 40, Qt.MiddleButton, 1, Qt.ShiftModifier);
             }
         },
         {
             "name": "shift pasted",
-            "fn": () => held.mouse.session.ext.history.split(held.shiftSel).length >= 3
+            "fn": () => has(held.mouse, "SHIFTPASTE")
         },
         // The option off: a middle-click pastes nothing (the typed marker follows it on the line).
         {
@@ -1096,13 +1099,14 @@ Item {
                 const t = held.mid, v = view(t);
                 if (!has(t, "MIDOFF"))
                     return false;
-                // cat still holds the earlier paste: its line is MIDWORDMIDOFF unless the click pasted.
-                expect(has(t, "MIDWORDMIDOFF") && !has(t, "MIDWORDMIDWORD"), "pasted with the option off");
+                // cat still holds the earlier paste: its line is CLIPKEEPMIDOFF unless the click pasted.
+                expect(has(t, "CLIPKEEPMIDOFF") && !has(t, "CLIPKEEPCLIPKEEP"), "pasted with the option off");
                 v.term.pasteOnMiddleClick = true;
                 const row = v.term.height / v.term.lines;
                 const a = v.term.mapToItem(null, 4, row / 2), b = v.term.mapToItem(null, 60, row * 1.5);
                 Probe.drag(shell, a.x, a.y, b.x, b.y, Qt.LeftButton, Qt.NoModifier);
                 expect(v.term.selectedText().indexOf("\n") > 0, "two-line selection " + JSON.stringify(v.term.selectedText()));
+                v.copy();
                 Probe.click(shell, b.x, b.y, Qt.MiddleButton, 1, Qt.NoModifier);
             }
         },
@@ -1134,17 +1138,15 @@ Item {
                 expect(!held.midAccepted, "Enter on No pasted");
             }
         },
-        // As in Konsole, Ctrl+middle-click pastes the selection and presses Enter: the tty echo
-        // and cat's copy of the line.
+        // As in Konsole, Ctrl+middle-click pastes (offscreen: the clipboard) and presses Enter:
+        // the tty echo and cat's copy of the line.
         {
             "name": "ctrl middle",
             "fn": () => {
                 const t = held.mid, v = view(t);
                 focusTab(t);
+                host.copyText("CTRLMID");
                 const p = v.term.mapToItem(null, 4, 4);
-                Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, Qt.NoModifier);
-                expect(v.term.selectedText() === "MIDWORD", "double-click selected " + v.term.selectedText());
-                held.midCount = t.session.ext.history.split("MIDWORD").length;
                 Probe.click(shell, p.x, p.y, Qt.MiddleButton, 1, Qt.ControlModifier);
             }
         },
@@ -1152,9 +1154,8 @@ Item {
             "name": "ctrl middle pasted with Enter",
             "fn": () => {
                 const t = held.mid;
-                if (t.session.ext.history.split("MIDWORD").length < held.midCount + 2)
+                if (t.session.ext.history.split("CTRLMID").length < 3)
                     return false;
-                expect(!has(t, "CLIPKEEP"), "the Ctrl+middle-click pasted the clipboard");
             }
         },
         // The copy and paste keys, copy on select, paste on a right-click,

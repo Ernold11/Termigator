@@ -113,7 +113,10 @@ public:
     Q_INVOKABLE bool findNext(const QString &needle, bool caseSensitive, bool regex, bool forward,
                               bool current);
     Q_INVOKABLE QString hotspotUrlAt(int x, int y);
-    // appendReturn: Ctrl+middle click pastes and runs, as in Konsole.
+    // Whether the system keeps a mouse selection apart from the clipboard (X11, Wayland).
+    Q_INVOKABLE bool hasPrimarySelection() const;
+    // The primary selection, else the clipboard. appendReturn: Ctrl+middle click pastes and runs,
+    // as in Konsole.
     Q_INVOKABLE void pasteSelection(bool appendReturn = false);
     Q_INVOKABLE void setScrollbarValue(int value);
 
