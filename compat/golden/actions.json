@@ -656,6 +656,17 @@
        "kind": "separator"
       },
       {
+       "text": "Check for &Updates…",
+       "keys": [],
+       "checkable": false,
+       "tip": "Look for a newer Termigator release now",
+       "display_only": false,
+       "kind": "action"
+      },
+      {
+       "kind": "separator"
+      },
+      {
        "text": "&About Termigator",
        "keys": [],
        "checkable": false,

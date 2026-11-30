@@ -29,6 +29,10 @@ take "target/arch/termigator-${ver}-1-x86_64.pkg.tar.zst" "termigator-${ver}-1-x
 take "target/fedora/termigator-${ver}-1.fc45.x86_64.rpm" "termigator-${ver}-1.fc45.x86_64.rpm"
 take target/appimage/Termigator-x86_64.AppImage "Termigator-${ver}-x86_64.AppImage"
 take "target/windows/termigator-${ver}-setup.exe" "termigator-${ver}-setup.exe"
+# The updater's signature (scripts/sign-windows-update.sh): without it Windows installations do
+# not offer the update.
+[[ -f "target/windows/termigator-${ver}-setup.exe.minisig" ]] || scripts/sign-windows-update.sh "target/windows/termigator-${ver}-setup.exe"
+take "target/windows/termigator-${ver}-setup.exe.minisig" "termigator-${ver}-setup.exe.minisig"
 take "target/deb/termigator-${ver}-linux-sources.tar" "termigator-${ver}-linux-sources.tar"
 take "target/windows/termigator-${ver}-windows-sources.tar" "termigator-${ver}-windows-sources.tar"
 

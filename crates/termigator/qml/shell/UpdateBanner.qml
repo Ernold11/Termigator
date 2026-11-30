@@ -4,16 +4,24 @@ import org.kde.kirigami as Kirigami
 
 // "Termigator X is available": start() asks GitHub for the latest release (at most once a day,
 // window.check_updates; the decisions are in termigator-core update_check) and shows this banner
-// above the terminals when it is newer. Nothing is downloaded; failures stay silent.
+// above the terminals when it is newer. Nothing is downloaded here: "Update…" opens the update
+// dialog (UpdateDialog.qml) with the release. Failures stay silent.
 Kirigami.InlineMessage {
     id: banner
+
+    // UpdateController (update_qobj.rs).
+    required property var updater
 
     // {"version", "url"} of the newer release, else empty.
     property string version
     property string url
+    // The release as the update dialog shows it (UpdateController.offerJson).
+    property var offer: null
 
     // An answer came (the status bar re-reads what it found).
     signal checked
+    // "Update…": show the update dialog with `offer`.
+    signal details(var offer)
 
     function start() {
         const target = appController.updateCheckUrl();
@@ -31,6 +39,8 @@ Kirigami.InlineMessage {
             if (found === "")
                 return;
             const r = JSON.parse(found);
+            const offer = banner.updater.offerJson(xhr.responseText);
+            banner.offer = offer === "" ? null : JSON.parse(offer);
             banner.url = r.url;
             banner.version = r.version;
         };
@@ -49,9 +59,14 @@ Kirigami.InlineMessage {
     Accessible.name: text
     actions: [
         Kirigami.Action {
-            text: qsTr("Open release page")
-            icon.name: "internet-services"
-            onTriggered: Qt.openUrlExternally(banner.url)
+            text: banner.offer && banner.offer.installable ? qsTr("Update…") : qsTr("What's new…")
+            icon.name: banner.offer && banner.offer.installable ? "download" : "documentinfo"
+            onTriggered: {
+                if (banner.offer)
+                    banner.details(banner.offer);
+                else
+                    Qt.openUrlExternally(banner.url);
+            }
         },
         Kirigami.Action {
             text: qsTr("Skip this version")

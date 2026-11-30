@@ -710,7 +710,13 @@ impl qobject::AppController {
     }
 
     fn about_termigator(&self, title: &QString) {
-        qobject::about_termigator_box(title, self.about_text());
+        let latest = with_app(|app| update_check::State::load(&app.paths.config_dir).latest);
+        let html = format!(
+            "{}{}",
+            self.about_text(),
+            about_update_html(env!("CARGO_PKG_VERSION"), latest.as_ref())
+        );
+        qobject::about_termigator_box(title, &QString::from(html.as_str()));
     }
 }
 
@@ -935,6 +941,18 @@ pub fn about_html(version: &str, qt: &str) -> String {
          <p>Qt {qt} · Ghostty terminal engine · Rust</p><p>MIT License</p>\
          <p><a href=\"{repo}\">{repo}</a></p>"
     )
+}
+
+/// About's line on updates: the latest release the last check found against this version.
+pub fn about_update_html(current: &str, latest: Option<&update_check::Release>) -> String {
+    match latest {
+        Some(r) if update_check::is_newer(&r.version, current) => format!(
+            "<p><b>Termigator {} is available</b>: Help → Check for Updates.</p>",
+            r.version
+        ),
+        Some(_) => "<p>This is the latest release.</p>".to_owned(),
+        None => String::new(),
+    }
 }
 
 fn context_name(c: Context) -> &'static str {

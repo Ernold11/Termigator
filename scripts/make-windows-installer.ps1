@@ -156,3 +156,5 @@ if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 $setup = Join-Path $outFull "termigator-$version-setup.exe"
 "installer: $setup ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
 "sources: $(Join-Path $Out $sourcesTar) ($([math]::Round((Get-Item (Join-Path $Out $sourcesTar)).Length / 1MB, 1)) MB)"
+# The in-app updater installs only a signed installer; the key is not on this machine.
+"next: copy both to target\windows on the machine with the update signing key and run scripts/publish-windows.sh"

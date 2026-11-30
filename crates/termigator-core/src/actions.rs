@@ -627,6 +627,15 @@ pub const ACTIONS: &[Action] = &[
         "help-contents",
         &[],
     ),
+    act(
+        "help.check_updates",
+        "Help",
+        "Check for &Updates…",
+        "system-software-update|update-none",
+        &[],
+    )
+    .sep()
+    .tip("Look for a newer Termigator release now"),
     act("help.about", "Help", "&About Termigator", "help-about", &[]).sep(),
     act(
         "help.about_qt",

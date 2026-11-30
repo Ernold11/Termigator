@@ -4,6 +4,10 @@
 ;   /DAppVersion=<x.y.z>  /DStage=<staged folder>  /DOutDir=<where the setup .exe goes>
 ; The wizard asks whether to install for this user only (no administrator rights,
 ; %LOCALAPPDATA%\Programs) or for all users (Program Files).
+;
+; Termigator updates itself with this installer (Help -> Check for Updates; termigator-core
+; update_install::installer_args): /SILENT /CURRENTUSER|/ALLUSERS /DIR=<its folder> /LOG=<file>
+; plus two parameters of its own, see [Code]: /WAITPID=<pid> and /RELAUNCH=1.
 
 #ifndef AppVersion
   #error AppVersion is not set (/DAppVersion=...)
@@ -28,7 +32,8 @@ DefaultDirName={autopf}\Termigator
 DefaultGroupName=Termigator
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; commandline: /CURRENTUSER or /ALLUSERS from an update keeps the install mode without the dialog.
+PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
@@ -49,12 +54,6 @@ Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
-[InstallDelete]
-; An update replaces the whole app tree: DLLs, plugins or QML (bin\qml) dropped by a newer Qt/KF6
-; must not linger next to the new ones. The uninstaller and the user's settings live elsewhere.
-Type: filesandordirs; Name: "{app}\bin"
-Type: filesandordirs; Name: "{app}\share"
-
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -67,5 +66,137 @@ Name: "{autodesktop}\Termigator"; Filename: "{app}\bin\termigator.exe"; WorkingD
 ; builds its QML cache now, not at the user's first start.
 Filename: "{app}\bin\termigator.exe"; Parameters: "--warm-up"; StatusMsg: "Preparing the first start..."; Flags: runhidden waituntilterminated
 Filename: "{app}\bin\termigator.exe"; Description: "{cm:LaunchProgram,Termigator}"; Flags: nowait postinstall skipifsilent
+; An update from inside the app: the new version, with the tabs the old one left open.
+Filename: "{app}\bin\termigator.exe"; Parameters: "--restore-session"; Flags: nowait runasoriginaluser; Check: RelaunchRequested
 
-; The user's settings (%APPDATA%\termigator) stay on uninstall, like on Linux.
+; The user's settings (%APPDATA%\termigator) stay on uninstall and on update, like on Linux.
+
+[Code]
+// An update replaces the whole app tree: DLLs, plugins or QML (bin\qml) dropped by a newer Qt/KF6
+// must not linger next to the new ones. The old bin\ and share\ are moved aside (*.update-old) and
+// deleted once the new ones are in place; when the installation fails or is cancelled they are put
+// back, so the installed version keeps working. The uninstaller and the user's settings live
+// elsewhere and are never touched.
+//
+// /WAITPID=<pid>: Termigator started this update and quits now; nothing is touched before it is gone.
+// /RELAUNCH=1: start Termigator afterwards ([Run]), the old version too when the update failed.
+
+const
+  SYNCHRONIZE = $00100000;
+  WAIT_TIMEOUT = $00000102;
+  OldSuffix = '.update-old';
+
+function OpenProcess(dwDesiredAccess: Cardinal; bInheritHandle: BOOL; dwProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  AppDir: String;
+  MovedBin, MovedShare, Installed: Boolean;
+
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+// Before the Restart Manager looks for running copies: the copy that started the update quits by
+// itself (it exits right after starting this installer).
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Pid: Integer;
+  Process: THandle;
+begin
+  Result := '';
+  Pid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if Pid <= 0 then
+    exit;
+  Process := OpenProcess(SYNCHRONIZE, False, Pid);
+  if Process = 0 then
+    exit; // already gone
+  try
+    Log(Format('Waiting for Termigator (process %d) to quit', [Pid]));
+    if WaitForSingleObject(Process, 60000) = WAIT_TIMEOUT then
+      Result := 'Termigator is still running. Close it and start the update again.';
+  finally
+    CloseHandle(Process);
+  end;
+end;
+
+// Moves <app>\<name> aside; retried for a while (an antivirus scan may hold a file). False when it
+// is not there or cannot be moved: then the old files are deleted instead, as before rollback
+// existed (the update still works, it just cannot be undone).
+function MoveAside(Name: String): Boolean;
+var
+  Dir: String;
+  I: Integer;
+begin
+  Result := False;
+  Dir := AddBackslash(AppDir) + Name;
+  if DirExists(Dir + OldSuffix) then
+    DelTree(Dir + OldSuffix, True, True, True);
+  if not DirExists(Dir) then
+    exit;
+  for I := 1 to 20 do begin
+    if RenameFile(Dir, Dir + OldSuffix) then begin
+      Log('Moved aside: ' + Dir);
+      Result := True;
+      exit;
+    end;
+    Sleep(500);
+  end;
+  Log('Cannot move aside, deleting instead: ' + Dir);
+  DelTree(Dir, True, True, True);
+end;
+
+procedure PutBack(Name: String);
+var
+  Dir: String;
+begin
+  Dir := AddBackslash(AppDir) + Name;
+  if DirExists(Dir) then
+    DelTree(Dir, True, True, True);
+  if RenameFile(Dir + OldSuffix, Dir) then
+    Log('Put back: ' + Dir)
+  else
+    Log('Cannot put back: ' + Dir);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then begin
+    AppDir := ExpandConstant('{app}');
+    // A previous update that died half-way: its old tree is the last working one.
+    if not DirExists(AddBackslash(AppDir) + 'bin') and DirExists(AddBackslash(AppDir) + 'bin' + OldSuffix) then
+      PutBack('bin');
+    MovedBin := MoveAside('bin');
+    MovedShare := MoveAside('share');
+  end else if CurStep = ssPostInstall then begin
+    Installed := True;
+    DelTree(AddBackslash(AppDir) + 'bin' + OldSuffix, True, True, True);
+    DelTree(AddBackslash(AppDir) + 'share' + OldSuffix, True, True, True);
+  end;
+end;
+
+procedure DeinitializeSetup;
+var
+  Dir: String;
+  ResultCode: Integer;
+begin
+  if Installed then
+    exit;
+  if MovedBin then
+    PutBack('bin');
+  if MovedShare then
+    PutBack('share');
+  // The update failed or was cancelled: the old version comes back, as the user left it.
+  if RelaunchRequested then begin
+    Dir := AppDir;
+    if Dir = '' then
+      Dir := ExpandConstant('{param:DIR|}');
+    if FileExists(AddBackslash(Dir) + 'bin\termigator.exe') then
+      ExecAsOriginalUser(AddBackslash(Dir) + 'bin\termigator.exe', '--restore-session', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
+end;

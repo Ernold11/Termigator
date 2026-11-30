@@ -421,6 +421,20 @@ crate (libghostty-vt, version pinned exactly). The bridge provides the session Q
 that draws engine snapshots, key/mouse encoding, search, paste handling and colour schemes. This
 replaced the vendored QMLTermWidget (ADR-2).
 
+### ADR-16: Windows self-update through the Inno Setup installer
+
+**Status:** Accepted. Windows installations update themselves from GitHub Releases with the same
+`termigator-<version>-setup.exe` people install by hand; no update framework (Squirrel, MSIX,
+WinSparkle) and no second package format. The check stays as before (GitHub `releases/latest`, Qt's
+network stack); the download is `UpdateDownload` (C++, QNetworkAccessManager, HTTPS-only redirects);
+authenticity is a minisign (Ed25519) signature of the installer, checked in `termigator-core`
+`update_install` against a public key compiled into the app, with the file name in the signed comment
+(no Authenticode certificate needed; `minisign-verify` has no dependencies). The app quits like a
+restart (tabs kept) and starts the installer silently in the same folder and mode; the installer's
+`[Code]` waits for the old process, keeps the old `bin\`/`share\` until the new ones are in place and
+puts them back on failure, then starts the new or the old version. Linux and macOS only check and
+point to the release page: their package managers update them. Details: `packaging/windows/UPDATES.md`.
+
 ## 12. Deliberate behaviour choices
 
 Behaviour chosen on purpose (also noted in module comments); do not "restore" an older behaviour.

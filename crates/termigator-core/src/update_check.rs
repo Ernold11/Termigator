@@ -1,7 +1,9 @@
 //! "A newer version is out": the latest GitHub release against the running version, at most once a
 //! day (`window.check_updates`). The request itself is made by the UI (Qt's network stack); this
 //! module decides when to ask, reads the answer and remembers the last check and a skipped version
-//! in `<config dir>/update-check.json`.
+//! in `<config dir>/update-check.json`. What the update dialog shows and downloads from the answer
+//! (release notes, the Windows installer and its signature) is [`offer`]; installing it is
+//! [`crate::update_install`].
 
 use std::path::Path;
 
@@ -54,6 +56,91 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// A file of a release (`assets` of the answer), downloadable from the release only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
+/// The latest release as the update dialog shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub release: Release,
+    /// The release notes (Markdown, the CHANGELOG section), at most [`NOTES_MAX`] bytes.
+    pub notes: String,
+    /// `termigator-<version>-setup.exe` and its `.minisig`, when the release has both.
+    pub installer: Option<(Asset, Asset)>,
+}
+
+/// Longer release notes are cut (with a pointer to the release page in the dialog).
+pub const NOTES_MAX: usize = 20_000;
+
+/// The Windows installer's file name in a release (scripts/make-windows-installer.ps1).
+pub fn installer_name(version: &str) -> String {
+    format!("termigator-{version}-setup.exe")
+}
+
+/// The installer's signature next to it (scripts/sign-windows-update.sh).
+pub fn signature_name(version: &str) -> String {
+    format!("{}.minisig", installer_name(version))
+}
+
+/// A download link of this repository's releases (GitHub redirects it to its storage over HTTPS).
+/// `allow_local` (tests only): a local copy too (`file://`, a server on `http://127.0.0.1`).
+fn release_download(url: &str, allow_local: bool) -> bool {
+    let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+    url.starts_with(&format!("{repo}/releases/download/"))
+        || (allow_local && (url.starts_with("file://") || url.starts_with("http://127.0.0.1:")))
+}
+
+/// The release notes, installer and signature of a `releases/latest` answer ([`latest_release`]
+/// decides whether there is a release at all). Files outside this repository's releases are
+/// ignored; `allow_local` lets tests point them at local copies.
+pub fn offer(body: &str, allow_local: bool) -> Option<Offer> {
+    let release = latest_release(body)?;
+    let v: J = serde_json::from_str(body).ok()?;
+    let mut notes = v
+        .get("body")
+        .and_then(J::as_str)
+        .unwrap_or("")
+        .replace("\r\n", "\n");
+    if notes.len() > NOTES_MAX {
+        let mut cut = NOTES_MAX;
+        while !notes.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        notes.truncate(cut);
+        notes.push('…');
+    }
+    let assets: Vec<Asset> = v
+        .get("assets")
+        .and_then(J::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            Some(Asset {
+                name: a.get("name")?.as_str()?.to_owned(),
+                url: a
+                    .get("browser_download_url")?
+                    .as_str()
+                    .filter(|u| release_download(u, allow_local))?
+                    .to_owned(),
+                size: a.get("size").and_then(J::as_u64).unwrap_or(0),
+            })
+        })
+        .collect();
+    let find = |name: String| assets.iter().find(|a| a.name == name).cloned();
+    let installer =
+        find(installer_name(&release.version)).zip(find(signature_name(&release.version)));
+    Some(Offer {
+        release,
+        notes,
+        installer,
+    })
 }
 
 /// The release in a `releases/latest` answer. Bad JSON, an error object (404 while the repository
@@ -187,6 +274,78 @@ mod tests {
         assert_eq!(newer_release(draft, "0.1.3", ""), None);
         let foreign = r#"{"tag_name": "v9.0.0", "html_url": "https://evil.example/download"}"#;
         assert_eq!(newer_release(foreign, "0.1.3", ""), None);
+    }
+
+    const DL: &str = "https://github.com/Ernold11/Termigator/releases/download/v0.6.0";
+
+    fn answer(assets: &str) -> String {
+        format!(
+            r#"{{"tag_name": "v0.6.0", "html_url": "https://github.com/Ernold11/Termigator/releases/tag/v0.6.0",
+                "body": "Added:\r\n- Updates", "assets": [{assets}]}}"#
+        )
+    }
+
+    #[test]
+    fn offer_has_the_notes_installer_and_signature() {
+        let body = answer(&format!(
+            r#"{{"name": "SHA256SUMS", "browser_download_url": "{DL}/SHA256SUMS", "size": 900}},
+               {{"name": "termigator-0.6.0-setup.exe", "browser_download_url": "{DL}/termigator-0.6.0-setup.exe", "size": 80000000}},
+               {{"name": "termigator-0.6.0-setup.exe.minisig", "browser_download_url": "{DL}/termigator-0.6.0-setup.exe.minisig", "size": 300}}"#
+        ));
+        let o = offer(&body, false).expect("offer");
+        assert_eq!(o.release.version, "0.6.0");
+        assert_eq!(o.notes, "Added:\n- Updates");
+        let (exe, sig) = o.installer.expect("installer");
+        assert_eq!(exe.name, "termigator-0.6.0-setup.exe");
+        assert_eq!(exe.url, format!("{DL}/termigator-0.6.0-setup.exe"));
+        assert_eq!(exe.size, 80_000_000);
+        assert_eq!(sig.name, "termigator-0.6.0-setup.exe.minisig");
+    }
+
+    #[test]
+    fn offer_without_a_signed_installer_has_none() {
+        // No signature: nothing to install (the dialog offers the release page).
+        let unsigned = answer(&format!(
+            r#"{{"name": "termigator-0.6.0-setup.exe", "browser_download_url": "{DL}/termigator-0.6.0-setup.exe"}}"#
+        ));
+        assert_eq!(offer(&unsigned, false).expect("offer").installer, None);
+        // An installer of another version, or files outside this repository's releases.
+        let other = answer(&format!(
+            r#"{{"name": "termigator-0.5.0-setup.exe", "browser_download_url": "{DL}/termigator-0.5.0-setup.exe"}},
+               {{"name": "termigator-0.5.0-setup.exe.minisig", "browser_download_url": "{DL}/termigator-0.5.0-setup.exe.minisig"}}"#
+        ));
+        assert_eq!(offer(&other, false).expect("offer").installer, None);
+        let foreign = answer(
+            r#"{"name": "termigator-0.6.0-setup.exe", "browser_download_url": "https://evil.example/termigator-0.6.0-setup.exe"},
+               {"name": "termigator-0.6.0-setup.exe.minisig", "browser_download_url": "https://github.com/someone/else/releases/download/v0.6.0/termigator-0.6.0-setup.exe.minisig"}"#,
+        );
+        assert_eq!(offer(&foreign, false).expect("offer").installer, None);
+        // Local copies only where tests allow them.
+        let local = answer(
+            r#"{"name": "termigator-0.6.0-setup.exe", "browser_download_url": "file:///tmp/a.exe"},
+               {"name": "termigator-0.6.0-setup.exe.minisig", "browser_download_url": "file:///tmp/a.exe.minisig"}"#,
+        );
+        assert_eq!(offer(&local, false).expect("offer").installer, None);
+        assert!(offer(&local, true).expect("offer").installer.is_some());
+        let plain_http = answer(
+            r#"{"name": "termigator-0.6.0-setup.exe", "browser_download_url": "http://github.com/Ernold11/Termigator/releases/download/v0.6.0/termigator-0.6.0-setup.exe"},
+               {"name": "termigator-0.6.0-setup.exe.minisig", "browser_download_url": "http://127.0.0.1:8080/termigator-0.6.0-setup.exe.minisig"}"#,
+        );
+        assert_eq!(offer(&plain_http, false).expect("offer").installer, None);
+        assert_eq!(offer(&plain_http, true).expect("offer").installer, None);
+        // Not a release at all.
+        assert_eq!(offer(r#"{"message": "Not Found"}"#, true), None);
+    }
+
+    #[test]
+    fn long_notes_are_cut_on_a_character() {
+        let long = "ż".repeat(NOTES_MAX);
+        let body = format!(
+            r#"{{"tag_name": "v1.0.0", "html_url": "https://github.com/x/y", "body": "{long}"}}"#
+        );
+        let notes = offer(&body, false).expect("offer").notes;
+        assert!(notes.len() <= NOTES_MAX + '…'.len_utf8());
+        assert!(notes.ends_with('…'));
     }
 
     #[test]

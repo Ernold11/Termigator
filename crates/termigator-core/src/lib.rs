@@ -28,4 +28,5 @@ pub mod single_instance;
 pub mod terminal_background;
 pub mod text;
 pub mod update_check;
+pub mod update_install;
 pub mod vault;

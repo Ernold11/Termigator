@@ -24,6 +24,7 @@ mod sidebar_qobj;
 mod terminal_qobj;
 mod tools_qobj;
 mod transfers_qobj;
+mod update_qobj;
 mod vault_qobj;
 
 use std::ffi::OsString;
@@ -205,6 +206,10 @@ pub fn run() -> ExitCode {
     app_ref
         .as_mut()
         .set_application_name(&QString::from("Termigator"));
+    // The User-Agent of update downloads (update_native.cpp).
+    app_ref
+        .as_mut()
+        .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     // Wayland matches the surface app_id to "<name>.desktop" for the window / taskbar icon.
     QGuiApplication::set_desktop_file_name(&QString::from("termigator"));
     // Windows: a lone Alt shows the menu bar, as in Windows applications. TERMIGATOR_ALT_MENU
@@ -262,7 +267,11 @@ pub fn run() -> ExitCode {
     drop(engine);
     shell_qobj::release_control();
     termigator_core::proto::ssh::remove_private_key_copies();
-    if shell_qobj::RESTART.load(std::sync::atomic::Ordering::SeqCst) {
+    // An update: the installer waits for this process to end and starts the new version itself;
+    // only when it cannot start does this version come back as asked.
+    if !update_qobj::run_armed_installer()
+        && shell_qobj::RESTART.load(std::sync::atomic::Ordering::SeqCst)
+    {
         restart();
     }
     if let Some(dir) = warm_up {

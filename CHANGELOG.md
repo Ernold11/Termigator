@@ -3,6 +3,21 @@
 All notable changes to Termigator. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Windows updates itself**: when a newer release is out, **Update Now** (in the update window, from the
+  banner or **Help → Check for Updates**) downloads its installer with a progress bar (cancel and retry
+  work), checks the installer's signature against the key built into Termigator, then closes Termigator,
+  installs the update in the same folder and the same mode (this user / all users) and starts it again with
+  your tabs. Settings and sessions stay where they are; if the installation fails or is cancelled, the
+  previous version is put back and started, and the next start says what happened.
+- **Help → Check for Updates** on every platform: the current and the available version with the release
+  notes, **Remind Me Later** and **Skip This Version**. While Termigator runs, the daily check repeats
+  itself, so a window left open for days still learns about a release. About shows whether a newer
+  version is out.
+
 ## [0.5.0] - 2026-11-29
 
 macOS (experimental) and Fedora join the platforms; the window follows the desktop's accent colour.

@@ -434,6 +434,34 @@ QQC2.ApplicationWindow {
         id: appController
     }
 
+    // Updates: the dialog's side (download folder, signature check, handing over to the installer).
+    UpdateController {
+        id: updateController
+    }
+
+    // Help → Check for Updates and the banner's "Update…": one window, created on first use and
+    // kept (a download goes on while it is hidden).
+    property var updateDialogWindow: null
+
+    function updateWindow() {
+        if (!updateDialogWindow)
+            updateDialogWindow = updateDialogComponent.createObject(root);
+        return updateDialogWindow;
+    }
+
+    // The update dialog's "Skip This Version".
+    function skipUpdate(version) {
+        appController.skipUpdate(version);
+        updateBanner.version = "";
+    }
+
+    // The update dialog's "Install and Restart" (the installer is armed): quit as for a restart,
+    // so the tabs come back in the new version; the installer starts once the app is gone.
+    function installUpdate() {
+        restarting = true;
+        requestQuit();
+    }
+
     ShellActions {
         id: appActions
 
@@ -518,7 +546,12 @@ QQC2.ApplicationWindow {
                     id: updateBanner
 
                     Layout.fillWidth: true
+                    updater: updateController
                     onChecked: root.updateStatus = JSON.parse(appController.updateStatus())
+                    onDetails: offer => {
+                        root.updateWindow().present(offer);
+                        version = "";
+                    }
                 }
 
                 // MultiExec banner above the terminals while it is on.
@@ -658,10 +691,12 @@ QQC2.ApplicationWindow {
         title: "Termigator"
         buttons: MessageDialog.Yes | MessageDialog.No
         onButtonClicked: (button, role) => {
-            if (button === MessageDialog.Yes)
+            if (button === MessageDialog.Yes) {
                 root.finishClose();
-            else
+            } else {
                 root.restarting = false;
+                updateController.cancelInstall();
+            }
         }
     }
 
@@ -705,12 +740,51 @@ QQC2.ApplicationWindow {
         }
     }
 
-    // The update check waits a little: the window and the tabs come first.
+    // The update check waits a little: the window and the tabs come first. Then, while the app
+    // runs, every few hours (still at most once a day: update_check::State::due). First, how an
+    // update started by the previous run ended.
     Timer {
         id: updateTimer
 
         interval: 3000
+        onTriggered: {
+            root.reportUpdateOutcome();
+            updateBanner.start();
+            periodicUpdateTimer.start();
+        }
+    }
+
+    Timer {
+        id: periodicUpdateTimer
+
+        interval: 6 * 60 * 60 * 1000
+        repeat: true
         onTriggered: updateBanner.start()
+    }
+
+    // Returns what it reported ({result, to, log}), else null.
+    function reportUpdateOutcome() {
+        const found = updateController.takeOutcome();
+        if (found === "")
+            return null;
+        const r = JSON.parse(found);
+        if (r.result === "updated") {
+            notify(qsTr("Termigator was updated to %1.").arg(r.to));
+        } else {
+            warningBox.text = qsTr("The update to Termigator %1 did not complete; this version (%2) is unchanged and your settings are kept.\n\nInstaller log: %3").arg(r.to).arg(appController.version).arg(r.log);
+            warningBox.open();
+        }
+        return r;
+    }
+
+    Component {
+        id: updateDialogComponent
+
+        UpdateDialog {
+            transientParent: root
+            controller: updateController
+            shell: root
+        }
     }
 
     MessageBox {
@@ -926,6 +1000,7 @@ QQC2.ApplicationWindow {
             root.shortcutsWindow.show();
         });
         a.handle("help.host_list_tips", () => tipsBox.open());
+        a.handle("help.check_updates", () => root.updateWindow().checkNow());
         a.handle("help.about", () => appController.aboutTermigator(qsTr("About Termigator")));
         a.handle("help.about_qt", () => appController.aboutQt());
 

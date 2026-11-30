@@ -35,6 +35,8 @@ const QML_FILES: &[&str] = &[
     "qml/shell/MultiExecBanner.qml",
     "qml/shell/UpdateBanner.qml",
     "qml/shell/UpdateCheck.qml",
+    "qml/shell/UpdateDialog.qml",
+    "qml/shell/UpdateInstallCheck.qml",
     "qml/shell/EnvMark.qml",
     "qml/shell/KeyedMenuContent.qml",
     // Lower-case: a JavaScript library imported by path, not a QML type in the qmldir.
@@ -150,6 +152,7 @@ fn main() {
             "src/files_helper_qobj.rs",
             "src/import_qobj.rs",
             "src/transfers_qobj.rs",
+            "src/update_qobj.rs",
         ])
         .cpp_file("src/shell_native.cpp")
         .cpp_file("src/preferences_native.cpp")
@@ -158,8 +161,12 @@ fn main() {
         .cpp_file("src/message_native.cpp")
         .cpp_file("src/session_native.h")
         .cpp_file("src/session_native.cpp")
+        .cpp_file("src/update_native.h")
+        .cpp_file("src/update_native.cpp")
         .qt_module("Quick")
         .qt_module("Widgets")
+        // Update downloads (update_native.cpp); QtQml's XMLHttpRequest uses it already.
+        .qt_module("Network")
         // The app icon (an installed binary has no source tree), for the empty-pane placeholder:
         // qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg
         .qrc_resources(

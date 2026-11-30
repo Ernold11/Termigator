@@ -193,6 +193,20 @@ fn about_names_version_and_toolkit() {
 }
 
 #[test]
+fn about_tells_whether_a_newer_release_exists() {
+    let release = |v: &str| update_check::Release {
+        version: v.into(),
+        url: "https://github.com/x/y".into(),
+    };
+    assert_eq!(about_update_html("0.5.0", None), "");
+    assert!(
+        about_update_html("0.5.0", Some(&release("0.6.0")))
+            .contains("Termigator 0.6.0 is available")
+    );
+    assert!(about_update_html("0.5.0", Some(&release("0.5.0"))).contains("latest release"));
+}
+
+#[test]
 fn action_json_carries_the_whole_table() {
     let text = actions_json(&|names| names.split('|').next().unwrap_or("").to_owned());
     let v: serde_json::Value = serde_json::from_str(&text).expect("json");

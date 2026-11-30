@@ -1,5 +1,6 @@
 # Release packages: every package except the Windows installer (built on a Windows machine with
-# scripts/make-windows-installer.ps1 and added by hand), each from this commit with the same scripts
+# scripts/make-windows-installer.ps1, then signed for the in-app updater and added to the draft by
+# scripts/publish-windows.sh on the machine with the signing key), each from this commit with the same scripts
 # as on a workstation, each smoke-tested in a clean container; then a DRAFT GitHub Release with the
 # packages, the sources archives and SHA256SUMS. Nothing is published: the draft is visible to the
 # repository's writers only until someone presses Publish. The jobs' artifacts (packages, start-up
@@ -198,8 +199,10 @@ jobs:
           {
             awk -v s="## [$section]" 'index($0, s) == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md
             echo
-            echo "The Windows installer (termigator-$ver-setup.exe) and its sources archive are built on Windows and"
-            echo "added to this draft by hand, with a SHA256SUMS that lists them too."
+            echo "The Windows installer (termigator-$ver-setup.exe), its updater signature (.minisig) and its sources"
+            echo "archive are built on Windows and added to this draft with scripts/publish-windows.sh, with a"
+            echo "SHA256SUMS that lists them too. Installed Termigator on Windows offers this version as an update"
+            echo "(Help → Check for Updates) once the release is published."
             echo
             echo "Check a download against SHA256SUMS: \`sha256sum -c SHA256SUMS --ignore-missing\`."
           } >notes.md

@@ -55,10 +55,15 @@ macOS runners, not yet tested by people on a Mac).
   icon on, closing the window asks whether to hide it in the tray or exit (the answer can be remembered).
   One instance per user: starting Termigator again brings the running window forward, also from the
   tray (Settings → Application → *Allow only one application instance* turns it off).
-- **Update check:** once a day at startup, a banner when GitHub has a newer release, and the status
-  bar's corner says whether you are up to date (a click opens the release page; nothing is
-  downloaded; the request tells GitHub only your IP address). Chosen in the welcome window,
-  switched off in **Settings → Configure Termigator… → Application**.
+- **Updates:** once a day (at startup and while running), a banner when GitHub has a newer release, and
+  the status bar's corner says whether you are up to date; **Help → Check for Updates** asks at once and
+  shows the release notes. On **Windows**, an installation made by the installer updates itself: **Update
+  Now** downloads the new installer, checks its signature (a download that does not match is deleted),
+  then Termigator closes, installs it in the same place and starts again with its tabs; your settings stay
+  untouched and a failed update leaves the old version working. Elsewhere the dialog points to the release
+  page (use your package manager). Nothing is downloaded until you ask; the check tells GitHub only your IP
+  address. Chosen in the welcome window, switched off in **Settings → Configure Termigator… → Application**
+  (Check for Updates works either way). How it works and how releases are signed: [packaging/windows/UPDATES.md](packaging/windows/UPDATES.md).
 
 ## Download
 

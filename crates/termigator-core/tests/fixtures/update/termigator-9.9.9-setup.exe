@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stand-in for the Windows update installer (termigator update_smoke.rs, core update_install
+# tests): records its arguments, one per line. Signed with the test key in test-key.pub.
+printf '%s\n' "$@" >"$TERMIGATOR_STUB_INSTALLER_OUT"
