@@ -49,8 +49,11 @@ Unchanged up to the Windows part (see the header of `.github/workflows/release.y
 2. Build the Windows installer on Windows (`scripts/make-windows-installer.ps1`) from the same tag and copy
    `termigator-<version>-setup.exe` and `termigator-<version>-windows-sources.tar` into `target/windows/`
    on the machine that holds the signing key.
-3. `scripts/publish-windows.sh` signs the installer, uploads it with its `.minisig` and the sources archive
-   to the draft and replaces `SHA256SUMS` with one listing every file.
+3. `scripts/publish-windows.sh` signs the installer and makes a `SHA256SUMS` listing every file. With the
+   GitHub CLI (`gh`, logged in) it uploads the installer, its `.minisig`, the sources archive and the new
+   `SHA256SUMS` to the draft. Without `gh`: first download the draft's `SHA256SUMS` (browser) into
+   `target/windows/`; the script then puts the four files into `target/windows/upload/`, and you add them to
+   the draft in the browser (delete the draft's old `SHA256SUMS` first).
 4. Check the draft and **Publish**. From then on Windows installations offer the update.
 
 Releases without the `.minisig` (or published as pre-release) are not offered as an in-app update; the
