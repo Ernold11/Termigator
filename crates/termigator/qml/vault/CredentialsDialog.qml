@@ -174,6 +174,10 @@ VaultDialog {
             QQC2.ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                // The dialog takes the content's height: without the form beside it (empty list) the
+                // placeholder needs room of its own.
+                Layout.minimumHeight: Kirigami.Units.gridUnit * 12
+                Layout.minimumWidth: Kirigami.Units.gridUnit * 16
 
                 ListView {
                     id: list
@@ -206,7 +210,7 @@ VaultDialog {
                         width: parent.width - Kirigami.Units.gridUnit * 2
                         visible: list.count === 0
                         icon.name: "dialog-password"
-                        text: qsTr("No named credentials yet.")
+                        text: qsTr("No credentials yet")
                         helpfulAction: Kirigami.Action {
                             text: qsTr("Add credential")
                             onTriggered: dlg.add()
@@ -235,6 +239,8 @@ VaultDialog {
         }
 
         Kirigami.FormLayout {
+            // Nothing to edit yet: the placeholder alone, not a disabled form beside it (KDE HIG).
+            visible: list.count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredWidth: 2

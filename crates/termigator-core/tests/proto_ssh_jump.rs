@@ -198,6 +198,11 @@ fn identities_for(ssh: &Path, cfg: &str, host: &str) -> Vec<String> {
 #[test]
 fn openssh_gives_the_key_to_the_jump_hosts_only() {
     let Some(ssh) = real_ssh() else {
+        // Like live::skip: under TERMIGATOR_REQUIRE_LIVE (CI) a missing ssh is a failure.
+        assert!(
+            std::env::var_os("TERMIGATOR_REQUIRE_LIVE").is_none_or(|v| v.is_empty()),
+            "no ssh in PATH (TERMIGATOR_REQUIRE_LIVE is set, so this is a failure)"
+        );
         eprintln!("skipped: no ssh in PATH");
         return;
     };

@@ -232,7 +232,7 @@ impl RemoteOps<'_> {
         )
         .map_err(|e| {
             if e.is_empty() {
-                "Could not build ssh command.".to_owned()
+                "Could not build the ssh command.".to_owned()
             } else {
                 e
             }

@@ -153,7 +153,10 @@ ToolDialog {
         property string target
 
         title: qsTr("Delete tunnel")
-        buttons: MessageDialog.Yes | MessageDialog.No
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        buttonTexts: ({
+                [MessageDialog.Yes]: qsTr("Delete Tunnel")
+            })
         onButtonClicked: (button, role) => {
             if (button !== MessageDialog.Yes)
                 return;

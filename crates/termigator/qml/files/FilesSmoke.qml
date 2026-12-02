@@ -455,7 +455,7 @@ Item {
                 expect(tr.activeCount === 0 && shell.activeTransfers === 0, "active after upload " + tr.activeCount);
                 // A name that exists asks; No skips, Yes overwrites.
                 const q = files.uploadClashes(JSON.stringify([local + "/a.txt", local + "/up1.txt"]), -1);
-                expect(q === "2 item(s) already exist in " + remote + ":\n  • a.txt\n  • up1.txt\n\nYes = overwrite them, No = skip them.", "clash text " + q);
+                expect(q === "2 item(s) already exist in " + remote + ":\n  • a.txt\n  • up1.txt\n\nOverwrite them, or skip them?", "clash text " + q);
                 const before = jobs().length;
                 files.uploadPaths(JSON.stringify([local + "/a.txt"]), -1, true);
                 held.before = before;
@@ -601,7 +601,7 @@ Item {
                     return false;
                 expect(jobs().every(j => j.state === "done") && job("sub/") !== null, "many " + tr.jobsJson());
                 const q = files.downloadClashes(rows("sub", "big.bin"), local + "/dlmany");
-                expect(q === "2 item(s) already exist in " + local + "/dlmany:\n  • sub\n  • big.bin\n\nYes = overwrite them, No = skip them.", "download clash " + q);
+                expect(q === "2 item(s) already exist in " + local + "/dlmany:\n  • sub\n  • big.bin\n\nOverwrite them, or skip them?", "download clash " + q);
                 tr.clearFinished();
             }
         },
@@ -626,7 +626,7 @@ Item {
             "fn": () => {
                 if (files.busy)
                     return false;
-                expect(files.status === "Rename failed: 'a.txt' already exists" && rowOf("newdir") >= 0, "rename clobber " + files.status);
+                expect(files.status === "Could not rename: 'a.txt' already exists" && rowOf("newdir") >= 0, "rename clobber " + files.status);
                 files.rename(rowOf("newdir"), "renamed");
             }
         },

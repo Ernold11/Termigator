@@ -288,12 +288,12 @@ fn resume_build_error_fails_without_spawning() {
     let _g = serial();
     let d = tmp("resume-err");
     let h = start_resume(job(&[], &d), |_| {
-        Err("Could not build sftp command.".to_owned())
+        Err("Could not build the sftp command.".to_owned())
     });
     assert_eq!(
         collect(&h),
         [Event::Failed {
-            message: "Could not build sftp command.".to_owned()
+            message: "Could not build the sftp command.".to_owned()
         }]
     );
 }

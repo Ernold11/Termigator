@@ -1080,7 +1080,7 @@
     "sshpass"
    ],
    "error": "GatewayError",
-   "message": "SSH gateway: Could not parse extra_ssh_args."
+   "message": "SSH gateway: Could not read Extra arguments (check the quoting)."
   },
   {
    "name": "t:18:proxy_jump",

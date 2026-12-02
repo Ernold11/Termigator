@@ -48,14 +48,26 @@ fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
     fs::write(path, data).expect("write");
 }
 
+/// A missing program skips the smoke, except under `TERMIGATOR_REQUIRE_LIVE` (CI): then it fails,
+/// so a green run never hides an unchecked Files panel.
+fn skip(why: &str) {
+    assert!(
+        std::env::var_os("TERMIGATOR_REQUIRE_LIVE").is_none_or(|v| v.is_empty()),
+        "{why} (TERMIGATOR_REQUIRE_LIVE is set, so this is a failure)"
+    );
+    eprintln!("{why}");
+}
+
 #[test]
 fn files_panel_runs_offscreen_against_a_local_host() {
     let (Some(scp), Some(sftp)) = (which("scp"), which("sftp")) else {
-        eprintln!("skipped: needs scp and sftp");
+        skip("skipped: needs scp and sftp");
         return;
     };
     let Some(sftp_server) = SFTP_SERVERS.into_iter().find(|p| Path::new(p).is_file()) else {
-        eprintln!("skipped: needs sftp-server (one of {SFTP_SERVERS:?})");
+        skip(&format!(
+            "skipped: needs sftp-server (one of {SFTP_SERVERS:?})"
+        ));
         return;
     };
     let root = Command::new("id")
@@ -66,7 +78,7 @@ fn files_panel_runs_offscreen_against_a_local_host() {
     // A read-only folder does not stop root (CI runs as root): then the app runs as nobody, in
     // a tree nobody owns.
     if root && which("setpriv").is_none() {
-        eprintln!("skipped: running as root without setpriv");
+        skip("skipped: running as root without setpriv");
         return;
     }
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("termigator-u9-files");

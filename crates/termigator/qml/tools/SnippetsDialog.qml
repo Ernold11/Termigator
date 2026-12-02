@@ -148,7 +148,8 @@ ToolDialog {
                     width: parent.width - Kirigami.Units.gridUnit * 2
                     visible: names.count === 0
                     icon.name: "insert-text"
-                    text: qsTr("No snippets yet — commands you type often, one click away.")
+                    text: qsTr("No snippets yet")
+                    explanation: qsTr("Commands you type often, one click away.")
                     helpfulAction: Kirigami.Action {
                         text: qsTr("Add snippet")
                         onTriggered: dlg.add()
@@ -173,6 +174,8 @@ ToolDialog {
         }
 
         Kirigami.FormLayout {
+            // Nothing to edit yet: the placeholder alone, not a disabled form beside it (KDE HIG).
+            visible: names.count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredWidth: 2

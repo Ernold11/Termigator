@@ -534,6 +534,11 @@ FocusScope {
             id: pasteFooter
 
             standardButtons: QQC2.DialogButtonBox.Yes | QQC2.DialogButtonBox.No
+            // Verbs, not Yes / No (the roles, Tab order and Enter handling stay those of Yes / No).
+            Component.onCompleted: {
+                standardButton(QQC2.DialogButtonBox.Yes).text = qsTr("Paste");
+                standardButton(QQC2.DialogButtonBox.No).text = qsTr("Cancel");
+            }
             onAccepted: pasteDialog.accept()
             onRejected: pasteDialog.reject()
             // Quick buttons click on Space only; Enter answers with the focused one, like a QMessageBox.
@@ -575,7 +580,7 @@ FocusScope {
 
                 Layout.preferredWidth: pasteDialog.pasteColumnWidth
                 wrapMode: Text.WordWrap
-                text: qsTr("Are you sure you want to paste this text?")
+                text: qsTr("Paste this text into the terminal?")
             }
 
             QQC2.ScrollView {

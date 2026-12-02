@@ -202,7 +202,7 @@ pub fn queue_scp(r: ScpRequest<'_>) -> Result<(), QueueError> {
     )
     .map_err(|e| {
         QueueError::Warn(if e.is_empty() {
-            "Cannot build scp command.".to_owned()
+            "Could not build the scp command.".to_owned()
         } else {
             e
         })

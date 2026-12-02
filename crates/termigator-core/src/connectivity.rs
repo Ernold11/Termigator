@@ -218,6 +218,17 @@ pub fn resolve_host(host: &str) -> (Vec<String>, f64, Option<String>) {
     }
 }
 
+/// The resolver's reason without std's "failed to lookup address information: " lead-in and with a
+/// capital first letter ("No address associated with hostname").
+fn dns_reason(e: &str) -> String {
+    let e = e
+        .strip_prefix("failed to lookup address information: ")
+        .unwrap_or(e);
+    let mut c = e.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
 /// The OS message without Rust's " (os error N)" suffix.
 fn os_message(e: &std::io::Error) -> String {
     match e.raw_os_error() {
@@ -249,7 +260,7 @@ pub fn tcp_probe(
     let addrs: Vec<SocketAddr> = match (host, port16).to_socket_addrs() {
         Ok(a) => a.collect(),
         Err(e) => {
-            let err = format!("could not resolve {}: {e}", quote_repr(host));
+            let err = format!("Could not resolve {}: {e}", quote_repr(host));
             return (false, 0.0, String::new(), Some(err));
         }
     };
@@ -431,7 +442,8 @@ pub fn probe_connection(conn: &Value, timeout: Duration, with_ping: bool) -> Pro
 
     let (addrs, dns_ms, dns_err) = resolve_host(&host);
     if let Some(e) = dns_err {
-        let detail = format!("cannot resolve {}: {e}", quote_repr(&host));
+        // The summary already names the host; the step keeps the resolver's own reason, short.
+        let detail = dns_reason(&e);
         report
             .steps
             .push(ProbeStep::new("DNS", Some(false), detail).timed(Some(dns_ms)));

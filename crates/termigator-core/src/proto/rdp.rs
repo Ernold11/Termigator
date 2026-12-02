@@ -357,7 +357,7 @@ pub fn build_rdp_command(conn: &Value, launch: &Value, env: &Env) -> Result<Stri
         Some(Value::Seq(items)) => argv.extend(items.iter().map(value_str)),
         Some(x) if truthy(x) => argv.extend(
             shell::split(&value_str(x))
-                .map_err(|_| "Could not parse extra_rdp_args.".to_owned())?,
+                .map_err(|_| "Could not read Extra arguments (check the quoting).".to_owned())?,
         ),
         _ => {}
     }

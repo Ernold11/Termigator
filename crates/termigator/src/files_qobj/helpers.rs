@@ -38,7 +38,7 @@ pub fn clash_question(names: &[String], place: &str) -> String {
         shown.push("  …".to_owned());
     }
     format!(
-        "{} item(s) already exist in {place}:\n{}\n\nYes = overwrite them, No = skip them.",
+        "{} item(s) already exist in {place}:\n{}\n\nOverwrite them, or skip them?",
         names.len(),
         shown.join("\n")
     )

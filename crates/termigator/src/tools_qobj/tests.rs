@@ -171,7 +171,7 @@ fn stop_all_waits_for_the_processes() {
     assert_eq!(runs.running_count(), 0);
     runs.start("c", &["/nonexistent/ssh".to_owned()], &[], SETTLE);
     wait_for(&mut runs, "c", "failed");
-    assert_eq!(runs.state("c").1, "cannot start '/nonexistent/ssh'");
+    assert_eq!(runs.state("c").1, "Could not start '/nonexistent/ssh'.");
 }
 
 #[test]

@@ -833,10 +833,11 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
     if let Some(extra) = conn.get("extra_ssh_args").filter(|v| truthy(v)) {
         match extra {
             Value::Seq(items) => cmd.extend(items.iter().map(value_str)),
-            other => cmd.extend(
-                split(&value_str(other))
-                    .map_err(|_| "Could not parse extra_ssh_args.".to_owned())?,
-            ),
+            other => {
+                cmd.extend(split(&value_str(other)).map_err(|_| {
+                    "Could not read Extra arguments (check the quoting).".to_owned()
+                })?)
+            }
         }
     }
 
@@ -846,7 +847,7 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
     let mut rc = stripped(conn.get("remote_command"));
     if !rc.is_empty() && split(&rc).is_err() {
         // Only to reject unbalanced quotes early, with a clear message.
-        return Err("Could not parse remote_command (shell quoting).".to_owned());
+        return Err("Could not read Remote command (check the quoting).".to_owned());
     }
     let has_password = !text(conn.get("password")).is_empty();
 
@@ -859,7 +860,7 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
         }
         if (env.which)("mosh").is_none() {
             return Err(localized(
-                "use_mosh is set but mosh is not in PATH (e.g. sudo pacman -S mosh).",
+                "“Use mosh” is on, but mosh is not installed (e.g. sudo pacman -S mosh).",
             ));
         }
         let mut mosh = vec!["mosh".to_owned()];

@@ -824,7 +824,7 @@ impl qobject::FilesCore {
             return;
         }
         let path = remote_join(self.panel.cwd(), name.as_bytes());
-        self.operation("mkdir failed", move |o| o.mkdir_argv(&path));
+        self.operation("Could not create the folder", move |o| o.mkdir_argv(&path));
     }
 
     fn rename(self: Pin<&mut Self>, row: i32, new_name: &QString) {
@@ -845,7 +845,7 @@ impl qobject::FilesCore {
         }
         let old_path = remote_join(self.panel.cwd(), &e.name);
         let new_path = remote_join(self.panel.cwd(), new.as_bytes());
-        self.operation("Rename failed", move |o| {
+        self.operation("Could not rename", move |o| {
             o.rename_argv(&old_path, &new_path)
         });
     }
@@ -869,7 +869,7 @@ impl qobject::FilesCore {
         if paths.is_empty() {
             return;
         }
-        self.operation("Delete failed", move |o| o.delete_many_argv(&paths));
+        self.operation("Could not delete", move |o| o.delete_many_argv(&paths));
     }
 
     fn permissions_info(&self, rows_json: &QString) -> QString {
@@ -898,7 +898,7 @@ impl qobject::FilesCore {
         if paths.is_empty() {
             return;
         }
-        self.operation("chmod failed", move |o| {
+        self.operation("Could not change permissions", move |o| {
             o.chmod_argv(&paths, i64::from(mode), recursive)
         });
     }

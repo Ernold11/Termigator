@@ -248,7 +248,7 @@ Item {
             }
             expect(env !== null, "entry environment menu missing");
             expect(menuTexts(env) === "Inherit from folder (none)|Production|Staging|Test|Development", "entry environment menu " + menuTexts(env));
-            const envColors = ["#da4453", "#f67400", "#3daee9", "#27ae60"];
+            const envColors = ["#da4453", "#f67400", "#9b59b6", "#27ae60"];
             for (let i = 0; i < envColors.length; ++i) {
                 const item = env.itemAt(i + 1);
                 const dot = item.contentItem;

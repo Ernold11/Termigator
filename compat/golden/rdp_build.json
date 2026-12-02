@@ -2554,7 +2554,7 @@
    },
    "which": [],
    "error": "RdpError",
-   "message": "Could not parse extra_rdp_args."
+   "message": "Could not read Extra arguments (check the quoting)."
   },
   {
    "name": "b:99:extra='x\\\\'",
@@ -2580,7 +2580,7 @@
    },
    "which": [],
    "error": "RdpError",
-   "message": "Could not parse extra_rdp_args."
+   "message": "Could not read Extra arguments (check the quoting)."
   },
   {
    "name": "b:100:extra=[]",
@@ -3300,7 +3300,7 @@
    },
    "which": [],
    "error": "RdpError",
-   "message": "Could not parse extra_rdp_args."
+   "message": "Could not read Extra arguments (check the quoting)."
   },
   {
    "name": "b:126:pw_full",

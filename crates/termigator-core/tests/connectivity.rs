@@ -263,6 +263,16 @@ fn probe_unresolvable_host_stops_at_dns() {
     assert!(!rep.ok);
     assert_eq!(names(&rep), ["DNS"]);
     assert!(rep.summary.contains("does not resolve"));
+    // The step says why, briefly: no repeat of the host, no std lead-in.
+    let detail = &rep.steps[0].detail;
+    assert!(
+        !detail.contains("no-such-host") && !detail.starts_with("failed to lookup"),
+        "{detail}"
+    );
+    assert!(
+        detail.chars().next().is_some_and(char::is_uppercase),
+        "{detail}"
+    );
 }
 
 #[test]

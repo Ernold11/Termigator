@@ -83,6 +83,7 @@ FocusScope {
     // QMessageBox.question Yes / No: `yes()` runs after Yes.
     function confirm(text, yes) {
         ask3.mode = "yesno";
+        ask3.buttonTexts = {};
         ask3.onAnswer = answer => {
             if (answer === "yes")
                 yes();
@@ -91,14 +92,17 @@ FocusScope {
         ask3.open();
     }
 
-    // The name-clash question Yes = overwrite them, No = skip them,
-    // Cancel = do nothing. `go(skipClashes)`.
+    // The name-clash question: Overwrite (Yes), Skip (No), Cancel = do nothing. `go(skipClashes)`.
     function resolveClashes(question, go) {
         if (question === "") {
             go(false);
             return;
         }
         ask3.mode = "yesnocancel";
+        ask3.buttonTexts = {
+            [MessageDialog.Yes]: qsTr("Overwrite"),
+            [MessageDialog.No]: qsTr("Skip")
+        };
         ask3.onAnswer = answer => {
             if (answer === "yes")
                 go(false);

@@ -108,7 +108,7 @@ Window {
                 id: testButton
 
                 visible: dlg.testable
-                text: qsTr("Test connection")
+                text: qsTr("Test connection…")
                 icon.name: "network-connect"
                 onClicked: dlg.testRequested()
                 QQC2.ToolTip.visible: hovered

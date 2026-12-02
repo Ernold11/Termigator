@@ -22,7 +22,7 @@ pub struct Environment {
 pub const DEFAULTS: [(&str, &str, &str); 4] = [
     ("production", "Production", "#da4453"),
     ("staging", "Staging", "#f67400"),
-    ("test", "Test", "#3daee9"),
+    ("test", "Test", "#9b59b6"),
     ("development", "Development", "#27ae60"),
 ];
 

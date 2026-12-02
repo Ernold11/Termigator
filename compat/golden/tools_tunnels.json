@@ -3462,7 +3462,7 @@
     "sshpass"
    ],
    "error": "TunnelError",
-   "message": "Could not parse extra_ssh_args."
+   "message": "Could not read Extra arguments (check the quoting)."
   },
   {
    "name": "argv:dropped_keys",

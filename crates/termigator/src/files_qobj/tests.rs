@@ -38,14 +38,14 @@ fn clash_question_lists_ten_names_and_an_ellipsis() {
         "{q}"
     );
     assert!(
-        q.contains("  • f10\n  …\n\nYes = overwrite them, No = skip them."),
+        q.contains("  • f10\n  …\n\nOverwrite them, or skip them?"),
         "{q}"
     );
     assert!(!q.contains("f11"), "{q}");
     let one = clash_question(&names[..1], "/srv");
     assert_eq!(
         one,
-        "1 item(s) already exist in /srv:\n  • f1\n\nYes = overwrite them, No = skip them."
+        "1 item(s) already exist in /srv:\n  • f1\n\nOverwrite them, or skip them?"
     );
 }
 

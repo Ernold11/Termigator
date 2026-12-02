@@ -12,13 +12,13 @@ Item {
     required property var shell
     readonly property bool quick: Qt.application.arguments.indexOf("--single-quick") >= 0
     readonly property bool once: Qt.application.arguments.indexOf("--single-once") >= 0
-    property var states: once ? ["visible"] : ["visible", "minimized", "tray"]
+    property var cases: once ? ["visible"] : ["visible", "minimized", "tray"]
     property int index: -1 // -1: opening the shell
     property bool waiting: false
     property int ticks: 0
 
     function fail(reason) {
-        console.error("termigator single: FAILED (" + (index >= 0 ? states[index] : "setup") + "): " + reason);
+        console.error("termigator single: FAILED (" + (index >= 0 ? cases[index] : "setup") + "): " + reason);
         Qt.exit(1);
     }
 
@@ -59,7 +59,7 @@ Item {
                     check.index = 0;
                 return;
             }
-            const state = check.states[check.index];
+            const state = check.cases[check.index];
             if (!check.entered(state)) {
                 check.enter(state);
                 return;
@@ -75,7 +75,7 @@ Item {
 
         interval: 300
         onTriggered: {
-            const state = check.states[check.index];
+            const state = check.cases[check.index];
             if (!check.shell.visible || check.shell.visibility === Window.Minimized)
                 check.fail("not restored: visible " + check.shell.visible + ", visibility " + check.shell.visibility);
             if (!check.shell.active)
@@ -83,7 +83,7 @@ Item {
             if (check.shell.liveSessions !== 1)
                 check.fail("live sessions " + check.shell.liveSessions);
             console.info("termigator single: shown " + state);
-            if (++check.index >= check.states.length) {
+            if (++check.index >= check.cases.length) {
                 console.info("termigator single: done");
                 Qt.exit(0);
             }

@@ -288,8 +288,8 @@ pub fn copy_command(cfg: &Value, c: &Value) -> Result<(String, String), String> 
         PROTOCOL_SERIAL => "serial",
         _ => "SSH",
     };
-    let cmd =
-        build_conn_command(cfg, c).map_err(|e| format!("Cannot build {name} command:\n{e}"))?;
+    let cmd = build_conn_command(cfg, c)
+        .map_err(|e| format!("Could not build the {name} command:\n{e}"))?;
     if strip_space(&cmd).is_empty() {
         return Err(format!("Empty {name} command."));
     }

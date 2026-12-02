@@ -119,7 +119,7 @@ Item {
     function toggleLog(tab) {
         const t = tab || currentTerminal();
         if (!t || !t.embedded || !t.session) {
-            panes.message(qsTr("Session logging is only available for embedded QTermWidget tabs."));
+            panes.message(qsTr("Session logging is only available in embedded terminal tabs."));
             return;
         }
         const s = t.session;
@@ -312,7 +312,10 @@ Item {
         property var targets: []
 
         title: qsTr("Broadcast")
-        buttons: MessageDialog.Yes | MessageDialog.No
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        buttonTexts: ({
+                [MessageDialog.Yes]: qsTr("Send")
+            })
         onButtonClicked: (button, role) => {
             if (button === MessageDialog.Yes)
                 thost.broadcastSend(targets, line);

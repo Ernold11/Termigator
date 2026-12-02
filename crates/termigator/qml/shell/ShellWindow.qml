@@ -690,6 +690,10 @@ QQC2.ApplicationWindow {
 
         title: "Termigator"
         buttons: MessageDialog.Yes | MessageDialog.No
+        buttonTexts: ({
+                [MessageDialog.Yes]: qsTr("Close Anyway"),
+                [MessageDialog.No]: qsTr("Cancel")
+            })
         onButtonClicked: (button, role) => {
             if (button === MessageDialog.Yes) {
                 root.finishClose();
@@ -706,6 +710,10 @@ QQC2.ApplicationWindow {
         title: "Termigator"
         text: qsTr("The new interface style takes effect after a restart. Restart Termigator now?\n\nThe open tabs are reopened: local shells start afresh, remote sessions connect again.")
         buttons: MessageDialog.Yes | MessageDialog.No
+        buttonTexts: ({
+                [MessageDialog.Yes]: qsTr("Restart Now"),
+                [MessageDialog.No]: qsTr("Later")
+            })
         onButtonClicked: (button, role) => {
             if (button === MessageDialog.Yes) {
                 if (root.preferencesDialog)

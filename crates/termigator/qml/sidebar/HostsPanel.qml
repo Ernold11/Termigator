@@ -209,7 +209,7 @@ FocusScope {
         }
         saveQuestionBox.onYes = () => shell.openEditor(p.mergedKind, JSON.stringify(p.merged), "", data => store(hostModel.storeEntry(p.mergedKind, "connection", p.existing, data)));
         saveQuestionBox.onNo = addNew;
-        saveQuestionBox.text = qsTr("“%1” is already in Hosts.\n\nYes updates that entry, No adds a new one.").arg(p.existingLabel);
+        saveQuestionBox.text = qsTr("“%1” is already in Hosts.\n\nUpdate that entry, or add a new one?").arg(p.existingLabel);
         saveQuestionBox.open();
     }
 
@@ -1268,6 +1268,10 @@ FocusScope {
 
         title: qsTr("Add to Hosts")
         buttons: MessageDialog.Yes | MessageDialog.No | MessageDialog.Cancel
+        buttonTexts: ({
+                [MessageDialog.Yes]: qsTr("Update Entry"),
+                [MessageDialog.No]: qsTr("Add New")
+            })
         icon: "question"
         onButtonClicked: (button, role) => {
             const fn = button === MessageDialog.Yes ? onYes : button === MessageDialog.No ? onNo : null;

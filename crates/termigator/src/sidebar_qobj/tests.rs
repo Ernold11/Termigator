@@ -297,7 +297,7 @@ fn copy_masks_the_password() {
     let broken = cfg("connections:\n- {label: x, host: h}\n");
     assert_eq!(
         copy_command(&broken, &seq(&broken, "connections")[0]),
-        Err("Cannot build SSH command:\nHost or user is missing.".into())
+        Err("Could not build the SSH command:\nHost or user is missing.".into())
     );
 }
 

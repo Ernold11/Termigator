@@ -80,7 +80,7 @@ Item {
 
     // The editor offers "Test connection" before saving, like SSH.
     function testButton(kind) {
-        const b = button(dlg, "Test connection");
+        const b = button(dlg, "Test connection…");
         expect(dlg.testable && b && b.visible && b.enabled, kind + " has no usable Test connection button");
     }
 
@@ -406,7 +406,7 @@ Item {
                 "user": "u",
                 "port": 1
             }), "");
-            button(dlg, "Test connection").clicked();
+            button(dlg, "Test connection…").clicked();
         },
         () => {
             const t = host.lastTest;
@@ -429,7 +429,7 @@ Item {
                 "user": "u",
                 "port": 22
             }), "");
-            button(dlg, "Test connection").clicked();
+            button(dlg, "Test connection…").clicked();
         },
         () => {
             const t = host.lastTest;
@@ -446,7 +446,7 @@ Item {
         },
         () => {
             open("ssh", "", "");
-            button(dlg, "Test connection").clicked();
+            button(dlg, "Test connection…").clicked();
         },
         () => {
             expect(host.messageWindow.visible && host.messageWindow.text === "Enter a host first.", "no hint without a host");

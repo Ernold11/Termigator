@@ -72,9 +72,11 @@ Item {
         family: baseFont.family,
         pointSize: Math.max(7.5, baseFont.pointSize - 1)
     })
+    // A step below the list font, never under 8 pt (the smallest size KDE treats as readable).
+    // Not Kirigami.Theme.smallFont: outside Plasma it is the full-size default and overflows the pill.
     readonly property font badgeFont: Qt.font({
         family: baseFont.family,
-        pointSize: Math.max(7, baseFont.pointSize - 1.5)
+        pointSize: Math.max(8, baseFont.pointSize - 1.5)
     })
     readonly property bool showSubtitle: !compact && subtitle !== ""
     readonly property int textHeight: fm.height + (showSubtitle ? sfm.height + 2 : 0)

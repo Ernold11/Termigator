@@ -79,7 +79,7 @@ Item {
         rowModel.append({
             "id": nextId(),
             "name": qsTr("New label"),
-            "color": "#3daee9"
+            "color": "#9b59b6"
         });
         commit();
     }
@@ -91,7 +91,7 @@ Item {
 
     function pickColor(index, current) {
         page.colorIndex = index;
-        colorDialog.selectedColor = current || "#3daee9";
+        colorDialog.selectedColor = current || "#9b59b6";
         colorDialog.open();
     }
 
@@ -114,7 +114,7 @@ Item {
         QQC2.Label {
             Layout.fillWidth: true
             Layout.maximumWidth: Kirigami.Units.gridUnit * 30
-            text: qsTr("Categories an entry or folder can be marked with. The color shows in the host list, the Label menu and the tab (and around the terminal when enabled below). Removing a category also clears it from the entries and folders that used it.")
+            text: qsTr("Labels an entry or folder can be marked with. The color shows in the host list, the Label menu and the tab (and around the terminal when enabled below). Removing a label also clears it from the entries and folders that used it.")
             wrapMode: Text.Wrap
             font: Kirigami.Theme.smallFont
             color: Qt.alpha(Kirigami.Theme.textColor, 0.75)

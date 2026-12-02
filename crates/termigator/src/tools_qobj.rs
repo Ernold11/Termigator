@@ -515,7 +515,9 @@ fn resolve_tunnel(cfg: &Value, tunnel: &Value, key: Option<&Secret>) -> Result<R
     let argv = tunnel_argv(tunnel, via.as_ref(), section(cfg, "launch"), &Env::system())
         .map_err(Resolve::Failed)?;
     let Some(via) = via else {
-        return Err(Resolve::Failed("cannot build the ssh command".to_owned()));
+        return Err(Resolve::Failed(
+            "Could not build the ssh command.".to_owned(),
+        ));
     };
     let sealed = via.get("password").is_some_and(vault::is_sealed);
     if sealed && key.is_none() && cfg.get("vault").is_some_and(vault::is_configured) {

@@ -115,7 +115,7 @@ impl qobject::FilesCore {
                 });
             });
         if spawned.is_err() {
-            self.command_done(token, 1, Vec::new(), b"cannot start a thread".to_vec());
+            self.command_done(token, 1, Vec::new(), b"Could not start a thread.".to_vec());
         }
     }
 
@@ -217,7 +217,7 @@ impl qobject::FilesCore {
             Ok(a) => a,
             Err(e) => {
                 let text = if e.is_empty() {
-                    "Cannot build ssh command.".to_owned()
+                    "Could not build the ssh command.".to_owned()
                 } else {
                     e
                 };
@@ -492,7 +492,7 @@ impl qobject::FilesCore {
             Ok(argv) => self.run(argv, Pending::Op(prefix)),
             Err(e) => {
                 let text = if e.is_empty() {
-                    "cannot build ssh command".to_owned()
+                    "Could not build the ssh command.".to_owned()
                 } else {
                     e
                 };

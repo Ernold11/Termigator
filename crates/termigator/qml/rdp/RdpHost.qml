@@ -16,7 +16,7 @@ Item {
     id: rhost
 
     required property var panes
-    readonly property alias viewComponent: viewComponent
+    readonly property alias viewComponent: viewDelegate
     property var plans: ({}) // tab id -> {settings, password}
 
     visible: false
@@ -28,7 +28,7 @@ Item {
             "embedded": false,
             "live": false,
             "conn": JSON.parse(entryJson),
-            "content": viewComponent,
+            "content": viewDelegate,
             "session": session
         });
         plans[tab.tabId] = {
@@ -69,7 +69,7 @@ Item {
     }
 
     Component {
-        id: viewComponent
+        id: viewDelegate
 
         RdpView {
             rdpHost: rhost

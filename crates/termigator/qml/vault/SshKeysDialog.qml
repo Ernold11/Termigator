@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
@@ -9,6 +10,12 @@ import org.kde.kirigami as Kirigami
 // the window is activated again.
 VaultDialog {
     id: dlg
+
+    // `dir` with the home folder shown as ~ (the full path is noise in a sentence).
+    function shownDir(dir) {
+        const home = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.HomeLocation)).replace(/^file:\/\//, ""));
+        return home !== "" && (dir === home || dir.startsWith(home + "/")) ? "~" + dir.slice(home.length) : dir;
+    }
 
     property var keys: []
     property string messageText: ""
@@ -228,7 +235,7 @@ VaultDialog {
                 width: parent.width - Kirigami.Units.gridUnit * 2
                 visible: table.count === 0
                 icon.name: "dialog-password"
-                text: qsTr("No SSH keys in %1 yet.").arg(dlg.host.backend.sshDir)
+                text: qsTr("No SSH keys in %1 yet.").arg(dlg.shownDir(dlg.host.backend.sshDir))
                 helpfulAction: Kirigami.Action {
                     text: qsTr("Generate a key…")
                     onTriggered: dlg.generateKey()

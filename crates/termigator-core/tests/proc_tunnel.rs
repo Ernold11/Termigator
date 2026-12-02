@@ -143,13 +143,13 @@ fn missing_binary_or_empty_argv_fails_at_once() {
     assert_eq!(next(&t, 5), TunnelEvent::Starting);
     assert_eq!(
         next(&t, 5).detail().as_deref(),
-        Some("cannot start '/nonexistent/ssh'")
+        Some("Could not start '/nonexistent/ssh'.")
     );
     let t = Tunnel::start(&[], &BTreeMap::new());
     assert_eq!(next(&t, 5), TunnelEvent::Starting);
     assert_eq!(
         next(&t, 5).detail().as_deref(),
-        Some("cannot build the ssh command")
+        Some("Could not build the ssh command.")
     );
 }
 

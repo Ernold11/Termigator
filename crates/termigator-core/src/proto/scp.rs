@@ -305,7 +305,7 @@ pub fn sftp_resume_argv_with(
     r: &SftpResume,
     env: &Env,
 ) -> Result<(Vec<String>, String), String> {
-    const SHAPE: &str = "Could not build sftp command.";
+    const SHAPE: &str = "Could not build the sftp command.";
     // The batch file is line-oriented (`!cmd` runs a local command) and a quoted word
     // cannot hold a line break, so a server-sent name with one would add a line of its own.
     // Refused rather than escaped: sftp has no escape for it.

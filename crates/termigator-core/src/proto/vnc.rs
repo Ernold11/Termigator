@@ -138,7 +138,7 @@ pub fn build_vnc_command(conn: &Value, launch: &Value, which: Which) -> Result<S
         Some(Value::Seq(items)) => argv.extend(items.iter().map(value_str)),
         Some(x) if truthy(x) => argv.extend(
             shell::split(&value_str(x))
-                .map_err(|_| "Could not parse extra_vnc_args.".to_owned())?,
+                .map_err(|_| "Could not read Extra arguments (check the quoting).".to_owned())?,
         ),
         _ => {}
     }

@@ -127,9 +127,9 @@ impl Tunnel {
             Ok(r) => r,
             Err(e) => {
                 let stderr_tail = match &e {
-                    runner::RunnerError::EmptyArgv => "cannot build the ssh command".to_owned(),
+                    runner::RunnerError::EmptyArgv => "Could not build the ssh command.".to_owned(),
                     runner::RunnerError::Spawn { program, .. } => {
-                        format!("cannot start '{}'", program.to_string_lossy())
+                        format!("Could not start '{}'.", program.to_string_lossy())
                     }
                 };
                 let _ = tx.send(TunnelEvent::Failed {
@@ -193,7 +193,7 @@ fn finish(outcome: Option<Outcome>, stopping: bool) -> TunnelEvent {
     let Some(o) = outcome else {
         return TunnelEvent::Failed {
             code: None,
-            stderr_tail: "tunnel supervisor failed".to_owned(),
+            stderr_tail: "The tunnel supervisor failed.".to_owned(),
         };
     };
     let text = format!(

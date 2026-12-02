@@ -8718,7 +8718,7 @@
    "launch": null,
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8741,7 +8741,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8764,7 +8764,7 @@
    },
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8789,7 +8789,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8817,7 +8817,7 @@
    },
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8847,7 +8847,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8868,7 +8868,7 @@
    "launch": null,
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8891,7 +8891,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8914,7 +8914,7 @@
    },
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8939,7 +8939,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8967,7 +8967,7 @@
    },
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -8997,7 +8997,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -11320,7 +11320,7 @@
    "launch": null,
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -11347,7 +11347,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -11374,7 +11374,7 @@
    },
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -11403,7 +11403,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -11435,7 +11435,7 @@
    },
    "which": [],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
@@ -11469,7 +11469,7 @@
     "vncviewer"
    ],
    "expect": {
-    "err": "Could not parse extra_vnc_args."
+    "err": "Could not read Extra arguments (check the quoting)."
    }
   },
   {
