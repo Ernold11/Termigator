@@ -197,11 +197,13 @@ fn a_piped_password_never_answers_the_domain_prompt() {
 
 #[test]
 fn sealed_token_is_refused() {
-    let conn = map(&[("password", s("enc:v1:AAAA"))]);
-    assert_eq!(
-        rdp_password_env(&conn).unwrap_err().to_string(),
-        "Password is still encrypted — unlock the vault first."
-    );
+    for token in ["enc:v1:AAAA", "enc:v2:AAAA"] {
+        let conn = map(&[("password", s(token))]);
+        assert_eq!(
+            rdp_password_env(&conn).unwrap_err().to_string(),
+            "Password is still encrypted — unlock the vault first."
+        );
+    }
 }
 
 #[test]

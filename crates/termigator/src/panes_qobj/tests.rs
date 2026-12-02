@@ -407,3 +407,31 @@ fn quick_connect_and_reopen() {
     let telnet = entry("{protocol: telnet, host: h, password: 'enc:v1:AAAA'}");
     assert!(!reopen_locked(&vaulted, &telnet, None));
 }
+
+/// An entry using a named credential whose password is sealed: the tab gets the credential's
+/// password (it failed with "Cannot decrypt the saved password" while the vault was unlocked).
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))] // SSHPASS; Windows and macOS use askpass
+fn a_sealed_credential_password_reaches_the_tab() {
+    let (_, key) =
+        termigator_core::vault::create_vault_with_salt("m", &[1; 16], &[2; 12], (1 << 10, 8, 1))
+            .expect("vault");
+    let cred = entry("{name: ops, user: root, password: pc}");
+    let token = termigator_core::vault::seal_entry(&key, "pc", &cred).expect("seal");
+    let c = cfg(&format!(
+        "credentials:\n- {{name: ops, user: root, password: '{token}'}}\n"
+    ));
+    let ssh = entry("{label: web, host: h, user: old, credential: ops}");
+    let (inner, _, env, ..) = open(connection_plan(
+        &c,
+        &ssh,
+        Some(&key),
+        None,
+        StartSizes::default(),
+    ));
+    assert!(inner.contains("root@h"), "{inner}");
+    assert!(
+        env.contains(&("SSHPASS".to_owned(), Secret::new(b"pc".to_vec()))),
+        "{env:?}"
+    );
+}

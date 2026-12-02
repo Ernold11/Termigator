@@ -287,11 +287,14 @@ fn keepalive_opts() {
 #[test]
 #[cfg(not(target_os = "macos"))] // SSHPASS; macOS always uses askpass
 fn password_env_refuses_sealed() {
-    let err = ssh_password_env(&conn(&[("password", s("enc:v1:AAAA"))])).expect_err("sealed");
-    assert_eq!(
-        err.to_string(),
-        "Password is still encrypted — unlock the vault first."
-    );
+    // Both token versions: a v2 token must not reach sshpass as a password either.
+    for token in ["enc:v1:AAAA", "enc:v2:AAAA"] {
+        let err = ssh_password_env(&conn(&[("password", s(token))])).expect_err("sealed");
+        assert_eq!(
+            err.to_string(),
+            "Password is still encrypted — unlock the vault first."
+        );
+    }
     assert_eq!(
         ssh_password_env(&conn(&[("password", s("pw"))])).map(|e| exposed(&e)),
         Ok(vec![("SSHPASS".to_owned(), "pw".to_owned())])

@@ -25,7 +25,7 @@ use termigator_core::config::doc::Value;
 use termigator_core::config::environments;
 use termigator_core::config::model::{section, truthy, value_str};
 use termigator_core::connectivity::probe_connection;
-use termigator_core::credentials::apply_credential;
+use termigator_core::credentials::{apply_credential, reveal_with_credential};
 use termigator_core::proc::tunnel::{SETTLE, Tunnel, TunnelEvent};
 use termigator_core::proto::gateway::find_gateway;
 use termigator_core::proto::ssh::{Env, ssh_password_env};
@@ -521,9 +521,8 @@ fn resolve_tunnel(cfg: &Value, tunnel: &Value, key: Option<&Secret>) -> Result<R
     if sealed && key.is_none() && cfg.get("vault").is_some_and(vault::is_configured) {
         return Err(Resolve::Locked);
     }
-    let revealed = vault::reveal_connection(&via, key).map_err(|_| {
-        Resolve::Failed("the saved password is locked (master password not entered)".to_owned())
-    })?;
+    let revealed = reveal_with_credential(&via, &creds, key)
+        .map_err(|e| Resolve::Failed(format!("Cannot decrypt the saved password: {e}")))?;
     let env = ssh_password_env(&revealed).map_err(|e| Resolve::Failed(e.to_string()))?;
     Ok((argv, env))
 }

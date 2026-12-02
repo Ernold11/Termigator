@@ -176,7 +176,8 @@ pub(crate) fn command_env(
     conn: &Value,
     host_label: &str,
 ) -> Result<BTreeMap<OsString, OsString>, String> {
-    let Some(revealed) = reveal_conn(conn) else {
+    let creds = with_app(|app| credentials(&app.cfg).to_vec());
+    let Some(revealed) = reveal_conn(conn, &creds) else {
         return Err(format!(
             "{host_label}: saved password is locked — enter the master password."
         ));

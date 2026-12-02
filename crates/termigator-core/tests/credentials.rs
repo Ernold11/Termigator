@@ -5,8 +5,10 @@ mod common;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::credentials::{
-    apply_credential, find_credential, normalize_credentials, sync_references, usage_count,
+    apply_credential, find_credential, normalize_credentials, reveal_with_credential,
+    sync_references, usage_count,
 };
+use termigator_core::vault::{self, Secret};
 
 fn from_golden(v: &J) -> Value {
     if let Some((tag, p)) = common::tagged(v) {
@@ -178,4 +180,92 @@ fn sync_rename_user_change_and_delete() {
     assert_eq!(conns[1].get("domain"), Some(&s("CORP")));
     assert_eq!(conns[2], map(&[("host", "c"), ("user", "y")]));
     assert_eq!(conns[3], map(&[("host", "d"), ("user", "z")]));
+}
+
+/// A quick vault key (scrypt n = 2^10) for the reveal tests.
+fn test_key() -> Secret {
+    vault::create_vault_with_salt("master", &[1; 16], &[2; 12], (1 << 10, 8, 1))
+        .expect("vault")
+        .1
+}
+
+fn password(v: &Value) -> Option<&Value> {
+    v.get("password")
+}
+
+/// Sealing a named credential binds its password to the credential, so an entry using it must
+/// open it as the credential (it used to fail with "does not match this entry").
+#[test]
+fn a_sealed_credential_password_opens_through_its_entries() {
+    let key = test_key();
+    let mut creds = vec![map(&[
+        ("name", "ops"),
+        ("user", "root"),
+        ("password", "pc"),
+    ])];
+    vault::seal_connections(&mut creds, &key).expect("seal");
+    assert!(vault::is_sealed_v2(password(&creds[0]).expect("token")));
+    let entry = map(&[("host", "web-01"), ("user", "old"), ("credential", "ops")]);
+
+    for conn in [entry.clone(), apply_credential(&entry, &creds)] {
+        let revealed = reveal_with_credential(&conn, &creds, Some(&key)).expect("opens");
+        assert_eq!(password(&revealed), Some(&s("pc")));
+        assert_eq!(revealed.get("user"), Some(&s("root")));
+        assert_eq!(revealed.get("host"), Some(&s("web-01")));
+    }
+    // An RDP entry borrows the same login.
+    let rdp = map(&[("protocol", "rdp"), ("host", "win"), ("credential", "ops")]);
+    let revealed = reveal_with_credential(&rdp, &creds, Some(&key)).expect("rdp");
+    assert_eq!(password(&revealed), Some(&s("pc")));
+
+    assert!(
+        reveal_with_credential(&entry, &creds, None).is_err(),
+        "locked"
+    );
+}
+
+/// Old vaults: a v1 credential token is re-sealed to v2 on unlock and must keep working.
+#[test]
+fn a_credential_migrated_from_v1_still_opens() {
+    let key = test_key();
+    let token = vault::seal(&key, "pc").expect("v1");
+    let mut creds = vec![map(&[
+        ("name", "ops"),
+        ("user", "root"),
+        ("password", &token),
+    ])];
+    let entry = map(&[("host", "web-01"), ("credential", "ops")]);
+    assert_eq!(
+        password(&reveal_with_credential(&entry, &creds, Some(&key)).expect("v1")),
+        Some(&s("pc"))
+    );
+    assert_eq!(vault::migrate_connections(&mut creds, &key), Ok(1));
+    assert_eq!(
+        password(&reveal_with_credential(&entry, &creds, Some(&key)).expect("v2")),
+        Some(&s("pc"))
+    );
+}
+
+/// An entry without a credential opens its own sealed password (as the entry); a credential
+/// without a password lends none (as [`apply_credential`] does); a dangling name leaves the entry.
+#[test]
+fn an_entry_without_a_lent_password_keeps_the_usual_rules() {
+    let key = test_key();
+    let mut conns = vec![map(&[("host", "a"), ("user", "u"), ("password", "own")])];
+    vault::seal_connections(&mut conns, &key).expect("seal");
+    let creds = vec![map(&[("name", "nopw"), ("user", "r")])];
+    let revealed = reveal_with_credential(&conns[0], &creds, Some(&key)).expect("own");
+    assert_eq!(password(&revealed), Some(&s("own")));
+
+    let mut borrowing = conns[0].clone();
+    if let Value::Map(pairs) = &mut borrowing {
+        pairs.push((s("credential"), s("nopw")));
+    }
+    let revealed = reveal_with_credential(&borrowing, &creds, Some(&key)).expect("no password");
+    assert_eq!(password(&revealed), None);
+    assert_eq!(revealed.get("user"), Some(&s("r")));
+
+    let dangling = map(&[("host", "b"), ("password", "plain"), ("credential", "gone")]);
+    let revealed = reveal_with_credential(&dangling, &creds, None).expect("plain text");
+    assert_eq!(password(&revealed), Some(&s("plain")));
 }

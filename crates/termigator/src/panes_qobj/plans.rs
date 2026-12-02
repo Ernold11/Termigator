@@ -138,11 +138,6 @@ fn text(c: &Value, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The entry with its named credential's user and password.
-fn with_credential(cfg: &Value, c: &Value) -> Value {
-    apply_credential(c, seq(cfg, "credentials"))
-}
-
 /// A warning instead of opening. `locked`: the vault must be unlocked first (the unlock prompt).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stop {
@@ -191,14 +186,11 @@ pub enum Plan {
 /// Reveals an entry without the unlock prompt: the entry with its credential applied
 /// and its password decrypted with `key`.
 fn reveal(cfg: &Value, c: &Value, key: Option<&Secret>) -> Result<Revealed<'static>, Stop> {
-    let c = with_credential(cfg, c);
     let locked = key.is_none() && cfg.get("vault").is_some_and(vault::is_configured);
-    vault::reveal_connection(&c, key)
-        .map(Revealed::into_static)
-        .map_err(|e| Stop {
-            text: format!("Cannot decrypt the saved password:\n{e}"),
-            locked,
-        })
+    reveal_with_credential(c, seq(cfg, "credentials"), key).map_err(|e| Stop {
+        text: format!("Cannot decrypt the saved password:\n{e}"),
+        locked,
+    })
 }
 
 /// Where an RDP start size is measured (`launch.rdp_resolution`): `WxH` in device pixels of the

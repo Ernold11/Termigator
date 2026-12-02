@@ -24,6 +24,7 @@ use cxx_qt_lib::QString;
 use serde_json::json;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::section;
+use termigator_core::credentials::reveal_with_credential;
 use termigator_core::proc::transfer::{self, Event, TransferHandle};
 use termigator_core::proto::scp::{ScpTransfer, SftpResume, scp_argv, sftp_resume_argv};
 use termigator_core::proto::ssh::ssh_password_env;
@@ -33,6 +34,7 @@ use termigator_core::remote::transfers::{
 };
 use termigator_core::vault::{self, Revealed};
 
+use crate::files_qobj::credentials;
 use crate::shell_qobj::with_app;
 
 #[cxx_qt::bridge]
@@ -161,10 +163,11 @@ pub struct ScpRequest<'a> {
     pub purpose: String,
 }
 
-/// The entry with its password decrypted (the vault's session key), `None` while it is locked.
-pub fn reveal_conn(conn: &Value) -> Option<Revealed<'_>> {
+/// The entry with its credential applied and its password decrypted (the vault's session key),
+/// `None` while it is locked.
+pub fn reveal_conn(conn: &Value, creds: &[Value]) -> Option<Revealed<'static>> {
     let key = vault::session_key();
-    vault::reveal_connection(conn, key.as_ref()).ok()
+    reveal_with_credential(conn, creds, key.as_ref()).ok()
 }
 
 /// Builds the scp command now (the credentials are resolved now, so the job runs fine even when
@@ -176,8 +179,13 @@ pub fn queue_scp(r: ScpRequest<'_>) -> Result<(), QueueError> {
             r.host_label
         ))
     };
-    let revealed = reveal_conn(r.conn).ok_or_else(locked)?;
-    let launch = with_app(|app| section(&app.cfg, "launch").clone());
+    let (launch, creds) = with_app(|app| {
+        (
+            section(&app.cfg, "launch").clone(),
+            credentials(&app.cfg).to_vec(),
+        )
+    });
+    let revealed = reveal_conn(r.conn, &creds).ok_or_else(locked)?;
     let (Some(local), Ok(remote)) = (r.local.to_str(), std::str::from_utf8(&r.remote)) else {
         return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
     };

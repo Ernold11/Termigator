@@ -124,7 +124,12 @@ impl fmt::Display for Secret {
 }
 
 pub fn is_sealed(value: &Value) -> bool {
-    matches!(value, Value::Str(s) if s.starts_with(SEALED_PREFIX) || s.starts_with(SEALED_PREFIX_V2))
+    matches!(value, Value::Str(s) if is_sealed_text(s))
+}
+
+/// True for an encrypted token of any version (`enc:v1:` or `enc:v2:`).
+pub fn is_sealed_text(s: &str) -> bool {
+    s.starts_with(SEALED_PREFIX) || s.starts_with(SEALED_PREFIX_V2)
 }
 
 /// True for a token of the current format (v1 is legacy, migrated on unlock).

@@ -497,9 +497,8 @@
      ]
     ]
    },
-   "expect": {
-    "SSHPASS": "enc:v2:x"
-   }
+   "error": "VaultError",
+   "message": "Password is still encrypted — unlock the vault first."
   },
   {
    "name": "clipboard:6:'enc:v2:x'",

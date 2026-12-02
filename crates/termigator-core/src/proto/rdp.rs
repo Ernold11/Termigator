@@ -23,7 +23,7 @@ use crate::config::model::{strip_space, truthy, value_str};
 use crate::proto::ssh::{Env, quote_repr};
 use crate::proto::vnc::{parse_port, text, text_stripped};
 use crate::shell;
-use crate::vault::{SEALED_PREFIX, Secret, VaultError};
+use crate::vault::{Secret, VaultError, is_sealed_text};
 
 pub const RDP_DEFAULT_PORT: i64 = 3389;
 
@@ -668,7 +668,7 @@ pub fn session_geometry(width: f64, height: f64, ratio: f64) -> Option<SessionGe
 /// password from `$TERMIGATOR_RDP_PW`. A sealed token is refused (reveal the connection first).
 pub fn rdp_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultError> {
     let password = text(conn.get("password"));
-    if password.starts_with(SEALED_PREFIX) {
+    if is_sealed_text(&password) {
         return Err(VaultError::Vault(
             "Password is still encrypted — unlock the vault first.".to_owned(),
         ));

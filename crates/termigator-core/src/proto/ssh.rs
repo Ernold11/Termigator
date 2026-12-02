@@ -29,7 +29,7 @@ use crate::proto::askpass;
 use crate::proto::install::localized;
 use crate::shell::{join, quote, split};
 use crate::text::osc7::tracking_remote_command;
-use crate::vault::{SEALED_PREFIX, Secret, VaultError};
+use crate::vault::{Secret, VaultError, is_sealed_text};
 
 /// Keys fully owned by the connection dialog; other keys are preserved on save.
 pub const SSH_DIALOG_MANAGED_KEYS: &[&str] = &[
@@ -918,7 +918,7 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
 /// refused, never sent (the connection must be revealed first).
 pub fn ssh_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultError> {
     let password = text(conn.get("password"));
-    if password.starts_with(SEALED_PREFIX) {
+    if is_sealed_text(&password) {
         return Err(VaultError::Vault(
             "Password is still encrypted — unlock the vault first.".to_owned(),
         ));

@@ -22,14 +22,14 @@ mod imp {
     use termigator_core::proto::rdp::rdp_file;
     use termigator_core::proto::ssh::which;
     use termigator_core::shell::join;
-    use termigator_core::vault::SEALED_PREFIX;
+    use termigator_core::vault::is_sealed_text;
 
     /// mstsc reads the file when it starts; it is gone well before anyone could pick it up later.
     const KEEP_FILE: Duration = Duration::from_secs(20);
 
     pub fn mstsc_command(conn: &Value) -> Result<String, String> {
         let password = conn.get("password").map(value_str).unwrap_or_default();
-        if password.starts_with(SEALED_PREFIX) {
+        if is_sealed_text(&password) {
             return Err("Password is still encrypted — unlock the vault first.".to_owned());
         }
         let blob = if password.is_empty() {

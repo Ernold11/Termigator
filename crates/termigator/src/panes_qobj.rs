@@ -20,7 +20,7 @@ use termigator_core::config::model::{
     TERMINAL_EXTERNAL, connection_protocol, default_terminal_from_cfg, normalize_terminal_mode,
     section, strip_space, terminal_mode_for_entry, truthy, value_str,
 };
-use termigator_core::credentials::apply_credential;
+use termigator_core::credentials::reveal_with_credential;
 use termigator_core::hosttree::{entry_label, touch_recent};
 use termigator_core::panes::{
     Dock, Location, Orientation, Panes, RestoreSource, RestoreTab, TabId, TabRecord, hit_zone,

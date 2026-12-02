@@ -3,15 +3,18 @@
 //! One login shared by many entries: `config.yaml` → `credentials` holds
 //! `{name, user, password?, domain?}` and an entry points at one with `credential: <name>`.
 //! The entry keeps a copy of the credential's user (and RDP domain); the password is only
-//! lent to a copy at reveal time ([`apply_credential`]).
+//! lent to a copy at reveal time ([`apply_credential`], decrypted by [`reveal_with_credential`]).
 //!
 //! Everything works on [`Value`] maps and keeps insertion key order (an existing
 //! key is overwritten in place, a new one is appended). Text conversion follows
 //! [`value_str`], so containers used where text is expected are outside its limits.
 //! Golden fixtures: `compat/golden/credentials.json`.
 
+use std::borrow::Cow;
+
 use crate::config::doc::Value;
 use crate::config::model::{strip_space, truthy, value_str};
+use crate::vault::{self, Revealed, Secret, VaultError};
 
 /// `dict[key] = val`: overwrite in place or append.
 pub(crate) fn set_key(map: &mut Value, key: &str, val: Value) {
@@ -108,6 +111,31 @@ pub fn apply_credential(conn: &Value, creds: &[Value]) -> Value {
         }
     }
     out
+}
+
+/// [`apply_credential`] with the password decrypted. A sealed credential password is bound to the
+/// credential, not to the entries using it, so it is opened as the credential and only then lent
+/// to the copy; the entry's own password is opened as the entry. `conn` may already have its
+/// credential applied (it keeps the `credential` name).
+pub fn reveal_with_credential(
+    conn: &Value,
+    creds: &[Value],
+    key: Option<&Secret>,
+) -> Result<Revealed<'static>, VaultError> {
+    let applied = apply_credential(conn, creds);
+    let lender = conn
+        .get("credential")
+        .and_then(|name| find_credential(creds, name))
+        .filter(|c| c.get("password").is_some_and(truthy));
+    let Some(cred) = lender else {
+        return vault::reveal_connection(&applied, key).map(Revealed::into_static);
+    };
+    let opened = vault::reveal_connection(cred, key)?;
+    let mut out = applied;
+    if let Some(password) = opened.get("password") {
+        set_key(&mut out, "password", password.clone());
+    }
+    Ok(Revealed(Cow::Owned(out)))
 }
 
 /// How many entries use the credential `name`.

@@ -134,7 +134,7 @@ pub fn scp_plan_json(cfg: &Value, entry: &Value, local: &str, remote: &str, uplo
     if mode != TERMINAL_EMBEDDED {
         cmd.push_str(PAUSE);
     }
-    let Some(revealed) = reveal_conn(&conn) else {
+    let Some(revealed) = reveal_conn(&conn, credentials(cfg)) else {
         return json!({
             "locked": true,
             "text": "Cannot decrypt the saved password:\nThe vault is locked.",
