@@ -9,7 +9,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use termigator_core::paths::{APP_DIR, CUTOVER_APP_DIR, Layout, Paths, private_runtime_dir_in};
+use termigator_core::paths::{
+    APP_DIR, CUTOVER_APP_DIR, ConfigRule, Layout, Paths, private_runtime_dir_in,
+};
 
 struct Tmp(PathBuf);
 
@@ -91,7 +93,8 @@ fn golden_matches_golden() {
                     }
                     _ => {}
                 }
-                let p = Paths::resolve(Layout::ACTIVE, &lookup, &tmp.0);
+                // The golden cases are the XDG rule (Linux); the macOS CI runs them too.
+                let p = Paths::resolve_for(ConfigRule::Xdg, Layout::ACTIVE, &lookup, &tmp.0);
                 let e = &case["expect"];
                 // Repo-checkout mode is gone: its cases have no Rust counterpart.
                 if e["is_repo"].as_bool().expect("is_repo") {
@@ -181,7 +184,7 @@ fn cutover_defaults_use_termigator() {
     fs::create_dir_all(tmp.0.join("src/termigator")).expect("mkdir");
     fs::write(tmp.0.join("requirements.txt"), "").expect("write");
     let env = [("HOME", OsString::from("/home/u"))];
-    let p = Paths::resolve(Layout::ACTIVE, &env_of(&env), &tmp.0);
+    let p = Paths::resolve_for(ConfigRule::Xdg, Layout::ACTIVE, &env_of(&env), &tmp.0);
     assert_eq!(p.config_dir, Path::new("/home/u/.config/termigator"));
     // The explicit override still wins (and is what the repo's live config would be pointed at).
     let env = [

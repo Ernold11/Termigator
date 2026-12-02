@@ -32,17 +32,68 @@ pub const SESSION_HEADER: &str = "# Termigator SSH connections — edited by the
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("{}: {source}", path.display())]
-    Io { path: PathBuf, source: io::Error },
+    /// `hint`: empty, or (permission denied) a line on what to fix; see [`denied_hint`].
+    #[error("{}: {source}{hint}", path.display())]
+    Io {
+        path: PathBuf,
+        source: io::Error,
+        hint: String,
+    },
     #[error("{}: {source}", path.display())]
     Yaml { path: PathBuf, source: YamlError },
 }
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> ConfigError + '_ {
     move |source| ConfigError::Io {
+        hint: if source.kind() == ErrorKind::PermissionDenied {
+            denied_hint(
+                path,
+                platform::current_uid(),
+                std::env::home_dir().as_deref(),
+            )
+        } else {
+            String::new()
+        },
         path: path.to_owned(),
         source,
     }
+}
+
+/// What to add to a "permission denied" error on `path`: the nearest existing entry on the way to
+/// it (or, when that is `path` itself, the directory holding it) that belongs to another user (typically `~/.config`
+/// left owned by root by a tool run under `sudo`), with a `chown` to fix it when that entry is
+/// below `home` (never for home itself or a system directory); otherwise which entry to check.
+/// Empty when nothing on the way exists.
+pub fn denied_hint(path: &Path, uid: u32, home: Option<&Path>) -> String {
+    let meta = |p: &Path| fs::metadata(p).ok();
+    let Some((first, md)) = path.ancestors().find_map(|p| meta(p).map(|m| (p, m))) else {
+        return String::new();
+    };
+    // Creating needs `first` writable; replacing an existing `path` (atomic write) also its directory.
+    let parent = (first == path)
+        .then(|| first.parent())
+        .flatten()
+        .and_then(|p| meta(p).map(|m| (p, m)));
+    let foreign = std::iter::once((first, md))
+        .chain(parent)
+        .find(|(_, m)| !platform::owned_by(m, uid));
+    let other = "Or set TERMIGATOR_CONFIG_DIR to a directory you can write to.";
+    let Some((p, m)) = foreign else {
+        return format!("\nCheck the permissions of {}. {other}", first.display());
+    };
+    let owner = platform::owner_name(&m).unwrap_or_else(|| "another user".to_owned());
+    let fix = if home.is_some_and(|h| p.starts_with(h) && p != h) {
+        format!(
+            "\nFix it in a terminal: sudo chown -R \"$(id -un)\" \"{}\"",
+            p.display()
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "\n{} belongs to {owner}, not to you.{fix}\n{other}",
+        p.display()
+    )
 }
 
 fn pairs(v: &Value) -> &[(Value, Value)] {
@@ -406,6 +457,56 @@ mod tests {
         assert_eq!(out[0].get("password"), None);
         assert_eq!(out[0].get("host"), Some(&s("a")));
         assert_eq!(&out[1..], &entries[1..]);
+    }
+
+    #[cfg(unix)] // ownership and modes
+    #[test]
+    fn denied_hint_names_the_foreign_directory() {
+        let me = platform::current_uid();
+        let dir = std::env::temp_dir().join(format!("termigator-denied-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("missing/termigator");
+        // Everything ours: which entry to check, no chown.
+        let h = denied_hint(&target, me, Some(&dir));
+        assert!(
+            h.contains(&format!("Check the permissions of {}.", dir.display())),
+            "{h}"
+        );
+        assert!(!h.contains("chown"), "{h}");
+        // "Belongs to someone else": we claim another uid. Below home: chown of that directory.
+        let h = denied_hint(&target, me + 1, Some(&std::env::temp_dir()));
+        assert!(
+            h.contains(&format!("\n{} belongs to ", dir.display())),
+            "{h}"
+        );
+        assert!(
+            h.contains(&format!("chown -R \"$(id -un)\" \"{}\"", dir.display())),
+            "{h}"
+        );
+        assert!(h.contains("TERMIGATOR_CONFIG_DIR"), "{h}");
+        // Outside home, or home itself: no chown suggested.
+        assert!(!denied_hint(&target, me + 1, Some(Path::new("/nonexistent"))).contains("chown"));
+        assert!(!denied_hint(&target, me + 1, Some(&dir)).contains("chown"));
+        assert!(!denied_hint(&target, me + 1, None).contains("chown"));
+        // An existing entry: its own directory counts too (here `dir`, reported before `/tmp`).
+        let file = dir.join("config.yaml");
+        fs::write(&file, "").unwrap();
+        let h = denied_hint(&file, me + 1, None);
+        assert!(
+            h.contains(&format!("\n{} belongs to ", file.display())),
+            "{h}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_permission_errors_get_a_hint() {
+        let p = Path::new("/nonexistent-termigator-test/x");
+        let e = io_err(p)(io::Error::from(ErrorKind::NotFound));
+        assert!(!e.to_string().contains('\n'), "{e}");
+        let e = io_err(p)(io::Error::from(ErrorKind::PermissionDenied));
+        assert!(e.to_string().contains("TERMIGATOR_CONFIG_DIR"), "{e}");
     }
 
     #[cfg(unix)] // needs a symlink

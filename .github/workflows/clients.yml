@@ -1,0 +1,82 @@
+name: Clients
+
+# The real RDP and VNC clients on every platform (crates/termigator-core/tests/live_clients.rs):
+# installed the way the docs and the "missing client" messages tell users, Termigator must find
+# them and they must run. Started by hand only (Actions → Clients → Run workflow).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TERMIGATOR_REQUIRE_CLIENTS: "1" # a missing client fails instead of skipping
+
+jobs:
+  # Arch: the CI image's packages (FreeRDP 3, TigerVNC).
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: System packages
+        run: pacman -Syu --noconfirm --needed git base-devel rustup freerdp tigervnc
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (pinned, as in ci.yml)
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+      - name: RDP / VNC clients
+        run: cargo test -p termigator-core --test live_clients --test live_rdp -- --nocapture --test-threads=1
+
+  # Ubuntu: the package names the Linux message gives (sudo apt install freerdp3-x11 / tigervnc-viewer).
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - name: System packages (as the message says)
+        run: sudo apt-get update && sudo apt-get install -y freerdp3-x11 tigervnc-viewer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (pinned, as in ci.yml)
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+      - name: RDP / VNC clients
+        run: cargo test -p termigator-core --test live_clients -- --nocapture --test-threads=1
+
+  # macOS: Homebrew, as the message says (brew install freerdp / tiger-vnc). The SDL client must win
+  # over xfreerdp (which needs XQuartz).
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Homebrew packages (as the message says)
+        run: |
+          brew install freerdp tiger-vnc
+          ls -l "$(brew --prefix)"/bin/*freerdp* "$(brew --prefix)"/bin/vncviewer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (pinned, as in ci.yml)
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+      - name: RDP / VNC clients
+        run: cargo test -p termigator-core --test live_clients -- --nocapture --test-threads=1
+
+  # Windows: RDP is mstsc (part of Windows). TigerVNC is deliberately not installed: a VNC entry must
+  # say to install it (vncviewer.exe on PATH), when connecting and in the "New connection" menu.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (pinned, as in ci.yml)
+        shell: bash
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+      - name: No VNC viewer on PATH
+        shell: bash
+        run: "! command -v vncviewer"
+      - name: RDP (mstsc) / VNC (missing → install message)
+        run: cargo test -p termigator-core --test live_clients -- --nocapture --test-threads=1

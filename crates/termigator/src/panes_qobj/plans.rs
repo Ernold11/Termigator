@@ -227,6 +227,16 @@ pub fn connection_plan(
     open_connection(cfg, c, proto, key, display, screen).unwrap_or_else(Plan::Stop)
 }
 
+/// [`termigator_core::proto::support::client_missing`] on this machine.
+fn client_missing_for(cfg: &Value, proto: &str) -> Option<String> {
+    termigator_core::proto::support::client_missing(
+        proto,
+        cfg!(windows),
+        cfg.get("launch").unwrap_or(&Value::Null),
+        &termigator_core::proto::vnc::which_in_path,
+    )
+}
+
 fn open_connection(
     cfg: &Value,
     c: &Value,
@@ -247,6 +257,13 @@ fn open_connection(
     } else {
         c
     };
+    // No client: say what to install, before asking for a password or running a missing program.
+    if let Some(why) = client_missing_for(cfg, proto) {
+        return Err(Stop {
+            text: why,
+            locked: false,
+        });
+    }
     let revealed = reveal(cfg, c, key)?;
     // Windows has no FreeRDP: mstsc opens an .rdp file with the password DPAPI-encrypted in it.
     let built = if cfg!(windows) && proto == PROTOCOL_RDP {
@@ -358,6 +375,9 @@ pub fn reopen_plan(
     entry: &Value,
     key: Option<&Secret>,
 ) -> Option<(String, Vec<(String, Secret)>)> {
+    if client_missing_for(cfg, connection_protocol(entry)).is_some() {
+        return None;
+    }
     let cmd = build_conn_command(cfg, entry)
         .ok()
         .filter(|c| !c.is_empty())?;

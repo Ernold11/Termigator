@@ -11,6 +11,7 @@
 use crate::config::doc::Value;
 use crate::shell;
 
+use super::install::localized;
 use super::vnc::{Which, is_space, parse_port, quote_repr, text, text_stripped};
 
 pub const TELNET_DEFAULT_PORT: i64 = 23;
@@ -54,7 +55,7 @@ pub fn build_telnet_command(conn: &Value, which: Which) -> Result<String, String
         );
     }
     let mut argv = telnet_client_argv(which)
-        .ok_or_else(|| "telnet is not installed (e.g. sudo apt install telnet).".to_owned())?;
+        .ok_or_else(|| localized("telnet is not installed (e.g. sudo apt install telnet)."))?;
     let user = text_stripped(conn.get("user"));
     if !user.is_empty() {
         guard("user", &user)?;

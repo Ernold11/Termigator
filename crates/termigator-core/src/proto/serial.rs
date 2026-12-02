@@ -18,6 +18,7 @@ use crate::config::doc::Value;
 use crate::config::model::{truthy, value_int};
 use crate::shell;
 
+use super::install::localized;
 use super::vnc::{Which, is_space, quote_repr, text, text_stripped};
 
 pub const SERIAL_CLIENTS: [&str; 3] = ["picocom", "tio", "screen"];
@@ -345,8 +346,9 @@ pub fn serial_argv_windows(s: &SerialSettings) -> Vec<String> {
 pub fn build_serial_command(conn: &Value, launch: &Value, which: Which) -> Result<String, String> {
     let s = serial_settings(conn)?;
     let client = resolve_serial_client(launch, which).ok_or_else(|| {
-        "No serial terminal found — install picocom (sudo apt install picocom), tio or screen."
-            .to_owned()
+        localized(
+            "No serial terminal found — install picocom (sudo apt install picocom), tio or screen.",
+        )
     })?;
     Ok(shell::join(&serial_argv(&client, &s)?))
 }

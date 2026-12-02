@@ -406,10 +406,21 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
     else:
         cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                f". '{craft / 'craft' / 'craftenv.ps1'}' | Out-Null; craft --fetch " + " ".join(fetch)]
-    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    # A download server may answer with an error for a moment (GitHub for xz while the 0.6.0 macOS
+    # build ran): fetch again, a few times; what is already downloaded Craft keeps.
+    tries = 5
+    for attempt in range(1, tries + 1):
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        ok = r.returncode == 0 and "fetch succeeded" in r.stdout + r.stderr
+        if ok or attempt == tries:
+            break
+        failed = re.findall(r"Craft fetch failed: (\S+)", r.stdout + r.stderr)
+        print(f"craft --fetch failed ({', '.join(failed) or f'exit {r.returncode}'}); "
+              f"trying again ({attempt}/{tries - 1})", file=sys.stderr)
+        time.sleep(10 * attempt)
     if macos:
         shutil.rmtree(outdir / ".craft-pythonpath", ignore_errors=True)  # not part of the sources
-    if r.returncode != 0 or "fetch succeeded" not in r.stdout + r.stderr:
+    if not ok:
         sys.exit(f"craft --fetch failed:\n{r.stdout[-3000:]}\n{r.stderr[-2000:]}")
     # KDE's blueprint repository, and the core one (zlib, openssl, icu, ...) that comes with Craft.
     blueprints = [craft / "etc" / "blueprints" / "locations" / "craft-blueprints-kde",

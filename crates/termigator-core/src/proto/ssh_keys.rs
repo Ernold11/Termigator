@@ -26,6 +26,7 @@ use regex::Regex;
 use crate::config::doc::Value;
 use crate::config::model::{proxy_jump_value, strip_space, truthy, value_str};
 use crate::proc::runner::{Command, spawn};
+use crate::proto::install::localized;
 use crate::proto::ssh::{
     password_via_askpass, quote_repr, ssh_arg_injection_guard, ssh_target_guard,
 };
@@ -363,7 +364,9 @@ pub fn copy_id_argv(
         return Err(e);
     }
     if !which("ssh-copy-id") {
-        return Err("ssh-copy-id is not installed (package openssh-client).".to_owned());
+        return Err(localized(
+            "ssh-copy-id is not installed (package openssh-client).",
+        ));
     }
     let mut argv = vec![
         "ssh-copy-id".to_owned(),

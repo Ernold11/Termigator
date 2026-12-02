@@ -3,6 +3,9 @@
 //! that only fails when connecting.
 
 use crate::config::doc::Value;
+use crate::proto::install::localized;
+use crate::proto::rdp::rdp_client_candidates;
+use crate::proto::ssh::quote_repr;
 use crate::proto::vnc::{VNC_CLIENT_CANDIDATES, Which, text_stripped};
 
 /// Why `kind` (`ssh`, `rdp`, `vnc`, `telnet`, `serial`, `favorite`) cannot be opened here, or
@@ -19,7 +22,7 @@ pub fn kind_unavailable(kind: &str, windows: bool, launch: &Value, which: Which)
             if text_stripped(launch.get("vnc_client")).is_empty()
                 && !VNC_CLIENT_CANDIDATES.iter().any(|n| which(n)) =>
         {
-            Some("No VNC viewer found: install TigerVNC (vncviewer.exe on PATH).".to_owned())
+            Some(NO_VNC_VIEWER_WINDOWS.to_owned())
         }
         "telnet" if crate::proto::telnet::telnet_client_argv(which).is_none() => Some(
             "telnet.exe is not installed: turn on the Windows feature \"Telnet Client\"."
@@ -29,9 +32,102 @@ pub fn kind_unavailable(kind: &str, windows: bool, launch: &Value, which: Which)
     }
 }
 
+/// No FreeRDP client on PATH (Linux, macOS).
+pub const NO_RDP_CLIENT: &str = "No FreeRDP client found: install FreeRDP \
+     (e.g. sudo apt install freerdp3-x11) or choose the program in Settings → Connections.";
+/// No VNC viewer on PATH (Linux, macOS).
+pub const NO_VNC_VIEWER: &str = "No VNC viewer found: install TigerVNC \
+     (e.g. sudo apt install tigervnc-viewer) or choose the program in Settings → Connections.";
+/// No VNC viewer on PATH (Windows).
+pub const NO_VNC_VIEWER_WINDOWS: &str = "No VNC viewer found: install TigerVNC (vncviewer.exe on \
+     PATH) or choose the program in Settings → Connections.";
+
+/// Why an RDP or VNC entry cannot start here: the program set in Settings → Connections is not
+/// there, or nothing is set and none of the known clients is on PATH. Checked when connecting, not
+/// by the command builders (they still name the default client, as the golden data expects), so
+/// an entry can be saved before its client is installed. `None` for other kinds and for RDP on
+/// Windows (mstsc, part of Windows). `which` also takes a path (`/opt/homebrew/bin/sdl-freerdp`).
+pub fn client_missing(kind: &str, windows: bool, launch: &Value, which: Which) -> Option<String> {
+    let check = |key: &str, names: &[&str], what: &str, none: &str| {
+        let set = text_stripped(launch.get(key));
+        if set.is_empty() {
+            return (!names.iter().any(|n| which(n))).then(|| localized(none));
+        }
+        (!which(&set)).then(|| {
+            format!(
+                "The {what} set in Settings → Connections ({}) was not found: install it, \
+                 correct the path, or clear the field to use the first one installed.",
+                quote_repr(&set)
+            )
+        })
+    };
+    match kind {
+        "rdp" if windows => None,
+        "rdp" => check(
+            "rdp_client",
+            rdp_client_candidates(),
+            "RDP client",
+            NO_RDP_CLIENT,
+        ),
+        "vnc" => check(
+            "vnc_client",
+            &VNC_CLIENT_CANDIDATES,
+            "VNC viewer",
+            if windows {
+                NO_VNC_VIEWER_WINDOWS
+            } else {
+                NO_VNC_VIEWER
+            },
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_rdp_or_vnc_client_is_named_when_connecting() {
+        let none = |_: &str| false;
+        let rdp = client_missing("rdp", false, &Value::Null, &none).expect("rdp");
+        assert!(rdp.contains("FreeRDP"), "{rdp}");
+        let vnc = client_missing("vnc", false, &Value::Null, &none).expect("vnc");
+        assert!(vnc.contains("TigerVNC"), "{vnc}");
+        if cfg!(target_os = "macos") {
+            assert!(rdp.contains("brew install freerdp"), "{rdp}");
+        }
+        for kind in ["ssh", "telnet", "serial"] {
+            assert_eq!(client_missing(kind, false, &Value::Null, &none), None);
+        }
+        // Found, configured, or Windows: nothing to say.
+        let sdl = |n: &str| n == "sdl-freerdp3";
+        assert_eq!(client_missing("rdp", false, &Value::Null, &sdl), None);
+        let set =
+            crate::config::doc::load("{rdp_client: my-rdp, vnc_client: my-vnc}").expect("yaml");
+        let mine = |n: &str| n.starts_with("my-");
+        assert_eq!(client_missing("rdp", false, &set, &mine), None);
+        assert_eq!(client_missing("vnc", false, &set, &mine), None);
+        assert_eq!(client_missing("vnc", true, &set, &mine), None);
+        assert_eq!(client_missing("rdp", true, &Value::Null, &none), None); // mstsc
+        // A configured program that is not there is named, not replaced by a found one.
+        let any = |n: &str| !n.starts_with("my-");
+        let why = client_missing("rdp", false, &set, &any).expect("configured rdp");
+        assert!(
+            why.contains("RDP client") && why.contains("'my-rdp'"),
+            "{why}"
+        );
+        let why = client_missing("vnc", true, &set, &any).expect("configured vnc");
+        assert!(
+            why.contains("VNC viewer") && why.contains("'my-vnc'"),
+            "{why}"
+        );
+        // Windows without TigerVNC: the Windows wording.
+        assert_eq!(
+            client_missing("vnc", true, &Value::Null, &none).as_deref(),
+            Some(NO_VNC_VIEWER_WINDOWS)
+        );
+    }
 
     #[test]
     fn linux_opens_everything() {

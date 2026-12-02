@@ -4,8 +4,10 @@
 //!
 //! * Nothing here reads or writes the process environment on its own: every lookup goes through
 //!   an [`EnvSource`], so tests (and the golden checks) pass a closure instead of calling `set_var`.
-//! * The app lives in `$XDG_CONFIG_HOME/termigator` ([`APP_DIR`]); there is no repo-checkout
-//!   config mode (ADR-13).
+//! * The app lives in `$XDG_CONFIG_HOME/termigator` ([`APP_DIR`]); without that variable in
+//!   `~/.config/termigator`, `%APPDATA%\termigator` or, on macOS,
+//!   `~/Library/Application Support/Termigator` ([`ConfigRule`]). There is no repo-checkout config
+//!   mode (ADR-13).
 //! * `~user` (another user's home) is not expanded in `XDG_CONFIG_HOME` / `TERMIGATOR_CONFIG_DIR`;
 //!   `~` and `~/...` are, using `$HOME`.
 //! * Intermediate directories of a private subdirectory are created 0700 too (they sit under a
@@ -97,31 +99,77 @@ fn strip(v: &OsStr) -> OsString {
         .map_or_else(|| v.to_owned(), |s| OsString::from(s.trim()))
 }
 
-/// `$XDG_CONFIG_HOME`, else `~/.config` (on Windows `%APPDATA%`).
-fn config_base(env: &dyn EnvSource) -> PathBuf {
-    config_base_for(cfg!(windows), env)
+/// Directory name under `~/Library/Application Support` on macOS (Apple's convention: the app's name).
+pub const MACOS_APP_DIR: &str = "Termigator";
+
+/// Which platform's rule places the config directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigRule {
+    /// Linux and other Unix systems: `~/.config/<app>`.
+    Xdg,
+    /// `%APPDATA%\<app>`.
+    Windows,
+    /// `~/Library/Application Support/Termigator`: created by the system and owned by the user,
+    /// unlike `~/.config`, which tools run under `sudo` sometimes leave owned by root.
+    MacOs,
 }
 
-/// [`config_base`] with the platform as an argument, so both rules are testable anywhere.
-pub fn config_base_for(windows: bool, env: &dyn EnvSource) -> PathBuf {
+impl ConfigRule {
+    /// The rule of the platform we were built for.
+    pub const CURRENT: ConfigRule = if cfg!(windows) {
+        ConfigRule::Windows
+    } else if cfg!(target_os = "macos") {
+        ConfigRule::MacOs
+    } else {
+        ConfigRule::Xdg
+    };
+}
+
+/// The config directory when `TERMIGATOR_CONFIG_DIR` is not set: `$XDG_CONFIG_HOME/<app>` when that
+/// variable is set (on every platform), else the platform's place ([`ConfigRule`]).
+pub fn default_config_dir(rule: ConfigRule, layout: Layout, env: &dyn EnvSource) -> PathBuf {
     if let Some(x) = env.var("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
-        return expand_user(&x, env);
+        return expand_user(&x, env).join(layout.app_dir);
     }
-    if windows {
-        let appdata = env.var("APPDATA").filter(|x| !x.is_empty());
-        return appdata.map_or_else(
-            || home(env).map_or_else(|| PathBuf::from("."), |h| h.join("AppData").join("Roaming")),
-            PathBuf::from,
-        );
+    match rule {
+        ConfigRule::Xdg => home(env)
+            .map_or_else(|| PathBuf::from(".config"), |h| norm(h).join(".config"))
+            .join(layout.app_dir),
+        ConfigRule::Windows => env
+            .var("APPDATA")
+            .filter(|x| !x.is_empty())
+            .map_or_else(
+                || {
+                    home(env)
+                        .map_or_else(|| PathBuf::from("."), |h| h.join("AppData").join("Roaming"))
+                },
+                PathBuf::from,
+            )
+            .join(layout.app_dir),
+        ConfigRule::MacOs => home(env)
+            .map_or_else(|| PathBuf::from("."), norm)
+            .join("Library")
+            .join("Application Support")
+            .join(MACOS_APP_DIR),
     }
-    home(env).map_or_else(|| PathBuf::from(".config"), |h| norm(h).join(".config"))
 }
 
 impl Paths {
-    /// Resolve the layout. `root_candidate` is the directory that would be the repo root.
+    /// Resolve the layout with this platform's rule. `root_candidate` is the directory that would
+    /// be the repo root.
     pub fn resolve(layout: Layout, env: &dyn EnvSource, root_candidate: &Path) -> Paths {
+        Paths::resolve_for(ConfigRule::CURRENT, layout, env, root_candidate)
+    }
+
+    /// [`Paths::resolve`] with the platform rule as an argument, so every rule is testable anywhere.
+    pub fn resolve_for(
+        rule: ConfigRule,
+        layout: Layout,
+        env: &dyn EnvSource,
+        root_candidate: &Path,
+    ) -> Paths {
         let repo_root = norm(root_candidate);
-        let mut config_dir = config_base(env).join(layout.app_dir);
+        let mut config_dir = default_config_dir(rule, layout, env);
         if let Some(o) = env.var("TERMIGATOR_CONFIG_DIR") {
             let o = strip(&o);
             if !o.is_empty() {

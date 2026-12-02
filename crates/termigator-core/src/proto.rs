@@ -2,6 +2,7 @@
 
 pub mod askpass;
 pub mod gateway;
+pub mod install;
 pub mod konsole;
 pub mod local_shell;
 pub mod nettools;

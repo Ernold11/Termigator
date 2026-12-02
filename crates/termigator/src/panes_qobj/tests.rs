@@ -231,7 +231,9 @@ fn connection_plans_like_golden() {
     );
 
     // The RDP start size: the window's screen unless the host or Settings say otherwise (FreeRDP
-    // argv; mstsc gets it in the .rdp file, `proto::rdp` tests).
+    // argv; mstsc gets it in the .rdp file, `proto::rdp` tests). `rdp_client: sh`: a client that
+    // is always there, or connecting stops with "No FreeRDP client found" on a machine without it.
+    let c = cfg("window: {default_terminal: konsole}\nlaunch: {rdp_client: sh}\n");
     if !cfg!(windows) {
         let plain = entry("{protocol: rdp, host: w, user: u}");
         let (inner, ..) = open(connection_plan(&c, &plain, None, None, Some("2560x1440")));
@@ -247,7 +249,7 @@ fn connection_plans_like_golden() {
             inner.contains("/size:1280x720") && !inner.contains("2560"),
             "{inner}"
         );
-        let fixed = cfg("launch: {rdp_resolution: fullscreen}\n");
+        let fixed = cfg("launch: {rdp_resolution: fullscreen, rdp_client: sh}\n");
         let (inner, ..) = open(connection_plan(
             &fixed,
             &plain,

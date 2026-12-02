@@ -121,6 +121,14 @@ pub fn owned_by(md: &Metadata, uid: u32) -> bool {
     md.uid() == uid
 }
 
+/// Login name of the owner of `md` (passwd database).
+pub fn owner_name(md: &Metadata) -> Option<String> {
+    nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(md.uid()))
+        .ok()
+        .flatten()
+        .map(|u| u.name)
+}
+
 /// Group or others have any access to `md`.
 pub fn open_to_others(md: &Metadata) -> bool {
     md.mode() & 0o077 != 0

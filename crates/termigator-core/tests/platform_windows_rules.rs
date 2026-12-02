@@ -1,9 +1,10 @@
-//! Windows rules that are plain functions, checked on any host: `PATHEXT`, config base,
+//! Windows rules that are plain functions, checked on any host: `PATHEXT`, config directory (with
+//! the macOS and XDG rules beside it),
 //! the Windows network-tool argv and `ShellCommand::Argv`.
 
 use std::ffi::OsString;
 
-use termigator_core::paths::config_base_for;
+use termigator_core::paths::{ConfigRule, Layout, default_config_dir};
 use termigator_core::platform::pathext_names;
 use termigator_core::proc::pty::ShellCommand;
 use termigator_core::proto::nettools::tool_argv_windows;
@@ -22,22 +23,36 @@ fn pathext_appends_extensions_unless_present() {
 }
 
 #[test]
-fn config_base_windows_uses_appdata() {
+fn config_dir_per_platform() {
     let env = |k: &str| match k {
         "APPDATA" => Some(OsString::from(r"C:\Users\me\AppData\Roaming")),
         "HOME" => Some(OsString::from("/home/me")),
         _ => None,
     };
+    let dir = |rule, env: &dyn Fn(&str) -> Option<OsString>| {
+        default_config_dir(rule, Layout::ACTIVE, &env)
+    };
     assert_eq!(
-        config_base_for(true, &env).to_str(),
-        Some(r"C:\Users\me\AppData\Roaming")
+        dir(ConfigRule::Windows, &env),
+        std::path::Path::new(r"C:\Users\me\AppData\Roaming").join("termigator")
     );
     assert_eq!(
-        config_base_for(false, &env),
-        std::path::Path::new("/home/me").join(".config")
+        dir(ConfigRule::Xdg, &env),
+        std::path::Path::new("/home/me/.config/termigator")
     );
-    let xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| OsString::from("/x"));
-    assert_eq!(config_base_for(true, &xdg), std::path::Path::new("/x"));
+    assert_eq!(
+        dir(ConfigRule::MacOs, &env),
+        std::path::Path::new("/home/me/Library/Application Support/Termigator")
+    );
+    // An explicit XDG_CONFIG_HOME wins on every platform.
+    let xdg = |k: &str| match k {
+        "XDG_CONFIG_HOME" => Some(OsString::from("/x")),
+        "HOME" => Some(OsString::from("/home/me")),
+        _ => None,
+    };
+    for rule in [ConfigRule::Xdg, ConfigRule::Windows, ConfigRule::MacOs] {
+        assert_eq!(dir(rule, &xdg), std::path::Path::new("/x/termigator"));
+    }
 }
 
 #[test]

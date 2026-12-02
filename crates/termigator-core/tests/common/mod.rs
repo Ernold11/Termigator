@@ -25,6 +25,8 @@ pub fn golden(name: &str) -> Vec<J> {
         .join("compat/golden")
         .join(format!("{name}.json"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    // Install hints as this platform words them (Homebrew on macOS).
+    let text = termigator_core::proto::install::localized(&text);
     let doc: J = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     doc["cases"]
         .as_array()
@@ -121,6 +123,16 @@ pub fn platform_argv(v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 /// A golden error that only a missing sshpass gives; nothing to compare without [`SSHPASS`].
 pub fn sshpass_error(message: &str) -> bool {
     !SSHPASS && message.contains("sshpass")
+}
+
+/// The golden data picks the FreeRDP client in the Linux order; macOS prefers the SDL client and
+/// has no Wayland one. Whether a case whose PATH holds `which` picks the same client here.
+pub fn same_rdp_client(which: &[&str]) -> bool {
+    use termigator_core::proto::rdp::{RDP_CLIENT_CANDIDATES, rdp_client_candidates};
+    fn pick(names: &[&'static str], which: &[&str]) -> Option<&'static str> {
+        names.iter().find(|n| which.contains(n)).copied()
+    }
+    pick(&RDP_CLIENT_CANDIDATES, which) == pick(rdp_client_candidates(), which)
 }
 
 /// The case writes `files` whose names differ only in letter case, and this disk folds case

@@ -2896,7 +2896,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:112:pw_nouser='x'",
@@ -3063,7 +3063,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:118:pw_nouser=' '",
@@ -3174,7 +3174,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:122:pw_nouser=['a']",
@@ -12548,7 +12548,7 @@
    },
    "launch": null,
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:411:client=None/['xfreerdp']",
@@ -12572,7 +12572,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:412:client=None/['xfreerdp3']",
@@ -12596,7 +12596,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:413:client=None/['xfreerdp', 'xfreerdp3']",
@@ -12621,7 +12621,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:414:client=None/['sdl-freerdp3']",
@@ -12645,7 +12645,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:415:client=None/['wlfreerdp']",
@@ -12669,7 +12669,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:416:client=None/['wlfreerdp3', 'wlfreerdp']",
@@ -12694,7 +12694,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:417:client=None/['sdl-freerdp', 'xfreerdp']",
@@ -12719,7 +12719,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:418:client={}/[]",
@@ -12743,7 +12743,7 @@
     "$map": []
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:419:client={}/['xfreerdp']",
@@ -12769,7 +12769,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:420:client={}/['xfreerdp3']",
@@ -12795,7 +12795,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:421:client={}/['xfreerdp', 'xfreerdp3']",
@@ -12822,7 +12822,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:422:client={}/['sdl-freerdp3']",
@@ -12848,7 +12848,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:423:client={}/['wlfreerdp']",
@@ -12874,7 +12874,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:424:client={}/['wlfreerdp3', 'wlfreerdp']",
@@ -12901,7 +12901,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:425:client={}/['sdl-freerdp', 'xfreerdp']",
@@ -12928,7 +12928,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:426:client={'rdp_client': 'mycli'}/[]",
@@ -12957,7 +12957,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:427:client={'rdp_client': 'mycli'}/['xfreerdp']",
@@ -12988,7 +12988,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:428:client={'rdp_client': 'mycli'}/['xfreerdp3']",
@@ -13019,7 +13019,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:429:client={'rdp_client': 'mycli'}/['xfreerdp', 'xfreerdp3']",
@@ -13051,7 +13051,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:430:client={'rdp_client': 'mycli'}/['sdl-freerdp3']",
@@ -13082,7 +13082,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:431:client={'rdp_client': 'mycli'}/['wlfreerdp']",
@@ -13113,7 +13113,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:432:client={'rdp_client': 'mycli'}/['wlfreerdp3', 'wlfreerdp']",
@@ -13145,7 +13145,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:433:client={'rdp_client': 'mycli'}/['sdl-freerdp', 'xfreerdp']",
@@ -13177,7 +13177,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | mycli /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:434:client={'rdp_client': '  '}/[]",
@@ -13206,7 +13206,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:435:client={'rdp_client': '  '}/['xfreerdp']",
@@ -13237,7 +13237,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:436:client={'rdp_client': '  '}/['xfreerdp3']",
@@ -13268,7 +13268,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:437:client={'rdp_client': '  '}/['xfreerdp', 'xfreerdp3']",
@@ -13300,7 +13300,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:438:client={'rdp_client': '  '}/['sdl-freerdp3']",
@@ -13331,7 +13331,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:439:client={'rdp_client': '  '}/['wlfreerdp']",
@@ -13362,7 +13362,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:440:client={'rdp_client': '  '}/['wlfreerdp3', 'wlfreerdp']",
@@ -13394,7 +13394,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:441:client={'rdp_client': '  '}/['sdl-freerdp', 'xfreerdp']",
@@ -13426,7 +13426,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:442:client={'rdp_client': None}/[]",
@@ -13455,7 +13455,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:443:client={'rdp_client': None}/['xfreerdp']",
@@ -13486,7 +13486,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:444:client={'rdp_client': None}/['xfreerdp3']",
@@ -13517,7 +13517,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:445:client={'rdp_client': None}/['xfreerdp', 'xfreerdp3']",
@@ -13549,7 +13549,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:446:client={'rdp_client': None}/['sdl-freerdp3']",
@@ -13580,7 +13580,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:447:client={'rdp_client': None}/['wlfreerdp']",
@@ -13611,7 +13611,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:448:client={'rdp_client': None}/['wlfreerdp3', 'wlfreerdp']",
@@ -13643,7 +13643,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:449:client={'rdp_client': None}/['sdl-freerdp', 'xfreerdp']",
@@ -13675,7 +13675,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:450:client={'rdp_client': '/opt/r dp'}/[]",
@@ -13704,7 +13704,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:451:client={'rdp_client': '/opt/r dp'}/['xfreerdp']",
@@ -13735,7 +13735,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:452:client={'rdp_client': '/opt/r dp'}/['xfreerdp3']",
@@ -13766,7 +13766,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:453:client={'rdp_client': '/opt/r dp'}/['xfreerdp', 'xfreerdp3']",
@@ -13798,7 +13798,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:454:client={'rdp_client': '/opt/r dp'}/['sdl-freerdp3']",
@@ -13829,7 +13829,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:455:client={'rdp_client': '/opt/r dp'}/['wlfreerdp']",
@@ -13860,7 +13860,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:456:client={'rdp_client': '/opt/r dp'}/['wlfreerdp3', 'wlfreerdp']",
@@ -13892,7 +13892,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:457:client={'rdp_client': '/opt/r dp'}/['sdl-freerdp', 'xfreerdp']",
@@ -13924,7 +13924,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | '/opt/r dp' /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:458:client={'rdp_client': ' padded '}/[]",
@@ -13953,7 +13953,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:459:client={'rdp_client': ' padded '}/['xfreerdp']",
@@ -13984,7 +13984,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:460:client={'rdp_client': ' padded '}/['xfreerdp3']",
@@ -14015,7 +14015,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:461:client={'rdp_client': ' padded '}/['xfreerdp', 'xfreerdp3']",
@@ -14047,7 +14047,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:462:client={'rdp_client': ' padded '}/['sdl-freerdp3']",
@@ -14078,7 +14078,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:463:client={'rdp_client': ' padded '}/['wlfreerdp']",
@@ -14109,7 +14109,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:464:client={'rdp_client': ' padded '}/['wlfreerdp3', 'wlfreerdp']",
@@ -14141,7 +14141,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:465:client={'rdp_client': ' padded '}/['sdl-freerdp', 'xfreerdp']",
@@ -14173,7 +14173,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | padded /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:466:client={'rdp_client': 0}/[]",
@@ -14204,7 +14204,7 @@
     ]
    },
    "which": [],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:467:client={'rdp_client': 0}/['xfreerdp']",
@@ -14237,7 +14237,7 @@
    "which": [
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:468:client={'rdp_client': 0}/['xfreerdp3']",
@@ -14270,7 +14270,7 @@
    "which": [
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:469:client={'rdp_client': 0}/['xfreerdp', 'xfreerdp3']",
@@ -14304,7 +14304,7 @@
     "xfreerdp",
     "xfreerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:470:client={'rdp_client': 0}/['sdl-freerdp3']",
@@ -14337,7 +14337,7 @@
    "which": [
     "sdl-freerdp3"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | sdl-freerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:471:client={'rdp_client': 0}/['wlfreerdp']",
@@ -14370,7 +14370,7 @@
    "which": [
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:472:client={'rdp_client': 0}/['wlfreerdp3', 'wlfreerdp']",
@@ -14404,7 +14404,7 @@
     "wlfreerdp3",
     "wlfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | wlfreerdp3 /v:h /u:u /d: /from-stdin"
   },
   {
    "name": "b:473:client={'rdp_client': 0}/['sdl-freerdp', 'xfreerdp']",
@@ -14438,7 +14438,7 @@
     "sdl-freerdp",
     "xfreerdp"
    ],
-   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /from-stdin"
+   "expect": "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp /v:h /u:u /d: /from-stdin"
   }
  ]
 }

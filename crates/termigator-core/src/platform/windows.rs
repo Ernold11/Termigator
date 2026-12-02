@@ -219,6 +219,10 @@ pub fn owned_by(_md: &Metadata, _uid: u32) -> bool {
     true
 }
 
+pub fn owner_name(_md: &Metadata) -> Option<String> {
+    None
+}
+
 pub fn open_to_others(_md: &Metadata) -> bool {
     false
 }

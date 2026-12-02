@@ -1,8 +1,8 @@
 //! FreeRDP client selection and command line, password via stdin.
 //!
 //! Contract: `Ok(command)` or `Err(user-facing message)`, texts are stable. Client
-//! resolution: `launch.rdp_client`, else the first of [`RDP_CLIENT_CANDIDATES`] (FreeRDP 3 before
-//! 2, Wayland last) that `env.which` finds, else the first candidate. All redirection flags are emitted
+//! resolution: `launch.rdp_client`, else the first of [`rdp_client_candidates`] (FreeRDP 3 before
+//! 2, Wayland last; SDL first on macOS) that `env.which` finds, else `xfreerdp3`. All redirection flags are emitted
 //! in the syntax both FreeRDP 2 and 3 parse. A stored password never reaches argv: the line is
 //! `printf '%s\n' "$TERMIGATOR_RDP_PW" | client … /from-stdin`, the value travels in
 //! [`rdp_password_env`] (which refuses sealed `enc:` tokens) and clipboard copies are masked
@@ -28,15 +28,37 @@ use crate::vault::{SEALED_PREFIX, Secret, VaultError};
 pub const RDP_DEFAULT_PORT: i64 = 3389;
 
 /// FreeRDP binaries, in preference order (FreeRDP 3 first, SDL frontends included, 2.x next,
-/// Wayland last).
-pub const RDP_CLIENT_CANDIDATES: [&str; 6] = [
+/// Wayland last). The first one is also the name used when none is found.
+pub const RDP_CLIENT_CANDIDATES: [&str; 8] = [
     "xfreerdp3",
     "sdl-freerdp3",
+    "sdl3-freerdp3",
     "xfreerdp",
     "sdl-freerdp",
+    "sdl3-freerdp",
     "wlfreerdp3",
     "wlfreerdp",
 ];
+
+/// macOS: the SDL client first (a native window; Homebrew's `freerdp` installs it), xfreerdp last
+/// (it needs XQuartz running).
+pub const MACOS_RDP_CLIENT_CANDIDATES: [&str; 6] = [
+    "sdl-freerdp3",
+    "sdl3-freerdp3",
+    "sdl-freerdp",
+    "sdl3-freerdp",
+    "xfreerdp3",
+    "xfreerdp",
+];
+
+/// The candidates of this platform.
+pub fn rdp_client_candidates() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &MACOS_RDP_CLIENT_CANDIDATES
+    } else {
+        &RDP_CLIENT_CANDIDATES
+    }
+}
 
 /// Keys fully owned by the RDP dialog; other keys on a connection are preserved on save.
 pub const RDP_DIALOG_MANAGED_KEYS: &[&str] = &[
@@ -66,13 +88,15 @@ pub const RDP_DIALOG_MANAGED_KEYS: &[&str] = &[
     "ssh_gateway",
 ];
 
-/// FreeRDP executable: `launch.rdp_client` if set, else the first candidate found.
+/// FreeRDP executable: `launch.rdp_client` if set, else the first of
+/// [`rdp_client_candidates`] found, else `xfreerdp3` (`support::client_missing` stops a connection
+/// before that is run).
 pub fn resolve_rdp_client(launch: &Value, env: &Env) -> String {
     let over = text_stripped(launch.get("rdp_client"));
     if !over.is_empty() {
         return over;
     }
-    RDP_CLIENT_CANDIDATES
+    rdp_client_candidates()
         .iter()
         .find(|n| (env.which)(n).is_some())
         .unwrap_or(&RDP_CLIENT_CANDIDATES[0])
@@ -332,6 +356,15 @@ pub fn build_rdp_command(conn: &Value, launch: &Value, env: &Env) -> Result<Stri
                         password as the username — set user as well."
                     .to_owned(),
             );
+        }
+        // FreeRDP asks for each missing credential in turn, the domain before the password: with
+        // none it would read the piped password as the domain and then stop at the password
+        // prompt (ERRCONNECT_CONNECT_CANCELLED). An empty /d: answers the domain up front.
+        if !argv
+            .iter()
+            .any(|a| a.to_ascii_lowercase().starts_with("/d:"))
+        {
+            argv.push("/d:".to_owned());
         }
         // /from-stdin + a pipe from $TERMIGATOR_RDP_PW keeps the password out of `ps`.
         argv.push("/from-stdin".to_owned());

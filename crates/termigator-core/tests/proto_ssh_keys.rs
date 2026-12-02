@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
+use termigator_core::proto::install::localized;
 use termigator_core::proto::ssh_keys::{
     KEY_TYPES, add_to_agent_argv, copy_id_argv, key_needs_passphrase, keygen_argv, list_keys_with,
     parse_agent_list, parse_keygen_line,
@@ -316,9 +317,10 @@ fn copy_id_guards_and_password() {
     let bad = conn(&[("host", s("-oProxyCommand=x")), ("user", s("u"))]);
     assert!(copy_id_argv(pub_key, &bad, false, &all).is_err());
     let none = copy_id_argv(pub_key, &conn(&[("host", s("h"))]), false, &|_| false).unwrap_err();
+    // The install hint is the platform's own (Homebrew on macOS).
     assert_eq!(
         none,
-        "ssh-copy-id is not installed (package openssh-client)."
+        localized("ssh-copy-id is not installed (package openssh-client).")
     );
     // A list proxy_jump shows as the text of the list.
     let list = Value::Seq(vec![s("a"), s("b")]);

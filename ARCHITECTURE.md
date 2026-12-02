@@ -224,8 +224,10 @@ C++ code (review security-sensitive changes), and `unsafe`, which is forbidden i
 | Asciicast v2, session logs, edit cache | standard formats and stable paths |
 | `window.dialogs.<Class>` | legacy key, read but never written; window sizes live in `window.dialog_sizes` |
 
-Config location: `$XDG_CONFIG_HOME/termigator` (default `~/.config/termigator`) on Linux,
-`%APPDATA%\termigator` on Windows; `TERMIGATOR_CONFIG_DIR` overrides both. Examples:
+Config location: `$XDG_CONFIG_HOME/termigator` when that variable is set; otherwise `~/.config/termigator`
+on Linux, `%APPDATA%\termigator` on Windows and `~/Library/Application Support/Termigator` on macOS
+(`paths::ConfigRule`; `~/.config` on a Mac is often root-owned by tools run under `sudo`).
+`TERMIGATOR_CONFIG_DIR` overrides all of them. Examples:
 `config/*.example.yaml`.
 
 ## 9. Platforms

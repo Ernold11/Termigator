@@ -1,4 +1,4 @@
-# Copy to ~/.config/termigator/session.yaml (or $TERMIGATOR_CONFIG_DIR) — SSH, RDP, VNC, … connections (same fields as in the app: label, host, user, …).
+# Copy to ~/.config/termigator/session.yaml (macOS: ~/Library/Application Support/Termigator; or $TERMIGATOR_CONFIG_DIR) — SSH, RDP, VNC, … connections (same fields as in the app: label, host, user, …).
 
 - label: example SSH
   host: server.example

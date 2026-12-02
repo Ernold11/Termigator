@@ -1,4 +1,4 @@
-# Copy to ~/.config/termigator/config.yaml (or $TERMIGATOR_CONFIG_DIR) — window, launch, favorites (not the connection list; that is session.yaml).
+# Copy to ~/.config/termigator/config.yaml (macOS: ~/Library/Application Support/Termigator; or $TERMIGATOR_CONFIG_DIR) — window, launch, favorites (not the connection list; that is session.yaml).
 
 window:
   width: 900

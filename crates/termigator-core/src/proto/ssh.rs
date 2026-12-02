@@ -26,6 +26,7 @@ use crate::config::doc::Value;
 use crate::config::model::{proxy_jump_value, strip_space, truthy, value_int, value_str};
 use crate::paths::private_runtime_dir;
 use crate::proto::askpass;
+use crate::proto::install::localized;
 use crate::shell::{join, quote, split};
 use crate::text::osc7::tracking_remote_command;
 use crate::vault::{SEALED_PREFIX, Secret, VaultError};
@@ -857,9 +858,9 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
             );
         }
         if (env.which)("mosh").is_none() {
-            return Err(
-                "use_mosh is set but mosh is not in PATH (e.g. sudo pacman -S mosh).".to_owned(),
-            );
+            return Err(localized(
+                "use_mosh is set but mosh is not in PATH (e.g. sudo pacman -S mosh).",
+            ));
         }
         let mut mosh = vec!["mosh".to_owned()];
         if cmd.len() > 1 {

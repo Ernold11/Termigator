@@ -344,7 +344,7 @@
    "which": [
     "sshpass"
    ],
-   "expect": "ssh -o BatchMode=yes -N -o ExitOnForwardFailure=yes -L 127.0.0.1:40001:win.lan:3389 jump@bastion.example & TERMIGATOR_GW=$!\ntrap 'kill $TERMIGATOR_GW 2>/dev/null' EXIT HUP TERM INT\nfor _ in $(seq 100); do\n  (exec 3<>/dev/tcp/127.0.0.1/40001) 2>/dev/null && break\n  kill -0 $TERMIGATOR_GW 2>/dev/null || { echo \"SSH gateway \"bastion\" failed (see above).\"; exit 1; }\n  sleep 0.2\ndone\n(exec 3<>/dev/tcp/127.0.0.1/40001) 2>/dev/null || { echo 'SSH gateway: the tunnel did not open in time.'; exit 1; }\necho \"via SSH gateway \"bastion\" → 127.0.0.1:40001\"\nprintf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /port:40001 /v:127.0.0.1 /server-name:win.lan /u:u /from-stdin\n"
+   "expect": "ssh -o BatchMode=yes -N -o ExitOnForwardFailure=yes -L 127.0.0.1:40001:win.lan:3389 jump@bastion.example & TERMIGATOR_GW=$!\ntrap 'kill $TERMIGATOR_GW 2>/dev/null' EXIT HUP TERM INT\nfor _ in $(seq 100); do\n  (exec 3<>/dev/tcp/127.0.0.1/40001) 2>/dev/null && break\n  kill -0 $TERMIGATOR_GW 2>/dev/null || { echo \"SSH gateway \"bastion\" failed (see above).\"; exit 1; }\n  sleep 0.2\ndone\n(exec 3<>/dev/tcp/127.0.0.1/40001) 2>/dev/null || { echo 'SSH gateway: the tunnel did not open in time.'; exit 1; }\necho \"via SSH gateway \"bastion\" → 127.0.0.1:40001\"\nprintf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /port:40001 /v:127.0.0.1 /server-name:win.lan /u:u /d: /from-stdin\n"
   },
   {
    "name": "v:5:rdp_sdl3",

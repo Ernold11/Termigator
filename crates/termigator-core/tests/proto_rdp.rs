@@ -52,14 +52,17 @@ fn env(tools: &[&str]) -> Env {
     }
 }
 
-fn case_env(case: &J) -> Env {
-    let tools: Vec<&str> = case["which"]
+fn case_tools(case: &J) -> Vec<&str> {
+    case["which"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(J::as_str)
-        .collect();
-    env(&tools)
+        .collect()
+}
+
+fn case_env(case: &J) -> Env {
+    env(&case_tools(case))
 }
 
 #[test]
@@ -68,6 +71,9 @@ fn build_matches_golden() {
     assert!(cases.len() > 450);
     for case in &cases {
         let n = common::name(case);
+        if !common::same_rdp_client(&case_tools(case)) {
+            continue;
+        }
         let got = build_rdp_command(
             &decode(&case["conn"]),
             &decode(&case["launch"]),
@@ -88,6 +94,7 @@ fn misc_matches_golden() {
     for case in &cases {
         let n = common::name(case);
         match case["fn"].as_str().unwrap() {
+            "resolve" if !common::same_rdp_client(&case_tools(case)) => {}
             "resolve" => {
                 let got = resolve_rdp_client(&decode(&case["launch"]), &case_env(case));
                 assert_eq!(Some(got.as_str()), case["expect"].as_str(), "{n}");
@@ -154,6 +161,37 @@ fn password_goes_through_stdin_not_argv() {
         exposed(&rdp_password_env(&conn).unwrap()),
         [("TERMIGATOR_RDP_PW".to_owned(), "s3cret".to_owned())]
     );
+}
+
+/// FreeRDP asks for the domain before the password: without a domain it would take the piped
+/// password for it and cancel at the password prompt. An empty /d: answers the domain.
+#[test]
+fn a_piped_password_never_answers_the_domain_prompt() {
+    let launch = map(&[("rdp_client", s("xfreerdp3"))]);
+    let pw = |extra: &[(&str, Value)]| {
+        let mut pairs = vec![("host", s("h")), ("user", s("u")), ("password", s("pw"))];
+        pairs.extend_from_slice(extra);
+        build_rdp_command(&map(&pairs), &launch, &env(&[])).unwrap()
+    };
+    assert!(pw(&[]).ends_with(" /u:u /d: /from-stdin"), "{}", pw(&[]));
+    let corp = pw(&[("domain", s("CORP"))]);
+    assert!(
+        corp.contains("/d:CORP") && !corp.contains(" /d: "),
+        "{corp}"
+    );
+    let extra = pw(&[("extra_rdp_args", s("/d:LAB"))]);
+    assert!(
+        extra.contains("/d:LAB") && !extra.contains(" /d: "),
+        "{extra}"
+    );
+    // Without a saved password FreeRDP asks in the terminal: nothing to answer for the user.
+    let none = build_rdp_command(
+        &map(&[("host", s("h")), ("user", s("u"))]),
+        &launch,
+        &env(&[]),
+    )
+    .unwrap();
+    assert!(!none.contains("/d:"), "{none}");
 }
 
 #[test]
@@ -272,4 +310,40 @@ fn exposed(env: &[(String, termigator_core::vault::Secret)]) -> Vec<(String, Str
             )
         })
         .collect()
+}
+
+#[test]
+fn platform_candidate_order() {
+    use termigator_core::proto::rdp::{MACOS_RDP_CLIENT_CANDIDATES, rdp_client_candidates};
+    // Homebrew installs both: macOS takes the SDL client, which needs no XQuartz.
+    let pick = |names: &[&str], found: &[&str]| -> Option<String> {
+        names
+            .iter()
+            .find(|n| found.contains(n))
+            .map(|n| (*n).to_owned())
+    };
+    let brew = ["xfreerdp", "sdl-freerdp"];
+    assert_eq!(
+        pick(&MACOS_RDP_CLIENT_CANDIDATES, &brew).as_deref(),
+        Some("sdl-freerdp")
+    );
+    assert_eq!(
+        pick(&RDP_CLIENT_CANDIDATES, &brew).as_deref(),
+        Some("xfreerdp")
+    );
+    let want = if cfg!(target_os = "macos") {
+        "sdl-freerdp"
+    } else {
+        "xfreerdp"
+    };
+    assert_eq!(resolve_rdp_client(&Value::Null, &env(&brew)), want);
+    assert_eq!(
+        rdp_client_candidates().len(),
+        if cfg!(target_os = "macos") { 6 } else { 8 }
+    );
+    // SDL3-only builds (Arch, Homebrew without versioning) are found too.
+    assert_eq!(
+        resolve_rdp_client(&Value::Null, &env(&["sdl3-freerdp3"])),
+        "sdl3-freerdp3"
+    );
 }

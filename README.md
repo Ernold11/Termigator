@@ -159,7 +159,9 @@ Windows installer, with Qt and KF6 from [KDE Craft](https://community.kde.org/Cr
 `qqc2-desktop-style`, `kcolorscheme`, `kiconthemes`, `breeze-icons`, `kde/plasma/breeze`), Rust and the Xcode
 command line tools;
 the colour schemes, fonts, dark icons and licence texts come from an Arch Linux machine as for Windows. The configuration lives
-in `~/.config/termigator`, as on Linux. `.github/workflows/release.yml` builds the DMG on GitHub's runners.
+in `~/Library/Application Support/Termigator` (or `$XDG_CONFIG_HOME/termigator` when that variable is set). The clients come from
+[Homebrew](https://brew.sh): `brew install freerdp tiger-vnc` for RDP and VNC (`telnet`, `picocom`, `mosh` as needed);
+RDP prefers FreeRDP's SDL client, `xfreerdp` needs XQuartz. `.github/workflows/release.yml` builds the DMG on GitHub's runners.
 
 ```bash
 scripts/windows-share.sh share --macos                         # on Arch Linux; copy share to the Mac
@@ -206,7 +208,8 @@ Layout:
 
 ## Configuration
 
-Config lives in `~/.config/termigator/` (or `TERMIGATOR_CONFIG_DIR`); the directory is created with mode 0700
+Config lives in `~/.config/termigator/` (macOS: `~/Library/Application Support/Termigator/`, Windows:
+`%APPDATA%\termigator\`; `TERMIGATOR_CONFIG_DIR` overrides it); the directory is created with mode 0700
 and the YAML files with 0600. You do not need to write it by hand: the app creates `session.yaml` when you
 save a connection and `config.yaml` when you change a setting, and **File → Import** reads MobaXterm, PuTTY, Remmina and
 `~/.ssh/config`. The commented templates in `config/` document every field:

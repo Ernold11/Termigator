@@ -73,7 +73,8 @@ controller; QML views are disposable, so split / detach attach a new view to the
 
 ## Configuration
 
-User config: `~/.config/termigator/` (also on macOS; Windows: `%APPDATA%\termigator`; override with
+User config: `~/.config/termigator/` (macOS: `~/Library/Application Support/Termigator`; Windows:
+`%APPDATA%\termigator`; `$XDG_CONFIG_HOME/termigator` on any platform when set; override with
 `TERMIGATOR_CONFIG_DIR`) with `config.yaml` and `session.yaml`; templates in `config/*.example.yaml`.
 Never commit a real configuration.
 

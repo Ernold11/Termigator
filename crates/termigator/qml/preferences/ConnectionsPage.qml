@@ -48,7 +48,7 @@ PrefPage {
     PrefField {
         key: "rdp_client"
         visible: Qt.platform.os !== "windows" // Windows always opens RDP with mstsc
-        placeholderText: qsTr("automatic (xfreerdp3, xfreerdp, wlfreerdp)")
+        placeholderText: Qt.platform.os === "osx" ? qsTr("automatic (sdl-freerdp, xfreerdp)") : qsTr("automatic (xfreerdp3, xfreerdp, wlfreerdp)")
         Kirigami.FormData.label: qsTr("RDP client:")
     }
     PrefField {
