@@ -387,6 +387,18 @@ FocusScope {
             wrapMode: Text.Wrap
             text: KeyNames.text(qsTr("No terminal open\n\nDouble-click a host, or press Ctrl+Shift+T for a local shell."))
         }
+        // Same as the tab bar's "+": the default shell in *this* pane.
+        QQC2.Button {
+            visible: view.paneId >= 0
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            icon.name: "utilities-terminal"
+            text: qsTr("New local shell")
+            onClicked: {
+                view.area.setActive(view.paneId);
+                view.area.newLocalShell("");
+            }
+        }
     }
 
     // The target of Split, Close pane and "+" while the view is split.

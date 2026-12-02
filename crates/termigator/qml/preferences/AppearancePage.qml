@@ -14,6 +14,8 @@ PrefPage {
     // The settings window these controls live in, typed so qmllint checks draft / edit() / ok().
     readonly property PrefWindow prefsWindow: Window.window as PrefWindow
     readonly property bool windows: Qt.platform.os === "windows"
+    // Colors was changed in this visit of the dialog (the Automatic note shows only then).
+    property bool themePicked: false
 
     // Fixed-pitch families and colour scheme names, listed by the dialog.
     required property var fonts
@@ -69,7 +71,7 @@ PrefPage {
         stepSize: 5
         suffix: " %"
         Layout.maximumWidth: 160
-        tip: qsTr("How much of the terminal's background covers what is behind the window; the text and coloured cells stay solid.")
+        tip: qsTr("How much of the terminal's background covers what is behind the window; the text and colored cells stay solid.")
         Kirigami.FormData.label: qsTr("Background opacity:")
     }
     PrefCheck {
@@ -83,7 +85,7 @@ PrefPage {
         text: qsTr("Blinking cursor")
     }
     PrefHint {
-        text: qsTr("An entry's own font or colour scheme (its Session tab) still wins.")
+        text: qsTr("An entry's own font or color scheme (its Session tab) still wins.")
     }
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
@@ -93,12 +95,14 @@ PrefPage {
         key: "quick_style"
         // The configured style stays listed even if it is not installed (it then falls back).
         model: (page.styles.indexOf(page.chosenStyle) < 0 && page.chosenStyle !== "" ? [page.chosenStyle] : []).concat(page.styles).map(s => ({
-            text: s === "org.kde.desktop" ? qsTr("org.kde.desktop (Breeze, default)") : s,
+            text: s === "org.kde.desktop" ? qsTr("Breeze (KDE, default)") : s,
             value: s
         }))
         Kirigami.FormData.label: qsTr("Interface style:")
     }
     PrefCombo {
+        id: themeCombo
+
         key: "ui_theme"
         model: [
             {
@@ -114,7 +118,7 @@ PrefPage {
                 "value": "dark"
             }
         ]
-        Kirigami.FormData.label: qsTr("Colours:")
+        Kirigami.FormData.label: qsTr("Colors:")
     }
     // The accent: the desktop's (KDE's accent colour, the macOS / Windows one) or one chosen here.
     RowLayout {
@@ -122,7 +126,7 @@ PrefPage {
 
         readonly property string current: page.prefsWindow?.draft?.accent_color ?? ""
 
-        Kirigami.FormData.label: qsTr("Accent colour:")
+        Kirigami.FormData.label: qsTr("Accent color:")
         Layout.fillWidth: true
 
         QQC2.ComboBox {
@@ -140,12 +144,12 @@ PrefPage {
                 // A cancelled choice shows the stored state again.
                 currentIndex = Qt.binding(() => accentRow.current === "" ? 0 : 1);
             }
-            Accessible.name: qsTr("Accent colour")
+            Accessible.name: qsTr("Accent color")
         }
         QQC2.Button {
             visible: accentRow.current !== ""
             onClicked: accentRow.choose()
-            Accessible.name: qsTr("Choose the accent colour")
+            Accessible.name: qsTr("Choose the accent color")
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.text: accentRow.current
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -168,7 +172,7 @@ PrefPage {
         ColorDialog {
             id: accentDialog
 
-            title: qsTr("Accent colour")
+            title: qsTr("Accent color")
             onAccepted: page.prefsWindow.edit("accent_color", String(selectedColor))
         }
     }
@@ -181,12 +185,25 @@ PrefPage {
         key: "host_list_detailed"
         text: qsTr("Two-line host list (user@host under each name)")
     }
+    // Shown only once Automatic is picked here: Light and Dark apply at once and need no note.
     PrefHint {
-        text: qsTr("Light and Dark apply at once (with another interface style than org.kde.desktop the icons follow after a restart). Switching back to Automatic takes effect after Termigator is restarted; it leaves a KDE Plasma session as it is, on other desktops Termigator uses its own Breeze look.")
-        visible: !page.windows
+        objectName: "auto_theme_hint"
+        visible: page.themePicked && (page.prefsWindow?.draft?.ui_theme ?? "") === "auto"
+        text: page.windows ? qsTr("Automatic follows Windows' app mode.") : qsTr("Automatic takes effect after Termigator is restarted: in a KDE Plasma session it follows Plasma, on other desktops Termigator uses its own Breeze look.")
     }
-    PrefHint {
-        visible: page.windows
-        text: qsTr("Light and Dark apply at once (with another interface style than org.kde.desktop the icons follow after a restart); Automatic follows Windows' app mode.")
+
+    Connections {
+        target: themeCombo
+
+        function onActivated() {
+            page.themePicked = true;
+        }
+    }
+    Connections {
+        target: page.dialog
+
+        function onVisibleChanged() {
+            page.themePicked = false;
+        }
     }
 }

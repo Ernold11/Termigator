@@ -795,14 +795,14 @@
      "Ctrl+Shift+O"
     ],
     [
-     "File › New connection",
-     "SSH",
-     "Ctrl+Shift+N"
-    ],
-    [
      "File",
      "Quit",
      "Ctrl+Shift+Q"
+    ],
+    [
+     "File › New connection",
+     "SSH",
+     "Ctrl+Shift+N"
     ],
     [
      "Edit",

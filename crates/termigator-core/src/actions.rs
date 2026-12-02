@@ -742,12 +742,11 @@ pub fn strip_mnemonics(text: &str) -> String {
 /// what Help → Keyboard shortcuts lists.
 pub fn shortcut_rows() -> Vec<(String, String, String)> {
     fn walk(path: &str, display: &str, rows: &mut Vec<(String, String, String)>) {
-        for a in menu_actions(path) {
-            if a.submenu {
-                let sub = a.submenu_path();
-                let shown = format!("{display} › {}", strip_mnemonics(a.text));
-                walk(&sub, &shown, rows);
-            } else if !a.keys.is_empty() {
+        // Submenus after the menu's own entries: the dialog groups consecutive rows by menu,
+        // so a submenu in the middle would split its parent into two sections.
+        let actions: Vec<_> = menu_actions(path).collect();
+        for a in actions.iter().filter(|a| !a.submenu) {
+            if !a.keys.is_empty() {
                 let plain = strip_mnemonics(a.text);
                 rows.push((
                     display.to_owned(),
@@ -755,6 +754,10 @@ pub fn shortcut_rows() -> Vec<(String, String, String)> {
                     a.keys.join(", "),
                 ));
             }
+        }
+        for a in actions.iter().filter(|a| a.submenu) {
+            let shown = format!("{display} › {}", strip_mnemonics(a.text));
+            walk(&a.submenu_path(), &shown, rows);
         }
     }
     let mut rows = Vec::new();

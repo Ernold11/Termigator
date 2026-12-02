@@ -137,6 +137,44 @@ fn rows_carry_icons_tooltips_and_errors() {
     assert_eq!(fav.tooltip, "Command:\nhtop\n\nTerminal: external");
 }
 
+// The host list draws the label's name only where it is set, not on every row that inherits it.
+#[test]
+fn rows_tell_an_own_label_from_an_inherited_one() {
+    let c = cfg("group_environments: {prod: production}\n\
+             connections:\n- {label: a, host: h, user: u, group: prod/web}\n\
+             - {label: b, host: h, user: u, group: prod/web, environment: staging}\n");
+    let (views, ..) = build_views(&c, &TreeState::default(), "a", &BTreeSet::new());
+    let (views_b, ..) = build_views(&c, &TreeState::default(), "b", &BTreeSet::new());
+    let got = |vs: &[RowView], label: &str| {
+        vs.iter()
+            .find(|v| v.row.label == label)
+            .map(|v| (v.environment.clone(), v.environment_inherited))
+    };
+    assert_eq!(got(&views, "prod"), Some(("production".into(), false)));
+    assert_eq!(got(&views, "web"), Some(("production".into(), true)));
+    assert_eq!(got(&views, "a"), Some(("production".into(), true)));
+    assert_eq!(got(&views_b, "b"), Some(("staging".into(), false)));
+
+    // In Recent no folder stands above the copy: it shows the label's name itself.
+    let recent = cfg("group_environments: {prod: production}\n\
+             connections:\n- {label: a, host: h, user: u, group: prod}\n\
+             recent: ['h|u|']\n");
+    let open = TreeState {
+        expanded_groups: ["prod".to_owned()].into(),
+        recent_expanded: true,
+    };
+    let (views, ..) = build_views(&recent, &open, "", &BTreeSet::new());
+    let a: Vec<_> = views
+        .iter()
+        .filter(|v| v.row.label == "a")
+        .map(|v| (v.row.in_recent, v.environment_inherited))
+        .collect();
+    assert!(
+        a.contains(&(true, false)) && a.contains(&(false, true)),
+        "{a:?}"
+    );
+}
+
 #[test]
 fn search_collapse_is_transient() {
     let c = cfg(

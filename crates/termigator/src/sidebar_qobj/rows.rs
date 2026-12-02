@@ -116,8 +116,14 @@ fn row_view(cfg: &Value, row: Row) -> RowView {
     let environment_name = environments::name(cfg, &environment);
     let environment_color = environments::color(cfg, &environment);
     let mut tooltip = tooltip;
+    // Inherited = its folder shows the label right above it. A Recent copy has no folder above it,
+    // so it shows the name itself.
+    let environment_inherited = !environment.is_empty()
+        && !from.is_empty()
+        && !(row.kind == RowKind::Group && from == row.path)
+        && !row.in_recent;
     if !environment.is_empty() {
-        let line = if from.is_empty() || (row.kind == RowKind::Group && from == row.path) {
+        let line = if !environment_inherited {
             format!("Label: {environment_name}")
         } else {
             format!("Label: {environment_name} (from folder {from})")
@@ -135,6 +141,7 @@ fn row_view(cfg: &Value, row: Row) -> RowView {
         environment,
         environment_name,
         environment_color,
+        environment_inherited,
         row,
     }
 }

@@ -41,25 +41,36 @@ PrefPage {
         model: ["pane", "screen", "fullscreen", "1920x1080", "2560x1440", "1600x900", "1366x768", "1280x720"]
         placeholder: qsTr("client default")
         Kirigami.FormData.label: qsTr("RDP window size:")
-        QQC2.ToolTip.text: qsTr("The size a remote desktop starts with: the pane it opens in, the screen, full screen, or WxH such as 1920x1080. A host's own size (its RDP editor) wins. On Windows an RDP tab then follows its pane.")
-        QQC2.ToolTip.visible: hovered
-        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+    PrefHint {
+        text: qsTr("pane: the pane the tab opens in · screen: the whole screen · fullscreen: full screen · or WIDTHxHEIGHT, e.g. 1920x1080. A host's own size (its RDP editor) wins.") + (Qt.platform.os === "windows" ? " " + qsTr("An RDP tab then follows its pane.") : "")
     }
     PrefField {
+        id: rdpClient
+
         key: "rdp_client"
         visible: Qt.platform.os !== "windows" // Windows always opens RDP with mstsc
-        placeholderText: Qt.platform.os === "osx" ? qsTr("automatic (sdl-freerdp, xfreerdp)") : qsTr("automatic (xfreerdp3, xfreerdp, wlfreerdp)")
+        placeholderText: qsTr("automatic")
         Kirigami.FormData.label: qsTr("RDP client:")
+    }
+    PrefHint {
+        visible: rdpClient.visible
+        text: Qt.platform.os === "osx" ? qsTr("Empty: the first found of sdl-freerdp, xfreerdp.") : qsTr("Empty: the first found of xfreerdp3, xfreerdp, wlfreerdp.")
     }
     PrefField {
         key: "vnc_client"
-        placeholderText: Qt.platform.os === "windows" ? qsTr("automatic (TigerVNC's vncviewer.exe on PATH)") : qsTr("automatic (vncviewer, xtigervncviewer, gvncviewer)")
+        placeholderText: qsTr("automatic")
         Kirigami.FormData.label: qsTr("VNC viewer:")
+    }
+    PrefHint {
+        text: Qt.platform.os === "windows" ? qsTr("Empty: TigerVNC's vncviewer.exe on PATH.") : qsTr("Empty: the first found of vncviewer, xtigervncviewer, gvncviewer.")
     }
     PrefField {
         key: "editor"
-        placeholderText: Qt.platform.os === "windows" ? qsTr("the default application — or e.g. notepad, code --wait") : qsTr("the desktop's default application — or e.g. kate, code --wait")
-        tip: qsTr("Files panel → Edit: opens the downloaded copy; every save is uploaded back.")
+        placeholderText: Qt.platform.os === "windows" ? qsTr("the default application") : qsTr("the desktop's default application")
         Kirigami.FormData.label: qsTr("Editor for remote files:")
+    }
+    PrefHint {
+        text: qsTr("Files panel → Edit opens the downloaded copy here; every save is uploaded back. Any command works, e.g. %1.").arg(Qt.platform.os === "windows" ? "notepad, code --wait" : "kate, code --wait")
     }
 }

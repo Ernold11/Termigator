@@ -244,6 +244,7 @@ VaultDialog {
             id: generate
 
             text: qsTr("Generate…")
+            visible: table.count > 0 // empty: the placeholder's button generates
             onClicked: dlg.generateKey()
         }
         QQC2.Button {

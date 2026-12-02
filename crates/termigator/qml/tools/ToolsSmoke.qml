@@ -392,7 +392,7 @@ Item {
         () => {
             if (dlg.running)
                 return false;
-            expect(dlg.headline.startsWith("✘"), "probe headline " + dlg.headline);
+            expect(dlg.outcome === false && dlg.headline !== "", "probe headline " + dlg.outcome + " " + dlg.headline);
             dlg.close();
             // Reconnect: the same session restarts in its slot.
             button(firstNotice, "Reconnect").clicked();

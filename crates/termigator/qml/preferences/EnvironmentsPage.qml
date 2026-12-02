@@ -114,7 +114,7 @@ Item {
         QQC2.Label {
             Layout.fillWidth: true
             Layout.maximumWidth: Kirigami.Units.gridUnit * 30
-            text: qsTr("Categories an entry or folder can be marked with. The colour shows in the host list, the Label menu and the tab (and around the terminal when enabled below). Removing a category also clears it from the entries and folders that used it.")
+            text: qsTr("Categories an entry or folder can be marked with. The color shows in the host list, the Label menu and the tab (and around the terminal when enabled below). Removing a category also clears it from the entries and folders that used it.")
             wrapMode: Text.Wrap
             font: Kirigami.Theme.smallFont
             color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
@@ -122,8 +122,14 @@ Item {
 
         PrefCheck {
             key: "environment_frame"
-            text: qsTr("Frame the whole terminal in the label colour")
-            tip: qsTr("Off by default: the colour then shows only on the tab. With this on, a connection with an label also gets a border around its terminal panel.")
+            text: qsTr("Frame the whole terminal in the label color")
+            tip: qsTr("Off by default: the color then shows only on the tab. With this on, a connection with a label also gets a border around its terminal panel.")
+        }
+
+        PrefCheck {
+            key: "environment_badge"
+            text: qsTr("Show the label's name in the host list")
+            tip: qsTr("On by default: a folder or entry with its own label shows the label's name next to it, so it can be read without telling colors apart. What inherits it from a folder shows only the colored bar, as it does when this is off.")
         }
 
         ListView {
@@ -156,7 +162,7 @@ Item {
 
                 QQC2.Button {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 7
-                    Accessible.name: qsTr("Colour of %1").arg(model.name || model.id)
+                    Accessible.name: qsTr("Color of %1").arg(model.name || model.id)
                     onClicked: page.pickColor(index, model.color)
                     contentItem: RowLayout {
                         spacing: Kirigami.Units.smallSpacing
@@ -171,7 +177,7 @@ Item {
                         }
                         QQC2.Label {
                             Layout.fillWidth: true
-                            text: model.color || qsTr("No colour")
+                            text: model.color || qsTr("No color")
                             elide: Text.ElideRight
                         }
                     }
@@ -199,7 +205,7 @@ Item {
     ColorDialog {
         id: colorDialog
 
-        title: qsTr("Label colour")
+        title: qsTr("Label color")
         onAccepted: {
             if (page.colorIndex >= 0 && page.colorIndex < rowModel.count) {
                 rowModel.setProperty(page.colorIndex, "color", String(selectedColor));

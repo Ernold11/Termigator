@@ -165,7 +165,7 @@ EditorDialog {
                     id: host
 
                     Kirigami.FormData.label: qsTr("Host:")
-                    placeholderText: dlg.ctx.isNew ? "192.168.1.10" : ""
+                    placeholderText: dlg.ctx.isNew ? qsTr("e.g. 192.168.1.10") : ""
                 }
                 DataCombo {
                     id: credential
@@ -179,7 +179,7 @@ EditorDialog {
                     id: userEdit
 
                     Kirigami.FormData.label: qsTr("User:")
-                    placeholderText: dlg.ctx.isNew ? "admin" : ""
+                    placeholderText: dlg.ctx.isNew ? qsTr("e.g. admin") : ""
                 }
                 EdField {
                     id: passwordEdit
@@ -251,7 +251,16 @@ EditorDialog {
 
                     objectName: "environment"
                     Kirigami.FormData.label: qsTr("Label:")
-                    tip: qsTr("Coloured in the host list, on the tab and around the terminal, so a session on the wrong server stands out. \"Inherit from folder\" takes the folder's (folder or entry menu → Label). Categories and colours: Settings → Labels.")
+                    tip: qsTr("Any category you like (a project, a customer, prod…), shown in its color in the host list and on the tab. \"Inherit from folder\" takes the folder's (folder or entry menu → Label). Labels and their colors: Settings → Labels.")
+                }
+                QQC2.Label {
+                    // A wrapping label is as wide as its text unless told otherwise (it would widen the form).
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 16
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font: Kirigami.Theme.smallFont
+                    color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
+                    text: qsTr("Color on the tab and in the host list; a folder's label passes down to what is inside.")
                 }
                 EdField {
                     id: extra

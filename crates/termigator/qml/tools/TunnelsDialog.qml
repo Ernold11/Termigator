@@ -441,6 +441,7 @@ ToolDialog {
         }
         QQC2.Button {
             text: qsTr("Add…")
+            visible: dlg.rows.length > 0 // empty: the placeholder's button adds
             onClicked: dlg.add()
         }
         QQC2.Button {

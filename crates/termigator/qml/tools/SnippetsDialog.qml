@@ -158,6 +158,7 @@ ToolDialog {
 
             RowLayout {
                 Layout.fillWidth: true
+                visible: names.count > 0 // empty: the placeholder's button adds
 
                 QQC2.Button {
                     text: qsTr("Add")

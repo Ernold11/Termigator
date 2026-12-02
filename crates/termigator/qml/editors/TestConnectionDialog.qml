@@ -19,20 +19,24 @@ Window {
     property string token: ""
     property bool running: false
     property string headline: ""
+    // The whole test: true passed, false failed, null still running.
+    property var outcome: null
     property string note: ""
     property var steps: []
 
     function start() {
         running = true;
         steps = [];
+        outcome = null;
         note = "";
         headline = qsTr("Probing… (no login is attempted)");
         token = String(Math.random());
         backend.startTest(token, conn);
     }
 
+    // The theme's icons, not ✔ ✘ glyphs (those depend on the font).
     function mark(ok) {
-        return ok === true ? "✔" : ok === false ? "✘" : "•";
+        return ok === true ? "emblem-success" : ok === false ? "emblem-error" : "emblem-information";
     }
 
     title: qsTr("Test connection — %1").arg(heading)
@@ -56,7 +60,8 @@ Window {
                 return;
             const report = JSON.parse(reportJson);
             dlg.running = false;
-            dlg.headline = (report.ok ? "✔" : "✘") + "  " + report.summary;
+            dlg.outcome = report.ok;
+            dlg.headline = report.summary;
             dlg.note = report.via_note;
             dlg.steps = report.steps;
         }
@@ -70,11 +75,21 @@ Window {
         spacing: Kirigami.Units.largeSpacing
         Keys.onEscapePressed: dlg.close()
 
-        QQC2.Label {
+        RowLayout {
             Layout.fillWidth: true
-            text: dlg.headline
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
+
+            Kirigami.Icon {
+                visible: dlg.outcome !== null
+                source: dlg.mark(dlg.outcome)
+                Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                text: dlg.headline
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+            }
         }
 
         // Check | Result | Time
@@ -116,9 +131,14 @@ Window {
 
                     Layout.fillWidth: true
 
+                    Kirigami.Icon {
+                        source: dlg.mark(step.modelData.ok)
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    }
                     QQC2.Label {
-                        text: dlg.mark(step.modelData.ok) + "  " + step.modelData.name
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 8
+                        text: step.modelData.name
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 8 - Kirigami.Units.iconSizes.small - parent.spacing
                     }
                     QQC2.Label {
                         text: step.modelData.detail

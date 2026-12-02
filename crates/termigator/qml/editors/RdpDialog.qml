@@ -125,7 +125,7 @@ EditorDialog {
                 id: host
 
                 Kirigami.FormData.label: qsTr("Host:")
-                placeholderText: dlg.ctx.isNew ? "192.168.1.20" : ""
+                placeholderText: dlg.ctx.isNew ? qsTr("e.g. 192.168.1.20") : ""
             }
             DataCombo {
                 id: credential
@@ -139,7 +139,7 @@ EditorDialog {
                 id: userEdit
 
                 Kirigami.FormData.label: qsTr("User:")
-                placeholderText: dlg.ctx.isNew ? "Administrator" : ""
+                placeholderText: dlg.ctx.isNew ? qsTr("e.g. Administrator") : ""
             }
             EdField {
                 id: passwordEdit

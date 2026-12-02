@@ -79,6 +79,8 @@ VaultDialog {
     QQC2.Label {
         id: statusLabel
 
+        // A wrapping label is as wide as its unwrapped text: that would size the window.
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 24
         Layout.fillWidth: true
         wrapMode: Text.Wrap
     }
@@ -92,6 +94,7 @@ VaultDialog {
     }
 
     QQC2.Label {
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 24
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font: Kirigami.Theme.smallFont

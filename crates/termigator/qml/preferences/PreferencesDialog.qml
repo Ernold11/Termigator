@@ -216,6 +216,17 @@ PrefWindow {
                 // After the layout settles (the page's form is laid out once shown).
                 onCurrentIndexChanged: fitTimer.restart()
 
+                // The shown page grows after it is laid out (notes wrap to the final width, a restart
+                // hint shows up after a style change): grow with it to keep it all in view.
+                Connections {
+                    target: pageStack.children[pageStack.currentIndex] ?? null
+
+                    function onNeededHeightChanged() {
+                        if (dlg.visible)
+                            fitTimer.restart();
+                    }
+                }
+
                 AppearancePage {
                     id: appearancePage
 
@@ -225,9 +236,6 @@ PrefWindow {
                     runningStyle: dlg.runningStyle
                     runningTheme: dlg.shell.runningTheme
                     dialog: dlg
-                    // The restart hint and button show up after a style change: grow to keep them in view.
-                    onNeededHeightChanged: if (dlg.visible)
-                        fitTimer.restart()
                 }
                 TerminalPage {}
                 ClipboardPage {}

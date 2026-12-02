@@ -415,7 +415,7 @@ Item {
             return () => !t.running;
         },
         () => {
-            expect(pending.headline.startsWith("✘"), "headline " + pending.headline);
+            expect(pending.outcome === false && pending.headline !== "", "headline " + pending.outcome + " " + pending.headline);
             expect(pending.steps.length >= 2 && pending.steps[0].name === "DNS", "steps " + JSON.stringify(pending.steps));
             pending.close();
             dlg.reject();

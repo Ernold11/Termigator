@@ -32,9 +32,13 @@ Item {
     required property string environment
     required property string environmentName
     required property string environmentColor
+    // The environment comes from a folder above (the name is then drawn only on that folder).
+    required property bool environmentInherited
 
     // One line (a smaller icon and tighter padding, no subtitle or chip; the tooltip has the rest).
     property bool compact: false
+    // Draw the label's name (Settings → Labels); off leaves only the colored bar.
+    property bool labelBadge: true
     property bool selected: false
     property bool current: false
     // -1 none, 0 above, 1 on, 2 below (SidebarTree's drop indicator).
@@ -78,6 +82,10 @@ Item {
     readonly property real chipWidth: bfm.advanceWidth(badge.trim()) + 14
     readonly property real textLeft: contentX + hPad + iconSize + gap
     readonly property bool chipShown: !compact && badge.trim() !== "" && (width - hPad - chipWidth - gap) - textLeft >= minTitle
+    // The label's name where it is set, so it does not hang on colour alone; same rule as the chip.
+    readonly property real textRight: chipShown ? width - hPad - chipWidth - gap : width - hPad
+    readonly property real pillWidth: bfm.advanceWidth(environmentName) + 14
+    readonly property bool pillShown: labelBadge && environmentName !== "" && !environmentInherited && (textRight - pillWidth - gap) - textLeft >= minTitle
 
     function arrowHit(px) {
         return hasChildren && px >= indentation * depth && px < contentX;
@@ -236,11 +244,34 @@ Item {
         }
     }
 
+    Rectangle {
+        id: pill
+
+        objectName: "labelPill"
+        visible: row.pillShown && !row.editing
+        opacity: row.cut ? 0.5 : 1
+        width: row.pillWidth
+        height: bfm.height + 2
+        radius: height / 2
+        x: row.textRight - width
+        anchors.verticalCenter: parent.verticalCenter
+        color: Qt.alpha(row.environmentColor || "transparent", 0.18)
+        border.width: 1
+        border.color: row.environmentColor || "transparent"
+
+        Text {
+            anchors.centerIn: parent
+            text: row.environmentName
+            font: row.badgeFont
+            color: row.titleColor
+        }
+    }
+
     Column {
         opacity: row.cut ? 0.5 : 1
         visible: !row.editing
         x: row.textLeft
-        width: Math.max(0, (row.chipShown ? chip.x - row.gap : row.width - row.hPad) - x)
+        width: Math.max(0, (row.pillShown ? pill.x - row.gap : row.textRight) - x)
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
 

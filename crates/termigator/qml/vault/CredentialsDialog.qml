@@ -217,6 +217,7 @@ VaultDialog {
 
             RowLayout {
                 Layout.fillWidth: true
+                visible: list.count > 0 // empty: the placeholder's button adds
 
                 QQC2.Button {
                     id: addButton

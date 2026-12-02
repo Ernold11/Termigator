@@ -55,7 +55,7 @@ EditorDialog {
             id: host
 
             Kirigami.FormData.label: qsTr("Host:")
-            placeholderText: dlg.ctx.isNew ? "192.168.1.30" : ""
+            placeholderText: dlg.ctx.isNew ? qsTr("e.g. 192.168.1.30") : ""
         }
         PortSpin {
             id: port

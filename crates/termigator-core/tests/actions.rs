@@ -75,6 +75,22 @@ fn shortcut_rows_equal_golden() {
     assert_eq!(J::Array(rust), case("shortcut_rows"));
 }
 
+// The shortcuts dialog groups consecutive rows: every menu must be one run of rows.
+#[test]
+fn shortcut_rows_keep_each_menu_together() {
+    let rows = shortcut_rows();
+    let mut seen: Vec<&str> = Vec::new();
+    for (menu, _, _) in &rows {
+        if seen.last() != Some(&menu.as_str()) {
+            assert!(
+                !seen.contains(&menu.as_str()),
+                "{menu} split into two sections"
+            );
+            seen.push(menu);
+        }
+    }
+}
+
 #[test]
 fn ids_unique_and_lookup_works() {
     for (i, a) in ACTIONS.iter().enumerate() {

@@ -347,7 +347,7 @@ pub mod qobject {
 
 // ---- Rows for QML ------------------------------------------------------------------------
 
-const ROLES: [&str; 17] = [
+const ROLES: [&str; 18] = [
     "depth",
     "kind",
     "label",
@@ -365,6 +365,7 @@ const ROLES: [&str; 17] = [
     "environment",
     "environmentName",
     "environmentColor",
+    "environmentInherited",
 ];
 /// `Qt::UserRole`.
 const USER_ROLE: i32 = 0x0100;
@@ -381,6 +382,8 @@ pub struct RowView {
     pub environment: String,
     pub environment_name: String,
     pub environment_color: String,
+    /// The environment comes from a folder above, not from the row itself.
+    pub environment_inherited: bool,
 }
 
 #[derive(Default)]
@@ -494,6 +497,7 @@ impl qobject::HostListModel {
             14 => text(&v.environment),
             15 => text(&v.environment_name),
             16 => text(&v.environment_color),
+            17 => QVariant::from(&v.environment_inherited),
             _ => QVariant::default(),
         }
     }

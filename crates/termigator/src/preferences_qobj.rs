@@ -383,6 +383,10 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         json!(flag_of(w, "environment_frame", false)),
     );
     put(
+        "environment_badge",
+        json!(flag_of(w, "environment_badge", true)),
+    );
+    put(
         "environments",
         environments::to_json(&environments::list(cfg)),
     );
@@ -487,6 +491,7 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         "always_on_top",
         "session_restore",
         "environment_frame",
+        "environment_badge",
     ] {
         win(name, Value::Bool(flag(name)));
     }

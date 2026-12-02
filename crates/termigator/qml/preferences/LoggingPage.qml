@@ -18,7 +18,7 @@ PrefPage {
     }
     PrefCheck {
         key: "session_log_strip_ansi"
-        text: qsTr("Plain text — strip colours and escape codes")
+        text: qsTr("Plain text — strip colors and escape codes")
     }
     PrefCheck {
         key: "session_log_timestamps"

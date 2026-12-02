@@ -32,6 +32,8 @@ FocusScope {
     property int clipVersion: 0
     // Settings → Appearance: one line per host (default) or two (user@host under the name).
     property bool detailed: shell.controller.windowBool("host_list_detailed", false)
+    // Settings → Labels → "Show the label's name in the host list".
+    property bool labelBadges: shell.controller.windowBool("environment_badge", true)
     property QQC2.Menu contextMenu: null
     property QQC2.Menu addMenu: null
     property QQC2.Menu shellMenu: null
@@ -40,11 +42,26 @@ FocusScope {
 
     objectName: "hostsPanel"
 
+    // No saved connection or folder yet (favorites do not count): the list shows how to start.
+    property bool noConnections: false
+
+    function updateEmpty() {
+        for (let r = 0; r < listView.count; r++) {
+            const i = info(r);
+            if (i && (i.kind === "connection" || i.kind === "group")) {
+                noConnections = false;
+                return;
+            }
+        }
+        noConnections = true;
+    }
+
     Connections {
         target: panel.shell.controller
 
         function onConfigChanged() {
             panel.detailed = panel.shell.controller.windowBool("host_list_detailed", false);
+            panel.labelBadges = panel.shell.controller.windowBool("environment_badge", true);
         }
     }
 
@@ -1068,6 +1085,7 @@ FocusScope {
                     Accessible.role: Accessible.List
                     Accessible.name: qsTr("Hosts and favorites")
                     Keys.onPressed: event => panel.listKey(event)
+                    onCountChanged: panel.updateEmpty()
 
                     // Flickable's own wheel handling restarts its scroll animation on every event and
                     // drops the unfinished distance, so a fast (free-spinning) wheel crawls.
@@ -1092,10 +1110,37 @@ FocusScope {
                         }
                     }
 
+                    Kirigami.PlaceholderMessage {
+                        parent: listView
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 2
+                        visible: panel.noConnections && panel.search.text === ""
+                        icon.name: "network-server"
+                        text: qsTr("No connections yet")
+                        explanation: qsTr("Add a host, or bring in the ones you already use.")
+                        helpfulAction: Kirigami.Action {
+                            icon.name: "list-add"
+                            text: qsTr("New SSH connection…")
+                            enabled: panel.shell.openEditor !== null
+                            onTriggered: panel.addEntry("ssh", "")
+                        }
+
+                        QQC2.Button {
+                            readonly property var act: panel.importAction("file.import.ssh_config")
+
+                            Layout.alignment: Qt.AlignHCenter
+                            icon.name: "document-import"
+                            text: qsTr("Import ~/.ssh/config hosts…")
+                            enabled: act !== null && act.enabled
+                            onClicked: act.trigger()
+                        }
+                    }
+
                     delegate: HostRow {
                         id: rowItem
 
                         compact: !panel.detailed
+                        labelBadge: panel.labelBadges
                         selected: panel.selection.includes(index)
                         current: index === panel.currentRow && listView.activeFocus
                         dropZone: listView.dropRow === index ? listView.dropZone : -1
