@@ -29,6 +29,7 @@ mod vault_qobj;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 use cxx_qt_lib_extras::QApplication;
@@ -87,6 +88,14 @@ fn info_text<I: IntoIterator<Item = OsString>>(args: I) -> Option<String> {
 
 /// Entry point: `--toggle` / `--show` reach a running Termigator before any Qt exists;
 /// otherwise loads the config, creates the application and runs the main window.
+/// Whether this process's windows have an alpha channel (see [`run`]).
+static ALPHA_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+/// The windows of this process have an alpha channel: a see-through terminal can show there.
+pub(crate) fn alpha_windows() -> bool {
+    ALPHA_WINDOWS.load(Ordering::Relaxed)
+}
+
 pub fn run() -> ExitCode {
     // ssh started us as its SSH_ASKPASS helper: answer one prompt, no Qt.
     let channel = std::env::var("TERMIGATOR_ASKPASS_CHANNEL").ok();
@@ -233,11 +242,23 @@ pub fn run() -> ExitCode {
     trace("style chosen");
     // The terminal types (`Termigator.Terminal`) and the router that delivers the bridge's pty
     // events to the tabs. Konsole's colour scheme directories are scanned by `termigator-core`.
+    // Read before the config is handed over (the alpha choice below).
+    let see_through = termigator_core::terminal_background::configured(
+        termigator_core::config::model::section(&startup.cfg, "launch"),
+        &termigator_core::konsole::XdgDirs::from_env(),
+    )
+    .opacity
+        < 100;
     shell_qobj::hand_over(startup);
     termigator_term_bridge::register_ghostty_types();
     // A see-through terminal background (Preferences → Terminal) needs windows with alpha; set
-    // before the first window so the setting can change without a restart.
-    termigator_term_bridge::enable_alpha_windows();
+    // before the first window so the setting can change without a restart. Windows: only when it is
+    // see-through at start, since an alpha window lets the desktop show through the RDP control
+    // in a tab (it draws with alpha 0); changing it there asks for a restart (AppearancePage).
+    if !cfg!(windows) || see_through {
+        termigator_term_bridge::enable_alpha_windows();
+        ALPHA_WINDOWS.store(true, Ordering::Relaxed);
+    }
     trace("controller handed over + terminal types registered");
     terminal_qobj::install_router();
     if std::env::var_os(SMOKE_TEST_ENV).is_some_and(|v| v != OsString::new()) {

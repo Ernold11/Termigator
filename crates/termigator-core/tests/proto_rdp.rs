@@ -8,8 +8,9 @@ use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::proto::rdp::{
     EmbeddedRdp, RDP_CLIENT_CANDIDATES, SessionGeometry, build_rdp_command, clipboard_rdp_command,
-    embed_blocker, embedded_rdp, rdp_password_env, resolution_setting_is_valid, resolve_rdp_client,
-    session_geometry, with_default_geometry,
+    embed_blocker, embedded_rdp, freerdp_major_from, rdp_file, rdp_password_env,
+    resolution_setting_is_valid, resolve_rdp_client, session_geometry, with_cert_tofu,
+    with_default_geometry,
 };
 use termigator_core::proto::ssh::Env;
 
@@ -372,6 +373,12 @@ fn embedded_settings_follow_the_rdp_file_rules() {
 fn what_keeps_rdp_in_its_own_window() {
     let blocked = |pairs: &[(&str, Value)]| embed_blocker(&map(pairs));
     assert_eq!(blocked(&[("host", s("h"))]), None);
+    // The entry's own switch: only a stored false keeps it out of the tab.
+    assert_eq!(
+        blocked(&[("rdp_in_tab", Value::Bool(false))]),
+        Some("its own window")
+    );
+    assert_eq!(blocked(&[("rdp_in_tab", Value::Bool(true))]), None);
     assert_eq!(
         blocked(&[("fullscreen", Value::Bool(true))]),
         Some("full screen")
@@ -486,4 +493,50 @@ fn platform_candidate_order() {
         resolve_rdp_client(&Value::Null, &env(&["sdl3-freerdp3"])),
         "sdl3-freerdp3"
     );
+}
+
+/// A piped password leaves FreeRDP no way to ask about an unknown certificate: trust on first use,
+/// in the client's own syntax, unless the line names a certificate option already.
+#[test]
+fn a_piped_password_trusts_the_first_certificate() {
+    let line = "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | xfreerdp3 /v:h /u:u /d: /from-stdin";
+    assert_eq!(
+        with_cert_tofu(line, Some(3)),
+        line.replace(" /from-stdin", " /cert:tofu /from-stdin")
+    );
+    assert_eq!(
+        with_cert_tofu(line, None),
+        line.replace(" /from-stdin", " /cert:tofu /from-stdin")
+    );
+    assert_eq!(
+        with_cert_tofu(line, Some(2)),
+        line.replace(" /from-stdin", " /cert-tofu /from-stdin")
+    );
+    let own = line.replace(" /d:", " /d: /cert:ignore");
+    assert_eq!(with_cert_tofu(&own, Some(3)), own);
+    // No piped password: FreeRDP asks in the terminal itself.
+    assert_eq!(with_cert_tofu("xfreerdp3 /v:h", Some(3)), "xfreerdp3 /v:h");
+    assert_eq!(
+        freerdp_major_from("This is FreeRDP version 3.33.1 (65bcca1913)"),
+        Some(3)
+    );
+    assert_eq!(
+        freerdp_major_from("This is FreeRDP version 2.11.7 (2.11.7)"),
+        Some(2)
+    );
+    assert_eq!(freerdp_major_from("Remmina"), None);
+}
+
+/// mstsc follows the window when the host can (dynamic resolution) and scales the picture when it
+/// cannot (smart sizing), instead of scroll bars.
+#[test]
+fn an_rdp_file_that_follows_the_window_also_scales() {
+    let c = map(&[("host", s("h")), ("dynamic_resolution", Value::Bool(true))]);
+    let f = rdp_file(&c, None, None).unwrap();
+    assert!(
+        f.contains("dynamic resolution:i:1") && f.contains("smart sizing:i:1"),
+        "{f}"
+    );
+    let plain = rdp_file(&map(&[("host", s("h"))]), None, None).unwrap();
+    assert!(!plain.contains("smart sizing"), "{plain}");
 }

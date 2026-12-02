@@ -256,7 +256,14 @@ fn open_connection(
     let launch = cfg.get("launch").unwrap_or(&Value::Null);
     let sized;
     let c = if proto == PROTOCOL_RDP {
-        sized = with_default_geometry(c, launch, sizes.screen, sizes.pane);
+        // Windows' own window (mstsc) cannot be made larger than the remote desktop, so a "pane"
+        // start size would cap it at the pane: there it starts at the screen's size.
+        let pane = if cfg!(windows) {
+            sizes.screen
+        } else {
+            sizes.pane
+        };
+        sized = with_default_geometry(c, launch, sizes.screen, pane);
         // Windows: a tab follows its pane, so only a size the user fixed (the host's own or a
         // `WxH` in Settings) stays fixed; a measured pane or screen is dropped.
         if cfg!(windows) && embed_blocker(&sized).is_none() {

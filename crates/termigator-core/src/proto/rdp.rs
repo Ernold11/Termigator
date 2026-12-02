@@ -82,6 +82,7 @@ pub const RDP_DIALOG_MANAGED_KEYS: &[&str] = &[
     "microphone",
     "multimon",
     "dynamic_resolution",
+    "rdp_in_tab",
     "gateway",
     "gateway_user",
     "gateway_domain",
@@ -389,6 +390,68 @@ pub fn build_rdp_command(conn: &Value, launch: &Value, env: &Env) -> Result<Stri
     Ok(shell::join(&argv))
 }
 
+/// The major version in `<client> /version` ("This is FreeRDP version 3.33.1 (…)").
+pub fn freerdp_major_from(text: &str) -> Option<u32> {
+    let rest = text.split("FreeRDP version ").nth(1)?;
+    rest.split('.').next()?.trim().parse().ok()
+}
+
+/// The installed FreeRDP client's major version, asked once per program path and modification
+/// time. Only programs named like FreeRDP are asked (another `rdp_client` might open a window
+/// for `/version`); `None` when unknown.
+pub fn freerdp_major(client: &str) -> Option<u32> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+    /// A program and its modification time.
+    type Program = (std::path::PathBuf, Option<std::time::SystemTime>);
+    static SEEN: Mutex<Option<HashMap<Program, Option<u32>>>> = Mutex::new(None);
+    let path = if client.contains(['/', '\\']) {
+        std::path::PathBuf::from(client)
+    } else {
+        crate::platform::find_in_path(client)?
+    };
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    if !name.contains("freerdp") {
+        return None;
+    }
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let key = (path.clone(), modified);
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(v) = seen.get_or_insert_with(HashMap::new).get(&key) {
+        return *v;
+    }
+    let mut cmd = std::process::Command::new(&path);
+    cmd.arg("/version");
+    crate::platform::background_process(&mut cmd);
+    let major = cmd.output().ok().and_then(|o| {
+        freerdp_major_from(&String::from_utf8_lossy(&o.stdout))
+            .or_else(|| freerdp_major_from(&String::from_utf8_lossy(&o.stderr)))
+    });
+    seen.get_or_insert_with(HashMap::new).insert(key, major);
+    major
+}
+
+/// A piped password takes FreeRDP's standard input, so it cannot ask whether to trust a
+/// certificate it has not seen (most Windows hosts have a self-signed one) and gives up. Such a
+/// command gets trust on first use — the first certificate is remembered, a changed one refused —
+/// in the client's syntax (FreeRDP 2: `/cert-tofu`, else `/cert:tofu`), unless it already names a
+/// certificate option of its own (`extra_rdp_args`).
+pub fn with_cert_tofu(cmd: &str, freerdp_major: Option<u32>) -> String {
+    // The last one: an SSH gateway wraps the client's line in its own (`proto::gateway`).
+    let Some(at) = cmd.rfind(" /from-stdin") else {
+        return cmd.to_owned();
+    };
+    if cmd.to_ascii_lowercase().contains("/cert") {
+        return cmd.to_owned();
+    }
+    let flag = if freerdp_major == Some(2) {
+        "/cert-tofu"
+    } else {
+        "/cert:tofu"
+    };
+    format!("{} {flag}{}", &cmd[..at], &cmd[at..])
+}
+
 /// What the `.rdp` file and the embedded control (Windows) both need, checked the same way:
 /// one-line values, a valid port, nothing only FreeRDP can do.
 struct MstscTarget {
@@ -501,6 +564,9 @@ pub fn rdp_file(
         }
         if is_true(conn.get("dynamic_resolution")) {
             lines.push("dynamic resolution:i:1".to_owned());
+            // A host that cannot change its resolution (xrdp, older Windows) is scaled to the
+            // window instead of leaving it with scroll bars.
+            lines.push("smart sizing:i:1".to_owned());
         }
     }
     if let Some(Value::Bool(b)) = conn.get("clipboard") {
@@ -572,7 +638,10 @@ pub struct EmbeddedRdp {
 /// monitors are mstsc's window by nature; shared drives need the control's non-scriptable drive
 /// list, which the tab does not drive yet (`RedirectDrives` alone would share every drive).
 pub fn embed_blocker(conn: &Value) -> Option<&'static str> {
-    if is_true(conn.get("fullscreen")) {
+    // The entry's own choice (RDP editor → "Open in a tab"): only a stored `false` counts.
+    if conn.get("rdp_in_tab") == Some(&Value::Bool(false)) {
+        Some("its own window")
+    } else if is_true(conn.get("fullscreen")) {
         Some("full screen")
     } else if is_true(conn.get("multimon")) {
         Some("all monitors")

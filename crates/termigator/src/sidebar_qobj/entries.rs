@@ -87,12 +87,20 @@ pub fn build_conn_command(cfg: &Value, c: &Value) -> Result<String, String> {
         return build_via_gateway(cfg, &c, proto);
     }
     match proto {
-        PROTOCOL_RDP => rdp::build_rdp_command(&c, lo, &Env::system()),
+        PROTOCOL_RDP => rdp_command(&c, lo, &Env::system()),
         PROTOCOL_VNC => vnc::build_vnc_command(&c, lo, &vnc::which_in_path),
         PROTOCOL_TELNET => telnet::build_telnet_command(&c, &vnc::which_in_path),
         PROTOCOL_SERIAL => serial::build_serial_command(&c, lo, &vnc::which_in_path),
         _ => ssh::build_ssh_command(&c, &with_folder_tracking(lo)),
     }
+}
+
+/// The FreeRDP line with trust on first use for a piped password, in the installed client's syntax
+/// (`proto::rdp::with_cert_tofu`).
+fn rdp_command(c: &Value, lo: &Value, env: &Env) -> Result<String, String> {
+    let cmd = rdp::build_rdp_command(c, lo, env)?;
+    let major = rdp::freerdp_major(&rdp::resolve_rdp_client(lo, env));
+    Ok(rdp::with_cert_tofu(&cmd, major))
 }
 
 /// RDP / VNC through an SSH entry.
@@ -112,7 +120,7 @@ fn build_via_gateway(cfg: &Value, c: &Value, proto: &str) -> Result<String, Stri
     let port = free_local_port().map_err(|e| e.to_string())?;
     let client = |cc: &Value| {
         if proto == PROTOCOL_RDP {
-            rdp::build_rdp_command(cc, lo, &env)
+            rdp_command(cc, lo, &env)
         } else {
             vnc::build_vnc_command(cc, lo, &vnc::which_in_path)
         }

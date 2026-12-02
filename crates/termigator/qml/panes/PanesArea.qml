@@ -493,9 +493,16 @@ FocusScope {
         return fresh;
     }
 
+    // Windows: a remote desktop in a tab (the RDP control, RdpSession) stays in the main window — moved
+    // into another top-level it keeps its old frame, refuses display updates and shows a corner of
+    // the desktop (BACKLOG R12, to be fixed for 0.7.0).
+    function canDetach(tab) {
+        return !(tab && tab.session && typeof tab.session.setShown === "function");
+    }
+
     function detachTab(tab) {
         const v = viewOf(tab);
-        if (!v)
+        if (!v || !canDetach(tab))
             return;
         pendingWindowSize = Qt.size(Math.max(480, v.width), Math.max(320, v.height));
         syncSizes();
@@ -779,6 +786,7 @@ FocusScope {
         return out.concat(["-", {
                 "text": qsTr("Detach to window"),
                 "icon": "window-new",
+                "enabled": canDetach(tab),
                 "fn": () => detachTab(tab)
             }, {
                 "text": qsTr("Split right"),
@@ -799,7 +807,7 @@ FocusScope {
     function shellMenuEntries() {
         const out = [{
                 "text": qsTr("Local shell"),
-                "icon": "utilities-terminal",
+                "icon": shell.controller.themeIconName("utilities-terminal"),
                 "fn": () => newLocalShell("")
             }];
         // Linux: /etc/shells when there is a choice; Windows: cmd, PowerShell and WSL always, the

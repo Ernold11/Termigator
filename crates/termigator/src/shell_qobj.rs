@@ -239,6 +239,12 @@ pub mod qobject {
         #[qinvokable]
         fn dialog_size(self: &AppController, name: &QString) -> QSize;
 
+        /// The theme icon for `names` (`a|b`, first found) as the menus get it: the `-symbolic`
+        /// variant under styles that tint icons one colour (FluentWinUI3), so a coloured app icon
+        /// does not turn into a filled square.
+        #[qinvokable]
+        fn theme_icon_name(self: &AppController, names: &QString) -> QString;
+
         /// Stores a dialog size; written with the next save of the config.
         #[qinvokable]
         fn set_dialog_size(self: &AppController, name: &QString, width: i32, height: i32);
@@ -666,6 +672,10 @@ impl qobject::AppController {
 
     fn clear_quick_history(&self) {
         with_app(|app| quick_history::clear(&mut app.cfg));
+    }
+
+    fn theme_icon_name(&self, names: &QString) -> QString {
+        qobject::theme_icon(names)
     }
 
     fn dialog_size(&self, name: &QString) -> QSize {

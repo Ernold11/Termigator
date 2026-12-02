@@ -273,10 +273,22 @@ FocusScope {
                                 width: Kirigami.Units.iconSizes.small + 2 * padding
                                 height: width
                                 icon.name: "window-close-symbolic" // the QTabBar close button, not the "Close tab" action icon
+                                icon.width: Kirigami.Units.iconSizes.small
+                                icon.height: Kirigami.Units.iconSizes.small
                                 display: QQC2.AbstractButton.IconOnly
                                 flat: true
                                 focusPolicy: Qt.NoFocus
+                                // Each side by name: FluentWinUI3 sets its own left/right padding,
+                                // which beats `padding` and left no room for the icon (a blank button).
                                 padding: 1
+                                leftPadding: 1
+                                rightPadding: 1
+                                topPadding: 1
+                                bottomPadding: 1
+                                leftInset: 0
+                                rightInset: 0
+                                topInset: 0
+                                bottomInset: 0
                                 Accessible.name: qsTr("Close tab")
                                 // Later: closing destroys this delegate.
                                 onClicked: Qt.callLater(view.area.closeTab, button.tab)
@@ -392,7 +404,7 @@ FocusScope {
             visible: view.paneId >= 0
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.smallSpacing
-            icon.name: "utilities-terminal"
+            icon.name: view.area.shell.controller.themeIconName("utilities-terminal")
             text: qsTr("New local shell")
             onClicked: {
                 view.area.setActive(view.paneId);

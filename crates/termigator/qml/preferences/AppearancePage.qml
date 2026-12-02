@@ -24,6 +24,8 @@ PrefPage {
     required property var styles
     required property string runningStyle
     required property string runningTheme
+    // The windows have an alpha channel now (PreferencesController.alphaWindows).
+    required property bool runningAlpha
     // The PreferencesDialog (Restart now applies and closes it).
     required property var dialog
     readonly property string chosenStyle: prefsWindow?.draft?.quick_style ?? ""
@@ -32,7 +34,10 @@ PrefPage {
     readonly property bool styleChanged: page.styles.indexOf(page.chosenStyle) >= 0 && page.chosenStyle.toLowerCase() !== page.runningStyle.toLowerCase()
     // Other styles show Qt's own icons, which keep the old icon theme until a restart.
     // Apply / OK then asks whether to restart now (ShellWindow.askRestart).
-    readonly property bool needsRestart: styleChanged || themeNeedsRestart
+    readonly property bool needsRestart: styleChanged || themeNeedsRestart || opacityNeedsRestart
+    // Windows: see-through needs alpha windows, which are only made when it is on at start (an
+    // alpha window lets the desktop show through a remote desktop in a tab).
+    readonly property bool opacityNeedsRestart: page.windows && ((page.prefsWindow?.draft?.background_opacity ?? 100) < 100) !== page.runningAlpha
     readonly property bool themeNeedsRestart: page.runningStyle !== "org.kde.desktop" && page.runningTheme !== "" && (page.dialog.draft?.ui_theme ?? page.runningTheme) !== page.runningTheme
 
     Kirigami.Separator {

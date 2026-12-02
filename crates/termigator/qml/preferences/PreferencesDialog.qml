@@ -23,6 +23,7 @@ PrefWindow {
     property var schemes: []
     property var styles: []
     property string runningStyle
+    property bool runningAlpha: true
     readonly property alias applyButton: applyButton
     readonly property alias okButton: okButton
     readonly property alias restoreButton: restoreButton
@@ -47,7 +48,7 @@ PrefWindow {
         dirty = false;
         applied();
         // A new interface style (or Colours with another style): offer the restart, once per choice.
-        const choice = draft.quick_style + "/" + draft.ui_theme;
+        const choice = draft.quick_style + "/" + draft.ui_theme + "/" + ((draft.background_opacity ?? 100) < 100);
         if (appearancePage.needsRestart && shell.restartAskedFor !== choice) {
             shell.restartAskedFor = choice;
             Qt.callLater(shell.askRestart);
@@ -104,6 +105,7 @@ PrefWindow {
         schemes = prefs.colorSchemes();
         styles = prefs.quickStyles();
         runningStyle = prefs.runningStyle();
+        runningAlpha = prefs.alphaWindows();
         reload();
         if (shell.runningTheme === "")
             shell.runningTheme = draft.ui_theme;
@@ -235,6 +237,7 @@ PrefWindow {
                     styles: dlg.styles
                     runningStyle: dlg.runningStyle
                     runningTheme: dlg.shell.runningTheme
+                    runningAlpha: dlg.runningAlpha
                     dialog: dlg
                 }
                 TerminalPage {}

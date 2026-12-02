@@ -1,5 +1,6 @@
 #include "termigator/src/rdp_native.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QHash>
 #include <QtCore/QLoggingCategory>
 
@@ -271,6 +272,7 @@ public:
     std::function<void()> onFocusIn;
 
 protected:
+
     void resizeEvent(QResizeEvent *event) override
     {
         QWindow::resizeEvent(event);
@@ -322,7 +324,11 @@ struct RdpSession::Private
 
     bool fixedSize = false;
     bool loggedIn = false;
+    // OnConnected came: a server that never sends LoginComplete (xrdp) still follows the tab, from the
+    // next resize on (a Windows host is left to finish its logon first).
+    bool connected = false;
     bool closing = false;
+    QElapsedTimer keysGiven; // when the keyboard last went into the control (focusControl)
     QVariantMap sent;    // the geometry the session has
     QVariantMap pending; // the tab's newest geometry
 
@@ -609,6 +615,7 @@ void RdpSession::Private::layout()
         return;
     RECT rc{};
     GetClientRect(hostHwnd(), &rc);
+    qCDebug(lcRdp) << "layout" << rc.right - rc.left << "x" << rc.bottom - rc.top;
     inPlace->SetObjectRects(&rc, &rc);
 }
 
@@ -616,9 +623,16 @@ void RdpSession::Private::focusControl()
 {
     if (!inPlace)
         return;
+    // SetFocus into a window of another top-level activates that one: only while ours is in front
+    // (a tab just detached would otherwise pull the main window over its new window).
+    if (GetAncestor(hostHwnd(), GA_ROOT) != GetForegroundWindow())
+        return;
     HWND control = nullptr;
-    if (SUCCEEDED(inPlace->GetWindow(&control)) && control && !IsChild(control, GetFocus()))
+    if (SUCCEEDED(inPlace->GetWindow(&control)) && control && control != GetFocus() && !IsChild(control, GetFocus())) {
+        qCDebug(lcRdp) << "keys to the control";
+        keysGiven.start();
         SetFocus(control);
+    }
 }
 
 void RdpSession::Private::applySettings(const QVariantMap &s, const QString &password)
@@ -717,7 +731,7 @@ void RdpSession::Private::applySize(const QVariantMap &g)
 // 2012 R2 and newer hosts), else a reconnect at the new size.
 void RdpSession::Private::updateRemote()
 {
-    if (!loggedIn || fixedSize || pending.isEmpty() || pending == sent)
+    if (!(loggedIn || connected) || fixedSize || pending.isEmpty() || pending == sent)
         return;
     const auto n = [this](const char *key) { return pending.value(QLatin1StringView(key)).toUInt(); };
     const ulong width = n("width"), height = n("height");
@@ -762,23 +776,34 @@ QString RdpSession::Private::disconnectText(long reason)
 void RdpSession::Private::onEvent(DISPID id, DISPPARAMS *params)
 {
     const auto it = eventIds.constFind(id);
-    if (it == eventIds.constEnd())
+    if (it == eventIds.constEnd()) {
+        qCDebug(lcRdp) << "event" << id << "(not handled)";
         return;
+    }
+    qCDebug(lcRdp) << "event" << id << int(*it);
     switch (*it) {
     case Event::Connecting:
     case Event::AutoReconnecting:
         q->setState(Connecting);
         break;
     case Event::Connected:
-        break; // the transport only: Connected once logged in
+        // Shown from here on, as mstsc does: a server with a login screen of its own (xrdp, a
+        // Windows host without NLA) sends no LoginComplete until someone logs in on that screen,
+        // which the "Connecting…" overlay would otherwise hide for good.
+        qCInfo(lcRdp) << "connected";
+        connected = true;
+        q->setState(RdpSession::Connected);
+        break;
     case Event::LoginComplete:
     case Event::AutoReconnected:
+        qCInfo(lcRdp) << "logged in";
         loggedIn = true;
         q->setState(RdpSession::Connected);
         updateRemote(); // the tab may have changed size while connecting
         break;
     case Event::Disconnected: {
         loggedIn = false;
+        connected = false;
         const QString text = disconnectText(eventArg(params, 0));
         qCInfo(lcRdp) << "disconnected" << eventArg(params, 0) << text;
         if (closing) {
@@ -791,6 +816,7 @@ void RdpSession::Private::onEvent(DISPID id, DISPPARAMS *params)
     }
     case Event::FatalError:
         loggedIn = false;
+        connected = false;
         q->setState(Disconnected, RdpSession::tr("The Remote Desktop control failed (error %1).").arg(eventArg(params, 0)));
         break;
     case Event::FocusReleased:
@@ -830,6 +856,7 @@ void RdpSession::Private::teardown()
         site = nullptr;
     }
     loggedIn = false;
+    connected = false;
     eventIds.clear();
 }
 
@@ -887,6 +914,7 @@ void RdpSession::resize(const QVariantMap &geometry)
     if (geometry.isEmpty())
         return;
     d->pending = geometry;
+    d->layout(); // the host may have moved to another window (detach) without a resize of its own
     d->updateRemote();
 }
 
@@ -895,12 +923,31 @@ void RdpSession::setFocused(bool focused)
     const HWND host = d->hostHwnd();
     if (!host || !d->ole)
         return;
+    qCDebug(lcRdp) << "setFocused" << focused;
     if (focused) {
         d->focusControl();
     } else if (IsChild(host, GetFocus())) {
+        // Qt reports the container losing focus when the keys move into the control's own
+        // (non-Qt) window: that echo of focusControl() is no reason to take them back, and doing
+        // so bounced the focus between the two for good (the app stopped responding).
+        if (d->keysGiven.isValid() && d->keysGiven.elapsed() < 500)
+            return;
         // Back to the Qt window: its keys must not keep going to the remote desktop.
         SetFocus(GetAncestor(host, GA_ROOT));
     }
+}
+
+void RdpSession::setShown(bool shown)
+{
+    const HWND host = d->hostHwnd();
+    if (!host)
+        return;
+    qCDebug(lcRdp) << "shown" << shown;
+    if (!shown && IsChild(host, GetFocus()))
+        SetFocus(GetAncestor(host, GA_ROOT)); // no keys into a hidden desktop
+    ShowWindow(host, shown ? SW_SHOWNA : SW_HIDE);
+    if (shown)
+        d->layout();
 }
 
 void RdpSession::close()
@@ -944,6 +991,10 @@ void RdpSession::resize(const QVariantMap &)
 }
 
 void RdpSession::setFocused(bool)
+{
+}
+
+void RdpSession::setShown(bool)
 {
 }
 

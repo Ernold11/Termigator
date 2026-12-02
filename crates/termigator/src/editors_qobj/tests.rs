@@ -186,7 +186,7 @@ fn rdp_redirection_round_trip() {
     let initial = json!({
         "label": "w", "protocol": "rdp", "host": "h", "clipboard": false, "sound": true, "microphone": true,
         "home_drive": true, "multimon": true, "dynamic_resolution": true, "shared_folders": ["/srv", "~/x"],
-        "gateway": "gw:443", "gateway_user": "g", "gateway_domain": "D",
+        "gateway": "gw:443", "gateway_user": "g", "gateway_domain": "D", "rdp_in_tab": false,
     });
     assert_has_all(&save(Kind::Rdp, &initial, |_| {}), &initial);
     let plain = save(
@@ -194,7 +194,13 @@ fn rdp_redirection_round_trip() {
         &json!({"label": "w", "protocol": "rdp", "host": "h"}),
         |_| {},
     );
-    for k in ["clipboard", "sound", "shared_folders", "gateway"] {
+    for k in [
+        "clipboard",
+        "sound",
+        "shared_folders",
+        "gateway",
+        "rdp_in_tab",
+    ] {
         assert!(plain.get(k).is_none(), "{k}");
     }
 }

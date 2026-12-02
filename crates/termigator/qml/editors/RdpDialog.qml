@@ -27,6 +27,7 @@ EditorDialog {
         resolution.setText(f.resolution);
         fullscreen.checked = f.fullscreen;
         multimon.checked = f.multimon;
+        inTab.checked = f.inTab;
         dynamicRes.checked = f.dynamicRes;
         clipboard.checked = f.clipboard;
         sound.checked = f.sound;
@@ -59,6 +60,7 @@ EditorDialog {
             "resolution": resolution.text,
             "fullscreen": fullscreen.checked,
             "multimon": multimon.checked,
+            "inTab": inTab.checked,
             "dynamicRes": dynamicRes.checked,
             "clipboard": clipboard.checked,
             "sound": sound.checked,
@@ -210,6 +212,14 @@ EditorDialog {
                 id: multimon
 
                 text: qsTr("Use all monitors")
+            }
+            EdCheck {
+                id: inTab
+
+                // Windows only: elsewhere RDP always opens in the FreeRDP client's own window.
+                visible: Qt.platform.os === "windows"
+                text: qsTr("Open in a tab")
+                tip: qsTr("Off: the session opens in its own Remote Desktop Connection window (mstsc). Full screen, all monitors and shared drives always do.")
             }
             EdCheck {
                 id: dynamicRes

@@ -53,6 +53,9 @@ public:
     Q_INVOKABLE void resize(const QVariantMap &geometry);
     // Keyboard focus into the remote desktop (true) or back to the Qt window (false).
     Q_INVOKABLE void setFocused(bool focused);
+    // Shows or hides the control's window itself: hiding the WindowContainer leaves a native
+    // window on screen, above any popup or dialog of the scene.
+    Q_INVOKABLE void setShown(bool shown);
     // Disconnects; `closed` follows once the control is gone (at once when not connected).
     Q_INVOKABLE void close();
 

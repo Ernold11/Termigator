@@ -133,6 +133,11 @@ pub mod qobject {
         #[qinvokable]
         fn running_style(self: &PreferencesController) -> QString;
 
+        /// This process's windows have an alpha channel (on Windows only with a see-through
+        /// terminal at start: changing that needs a restart there).
+        #[qinvokable]
+        fn alpha_windows(self: &PreferencesController) -> bool;
+
         /// The local shells of this machine, `[{id, label, available}]`, for the Windows choice
         /// of the default shell.
         #[qinvokable]
@@ -197,6 +202,10 @@ impl qobject::PreferencesController {
 
     fn running_style(&self) -> QString {
         cxx_qt_lib::QQuickStyle::name()
+    }
+
+    fn alpha_windows(&self) -> bool {
+        crate::alpha_windows()
     }
 
     fn local_shells(&self) -> QString {

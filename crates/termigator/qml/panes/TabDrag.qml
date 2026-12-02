@@ -208,7 +208,8 @@ Item {
 
     // A DropArea (the area's or a detached window's, `host`) met the drag: only our own tab.
     function tabDragEntered(drag, host) {
-        const ok = tabDrag !== null && tabDrag.system && drag.getDataAsString(area.tabMime) === area.controller.pid() + ":" + tabDrag.tab.tabId;
+        const ok = tabDrag !== null && tabDrag.system && drag.getDataAsString(area.tabMime) === area.controller.pid() + ":" + tabDrag.tab.tabId
+            && (host.windowId === undefined || host.windowId <= 0 || area.canDetach(tabDrag.tab)); // no RDP into a detached window
         if (ok)
             updateTabDrag(Qt.point(drag.x, drag.y), host);
         return ok;

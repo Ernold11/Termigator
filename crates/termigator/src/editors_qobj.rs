@@ -510,6 +510,7 @@ pub fn prepare(
                     "credential": sx(e, "credential"), "domain": sx(e, "domain"),
                     "sshGateway": sx(e, "ssh_gateway"),
                     "clipboard": !matches!(e.and_then(|x| x.get("clipboard")), Some(Value::Bool(false))),
+                    "inTab": !matches!(e.and_then(|x| x.get("rdp_in_tab")), Some(Value::Bool(false))),
                     "sound": is_true(e, "sound"), "microphone": is_true(e, "microphone"),
                     "homeDrive": is_true(e, "home_drive"), "multimon": is_true(e, "multimon"),
                     "dynamicRes": is_true(e, "dynamic_resolution"),
@@ -1048,6 +1049,10 @@ fn build_rdp(out: &mut Dict, initial: Option<&Value>, form: &J) {
     // The clipboard is on unless switched off — only "off" is worth storing.
     if !fb(form, "clipboard") {
         out.set("clipboard", Value::Bool(false));
+    }
+    // Windows: in a tab unless switched off (a form without the field keeps the default).
+    if form.get("inTab") == Some(&J::Bool(false)) {
+        out.set("rdp_in_tab", Value::Bool(false));
     }
     for (key, field) in [
         ("sound", "sound"),

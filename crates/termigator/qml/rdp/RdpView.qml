@@ -30,6 +30,8 @@ FocusScope {
     readonly property int resizeDelay: 300
     property bool covered: false
     readonly property bool showRemote: visible && !minimized && !covered && area.tabDrag === null && rdpState === RdpSession.Connected
+    onShowRemoteChanged: if (session)
+        session.setShown(showRemote)
 
     // The session's geometry for this view's size now, or null when there is nothing to show.
     function geometry() {
@@ -83,21 +85,14 @@ FocusScope {
         onTriggered: view.pushGeometry()
     }
 
-    // Popups move and animate while open: checked while the overlay has any.
+    // Popups open, move and animate: checked all the time a remote desktop can be on screen (the
+    // native window would hide a popup of the scene, so it is hidden instead).
     Timer {
-        interval: 200
+        interval: 150
         repeat: true
-        running: view.visible && QQC2.Overlay.overlay !== null && QQC2.Overlay.overlay.children.length > 0
+        running: view.visible && view.rdpState === RdpSession.Connected
         onTriggered: view.updateCovered()
         onRunningChanged: view.updateCovered()
-    }
-
-    Connections {
-        target: QQC2.Overlay.overlay
-
-        function onChildrenChanged() {
-            view.updateCovered();
-        }
     }
 
     Connections {
