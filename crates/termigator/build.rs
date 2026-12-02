@@ -130,6 +130,8 @@ const QML_FILES: &[&str] = &[
     "qml/files/FilesAuthCheck.qml",
     "qml/files/FilesFollowCheck.qml",
     "qml/files/LocalCwdCheck.qml",
+    "qml/rdp/RdpHost.qml",
+    "qml/rdp/RdpView.qml",
     "qml/import/ImportHost.qml",
     "qml/import/ImportSmoke.qml",
 ];
@@ -163,6 +165,8 @@ fn main() {
         .cpp_file("src/session_native.cpp")
         .cpp_file("src/update_native.h")
         .cpp_file("src/update_native.cpp")
+        .cpp_file("src/rdp_native.h")
+        .cpp_file("src/rdp_native.cpp")
         .qt_module("Quick")
         .qt_module("Widgets")
         // Update downloads (update_native.cpp); QtQml's XMLHttpRequest uses it already.
@@ -213,6 +217,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-lib=user32");
         println!("cargo:rustc-link-lib=advapi32"); // RegGetValueW
+        // The Remote Desktop control in RDP tabs (rdp_native.cpp): COM, OLE, automation, IIDs.
+        for lib in ["ole32", "oleaut32", "uuid"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
     }
     let kf6 = std::env::var("KF6_INCLUDE_DIR").unwrap_or_else(|_| match &craft_root {
         Some(root) => root.join("include").join("KF6").display().to_string(),

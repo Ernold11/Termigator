@@ -7,8 +7,9 @@ mod common;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::proto::rdp::{
-    RDP_CLIENT_CANDIDATES, build_rdp_command, clipboard_rdp_command, rdp_password_env,
-    resolution_setting_is_valid, resolve_rdp_client, with_default_geometry,
+    EmbeddedRdp, RDP_CLIENT_CANDIDATES, SessionGeometry, build_rdp_command, clipboard_rdp_command,
+    embed_blocker, embedded_rdp, rdp_password_env, resolution_setting_is_valid, resolve_rdp_client,
+    session_geometry, with_default_geometry,
 };
 use termigator_core::proto::ssh::Env;
 
@@ -253,19 +254,31 @@ fn injection_guards() {
 }
 
 #[test]
-fn the_start_size_is_the_screen_unless_the_host_or_settings_say_otherwise() {
+fn the_start_size_is_the_pane_unless_the_host_or_settings_say_otherwise() {
     let host = map(&[("host", s("h"))]);
     let get = |c: &Value, k: &str| c.get(k).cloned();
-    // Default: the screen the window is on.
-    let got = with_default_geometry(&host, &Value::Null, Some("2560x1440"));
-    assert_eq!(get(&got, "resolution"), Some(s("2560x1440")));
-    // Without a known screen nothing is set: the client chooses.
-    assert_eq!(with_default_geometry(&host, &Value::Null, None), host);
-    // The program-wide setting: full screen, a fixed size, or "" for the client's default.
+    let (screen, pane) = (Some("2560x1440"), Some("1700x900"));
+    // Default: the pane the tab opens in.
+    let got = with_default_geometry(&host, &Value::Null, screen, pane);
+    assert_eq!(get(&got, "resolution"), Some(s("1700x900")));
+    // Without a known pane nothing is set: the client chooses.
+    assert_eq!(
+        with_default_geometry(&host, &Value::Null, screen, None),
+        host
+    );
+    // The program-wide setting: the screen, full screen, a fixed size, or "" for the client's default.
+    let whole = map(&[("rdp_resolution", s("screen"))]);
+    assert_eq!(
+        get(
+            &with_default_geometry(&host, &whole, screen, pane),
+            "resolution"
+        ),
+        Some(s("2560x1440"))
+    );
     let full = map(&[("rdp_resolution", s("fullscreen"))]);
     assert_eq!(
         get(
-            &with_default_geometry(&host, &full, Some("2560x1440")),
+            &with_default_geometry(&host, &full, screen, pane),
             "fullscreen"
         ),
         Some(Value::Bool(true))
@@ -273,31 +286,156 @@ fn the_start_size_is_the_screen_unless_the_host_or_settings_say_otherwise() {
     let fixed = map(&[("rdp_resolution", s(" 1600X900 "))]);
     assert_eq!(
         get(
-            &with_default_geometry(&host, &fixed, Some("2560x1440")),
+            &with_default_geometry(&host, &fixed, screen, pane),
             "resolution"
         ),
         Some(s("1600x900"))
     );
     let none = map(&[("rdp_resolution", s(""))]);
-    assert_eq!(with_default_geometry(&host, &none, Some("2560x1440")), host);
+    assert_eq!(with_default_geometry(&host, &none, screen, pane), host);
     // A host's own choice always wins.
     let own = map(&[("host", s("h")), ("resolution", s("1280x720"))]);
-    assert_eq!(
-        with_default_geometry(&own, &Value::Null, Some("2560x1440")),
-        own
-    );
+    assert_eq!(with_default_geometry(&own, &Value::Null, screen, pane), own);
     let fs = map(&[("host", s("h")), ("fullscreen", Value::Bool(true))]);
-    assert_eq!(with_default_geometry(&fs, &fixed, Some("2560x1440")), fs);
-    // A bad setting does not break the connection.
+    assert_eq!(with_default_geometry(&fs, &fixed, screen, pane), fs);
+    // A bad setting or a measured size that is no size does not break the connection.
     let bad = map(&[("rdp_resolution", s("huge"))]);
-    assert_eq!(with_default_geometry(&host, &bad, Some("2560x1440")), host);
-    assert!(resolution_setting_is_valid("1920x1080") && resolution_setting_is_valid("screen"));
+    assert_eq!(with_default_geometry(&host, &bad, screen, pane), host);
+    assert_eq!(
+        with_default_geometry(&host, &Value::Null, screen, Some("0x0")),
+        host
+    );
+    for ok in ["1920x1080", "pane", "screen", "fullscreen", ""] {
+        assert!(resolution_setting_is_valid(ok), "{ok}");
+    }
     assert!(!resolution_setting_is_valid("huge") && !resolution_setting_is_valid("12x12"));
     // And the command line carries the result.
     let launch = map(&[("rdp_client", s("xfreerdp"))]);
-    let got = with_default_geometry(&host, &Value::Null, Some("1920x1080"));
+    let got = with_default_geometry(&host, &Value::Null, None, Some("1920x1080"));
     let line = build_rdp_command(&got, &launch, &env(&["xfreerdp"])).expect("command");
     assert!(line.contains("/size:1920x1080"), "{line}");
+}
+
+#[test]
+fn embedded_settings_follow_the_rdp_file_rules() {
+    let c = map(&[
+        ("host", s(" win.lan ")),
+        ("port", Value::Int(3390)),
+        ("user", s("ann")),
+        ("domain", s("CORP")),
+        ("clipboard", Value::Bool(false)),
+        ("sound", Value::Bool(true)),
+        ("gateway", s("gw.corp")),
+        ("gateway_user", s("gwu")),
+    ]);
+    assert_eq!(
+        embedded_rdp(&c, true).expect("settings"),
+        EmbeddedRdp {
+            server: "win.lan".into(),
+            port: 3390,
+            user: "ann".into(),
+            domain: "CORP".into(),
+            fixed_size: None,
+            clipboard: Some(false),
+            sound: true,
+            microphone: false,
+            gateway: "gw.corp".into(),
+            gateway_user: "gwu".into(),
+            gateway_domain: String::new(),
+        }
+    );
+    let sized = map(&[("host", s("h")), ("resolution", s("1600x900"))]);
+    assert_eq!(
+        embedded_rdp(&sized, false).expect("settings").fixed_size,
+        Some((1600, 900))
+    );
+    let err =
+        |pairs: &[(&str, Value)], pw: bool| embedded_rdp(&map(pairs), pw).expect_err("refused");
+    assert!(err(&[("host", s(""))], false).contains("Host"));
+    assert!(err(&[("host", s("h"))], true).contains("user"));
+    assert!(err(&[("host", s("h")), ("ssh_gateway", s("jump"))], false).contains("SSH gateway"));
+    assert!(
+        err(
+            &[("host", s("h")), ("extra_rdp_args", s("/cert:ignore"))],
+            false
+        )
+        .contains("FreeRDP")
+    );
+    assert!(err(&[("host", s("h")), ("resolution", s("big"))], false).contains("1920x1080"));
+    assert!(err(&[("host", s("h")), ("gateway_user", s("a\nb"))], false).contains("one line"));
+    assert!(err(&[("host", s("h")), ("port", Value::Int(0))], false).contains("Port"));
+}
+
+#[test]
+fn what_keeps_rdp_in_its_own_window() {
+    let blocked = |pairs: &[(&str, Value)]| embed_blocker(&map(pairs));
+    assert_eq!(blocked(&[("host", s("h"))]), None);
+    assert_eq!(
+        blocked(&[("fullscreen", Value::Bool(true))]),
+        Some("full screen")
+    );
+    assert_eq!(
+        blocked(&[("multimon", Value::Bool(true))]),
+        Some("all monitors")
+    );
+    assert_eq!(
+        blocked(&[("home_drive", Value::Bool(true))]),
+        Some("shared drives")
+    );
+    assert_eq!(
+        blocked(&[("shared_folders", Value::Seq(vec![s("D:\\data")]))]),
+        Some("shared drives")
+    );
+    assert_eq!(blocked(&[("shared_folders", s("  "))]), None);
+}
+
+#[test]
+fn the_remote_desktop_fits_the_tab() {
+    let g = session_geometry(1601.4, 899.6, 1.0).expect("geometry");
+    assert_eq!(
+        g,
+        SessionGeometry {
+            width: 1600, // even
+            height: 900,
+            physical_width: 423,
+            physical_height: 238,
+            desktop_scale: 100,
+            device_scale: 100,
+        }
+    );
+    // Within the protocol's limits.
+    let tiny = session_geometry(50.0, 10.0, 1.0).expect("geometry");
+    assert_eq!((tiny.width, tiny.height), (200, 200));
+    let huge = session_geometry(20_000.0, 9_000.0, 1.0).expect("geometry");
+    assert_eq!((huge.width, huge.height), (8192, 8192));
+    // DPI: the desktop scale follows the ratio, the device scale takes the nearest step.
+    for (ratio, desktop, device) in [
+        (1.25, 125, 140),
+        (1.5, 150, 140),
+        (1.75, 175, 180),
+        (2.0, 200, 180),
+        (7.0, 500, 180),
+        (0.5, 100, 100),
+    ] {
+        let g = session_geometry(1000.0, 1000.0, ratio).expect("geometry");
+        assert_eq!(
+            (g.desktop_scale, g.device_scale),
+            (desktop, device),
+            "{ratio}"
+        );
+    }
+    // Same physical size at 200 %: twice the pixels.
+    let hi = session_geometry(3200.0, 1800.0, 2.0).expect("geometry");
+    assert_eq!((hi.physical_width, hi.physical_height), (423, 238));
+    // Hidden or minimised (no area), or a broken ratio: nothing to send.
+    for (w, h, r) in [
+        (0.0, 900.0, 1.0),
+        (1600.0, -1.0, 1.0),
+        (1600.0, 900.0, 0.0),
+        (1600.0, 900.0, f64::NAN),
+    ] {
+        assert_eq!(session_geometry(w, h, r), None, "{w}x{h}@{r}");
+    }
 }
 
 /// The env pairs with their secret values shown, for exact comparison.

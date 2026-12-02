@@ -62,6 +62,11 @@ FocusScope {
             views[id].visible = currentTab !== null && Number(id) === currentTab.tabId;
     }
 
+    // The size a tab's view gets here (the RDP start size).
+    function contentSize() {
+        return Qt.size(stack.width, stack.height);
+    }
+
     function focusCurrent() {
         const v = currentTab ? views[currentTab.tabId] : null;
         if (v)

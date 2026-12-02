@@ -38,10 +38,10 @@ PrefPage {
     PrefCombo {
         key: "rdp_resolution"
         freeText: true
-        model: ["screen", "fullscreen", "1920x1080", "2560x1440", "1600x900", "1366x768", "1280x720"]
+        model: ["pane", "screen", "fullscreen", "1920x1080", "2560x1440", "1600x900", "1366x768", "1280x720"]
         placeholder: qsTr("client default")
         Kirigami.FormData.label: qsTr("RDP window size:")
-        QQC2.ToolTip.text: qsTr("The size a remote desktop starts with: the screen, full screen, or WxH such as 1920x1080. A host's own size (its RDP editor) wins.")
+        QQC2.ToolTip.text: qsTr("The size a remote desktop starts with: the pane it opens in, the screen, full screen, or WxH such as 1920x1080. A host's own size (its RDP editor) wins. On Windows an RDP tab then follows its pane.")
         QQC2.ToolTip.visible: hovered
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
     }

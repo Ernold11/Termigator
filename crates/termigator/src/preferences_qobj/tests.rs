@@ -121,10 +121,10 @@ fn apply_after_load_moves_nothing_that_was_set() {
 }
 
 #[test]
-fn rdp_start_size_defaults_to_the_screen_and_is_only_stored_when_chosen() {
+fn rdp_start_size_defaults_to_the_pane_and_is_only_stored_when_chosen() {
     let mut c = cfg("{}");
     let mut draft = page_values(&c);
-    assert_eq!(draft["rdp_resolution"], "screen");
+    assert_eq!(draft["rdp_resolution"], "pane");
     // One line per host until asked otherwise; the choice is stored and read back.
     assert_eq!(draft["host_list_detailed"], false);
     draft["host_list_detailed"] = json!(true);
@@ -141,6 +141,7 @@ fn rdp_start_size_defaults_to_the_screen_and_is_only_stored_when_chosen() {
     // A fixed size, full screen, the client's own default (empty) are all kept.
     for (typed, stored) in [
         (" 1920X1080 ", "1920x1080"),
+        ("screen", "screen"),
         ("fullscreen", "fullscreen"),
         ("", ""),
     ] {
@@ -158,7 +159,7 @@ fn rdp_start_size_defaults_to_the_screen_and_is_only_stored_when_chosen() {
     apply_values(&mut c, &draft);
     assert_eq!(
         c.get("launch").and_then(|l| l.get("rdp_resolution")),
-        Some(&Value::Str("screen".to_owned()))
+        Some(&Value::Str("pane".to_owned()))
     );
 }
 

@@ -252,21 +252,27 @@ fn append_extras(conn: &Value, argv: &mut Vec<String>, home: Option<&str>) -> Re
     Ok(())
 }
 
-/// `launch.rdp_resolution` when unset: the size of the screen the window is on.
-pub const RDP_RESOLUTION_DEFAULT: &str = "screen";
+/// `launch.rdp_resolution` when unset: the size of the pane the tab opens in.
+pub const RDP_RESOLUTION_DEFAULT: &str = "pane";
 
 /// Whether `text` is a usable `launch.rdp_resolution` / host `resolution`: empty (the client's own
-/// default), `screen`, `fullscreen` or `WxH`.
+/// default), `pane`, `screen`, `fullscreen` or `WxH`.
 pub fn resolution_setting_is_valid(text: &str) -> bool {
-    matches!(text, "" | "screen" | "fullscreen")
+    matches!(text, "" | "pane" | "screen" | "fullscreen")
         || Regex::new(r"^\d{3,5}x\d{3,5}$").is_ok_and(|re| re.is_match(text))
 }
 
-/// `conn` with the program-wide start size applied (`launch.rdp_resolution`, default `screen`),
-/// unless the host chose its own (`fullscreen` or a `resolution`). `screen` is the `WxH` of the
-/// display the window is on; without it nothing is set and the client picks. Pure, so the
-/// FreeRDP line and the Windows `.rdp` file both see the result.
-pub fn with_default_geometry(conn: &Value, launch: &Value, screen: Option<&str>) -> Value {
+/// `conn` with the program-wide start size applied (`launch.rdp_resolution`, default `pane`),
+/// unless the host chose its own (`fullscreen` or a `resolution`). `pane` is the `WxH` of the pane
+/// the tab opens in, `screen` that of the display the window is on; without the size nothing is
+/// set and the client picks. Pure, so the FreeRDP line and the Windows `.rdp` file both see the
+/// result.
+pub fn with_default_geometry(
+    conn: &Value,
+    launch: &Value,
+    screen: Option<&str>,
+    pane: Option<&str>,
+) -> Value {
     if is_true(conn.get("fullscreen")) || !text_stripped(conn.get("resolution")).is_empty() {
         return conn.clone();
     }
@@ -274,16 +280,23 @@ pub fn with_default_geometry(conn: &Value, launch: &Value, screen: Option<&str>)
         None | Some(Value::Null) => RDP_RESOLUTION_DEFAULT.to_owned(),
         Some(v) => value_str(v).trim().to_lowercase(),
     };
-    let (key, value) = match setting.as_str() {
-        "screen" => match screen.filter(|s| resolution_setting_is_valid(s) && !s.is_empty()) {
-            Some(size) => ("resolution", Value::Str(size.to_owned())),
-            None => return conn.clone(),
-        },
-        "fullscreen" => ("fullscreen", Value::Bool(true)),
+    let measured = |size: Option<&str>| {
+        size.filter(|s| {
+            !s.is_empty() && Regex::new(r"^\d{3,5}x\d{3,5}$").is_ok_and(|re| re.is_match(s))
+        })
+        .map(|s| ("resolution", Value::Str(s.to_owned())))
+    };
+    let picked = match setting.as_str() {
+        "pane" => measured(pane),
+        "screen" => measured(screen),
+        "fullscreen" => Some(("fullscreen", Value::Bool(true))),
         size if resolution_setting_is_valid(size) && !size.is_empty() => {
-            ("resolution", Value::Str(size.to_owned()))
+            Some(("resolution", Value::Str(size.to_owned())))
         }
-        _ => return conn.clone(),
+        _ => None,
+    };
+    let Some((key, value)) = picked else {
+        return conn.clone();
     };
     let mut out = conn.clone();
     if let Value::Map(pairs) = &mut out {
@@ -376,28 +389,30 @@ pub fn build_rdp_command(conn: &Value, launch: &Value, env: &Env) -> Result<Stri
     Ok(shell::join(&argv))
 }
 
-/// Windows: the `.rdp` file `mstsc.exe` opens for `conn` (there is no FreeRDP). `password_blob`
-/// is the password encrypted for this user with DPAPI, hex (`password 51:b:`), or `None`: mstsc
-/// then asks for it itself. `home_drive` is the drive letter (`C:`) of the user's profile, for
-/// `home_drive`. Shared folders map to their drives (mstsc redirects drives, not folders).
-/// FreeRDP's own extra arguments and the SSH gateway have no `.rdp` form: refused, not ignored.
-pub fn rdp_file(
-    conn: &Value,
-    password_blob: Option<&str>,
-    home_drive: Option<&str>,
-) -> Result<String, String> {
+/// What the `.rdp` file and the embedded control (Windows) both need, checked the same way:
+/// one-line values, a valid port, nothing only FreeRDP can do.
+struct MstscTarget {
+    host: String,
+    port: i64,
+    user: String,
+    domain: String,
+    gateway: String,
+}
+
+/// One value per line: in a `.rdp` file a line break would start another setting.
+fn one_line(name: &str, v: &str) -> Result<(), String> {
+    if v.contains(['\r', '\n']) {
+        return Err(format!("{name} {}: must be one line", quote_repr(v)));
+    }
+    Ok(())
+}
+
+fn mstsc_target(conn: &Value) -> Result<MstscTarget, String> {
     let host = text_stripped(conn.get("host"));
     if host.is_empty() {
         return Err("Host is missing.".to_owned());
     }
-    // One value per line: a line break would start another setting.
-    let clean = |name: &str, v: &str| -> Result<(), String> {
-        if v.contains(['\r', '\n']) {
-            return Err(format!("{name} {}: must be one line", quote_repr(v)));
-        }
-        Ok(())
-    };
-    clean("host", &host)?;
+    one_line("host", &host)?;
     if conn
         .get("ssh_gateway")
         .is_some_and(|g| truthy(g) && !strip_space(&value_str(g)).is_empty())
@@ -411,15 +426,57 @@ pub fn rdp_file(
         );
     }
     let port = parse_port(conn, RDP_DEFAULT_PORT)?;
+    let user = text_stripped(conn.get("user"));
+    let domain = text_stripped(conn.get("domain"));
+    let gateway = text_stripped(conn.get("gateway"));
+    one_line("user", &user)?;
+    one_line("domain", &domain)?;
+    one_line("gateway", &gateway)?;
+    Ok(MstscTarget {
+        host,
+        port,
+        user,
+        domain,
+        gateway,
+    })
+}
+
+/// A host `resolution` as `(width, height)`; `Ok(None)` when unset.
+fn fixed_resolution(conn: &Value) -> Result<Option<(u32, u32)>, String> {
+    let resolution = text_stripped(conn.get("resolution"));
+    if resolution.is_empty() {
+        return Ok(None);
+    }
+    resolution
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+        .filter(|(w, h)| (100..=99_999).contains(w) && (100..=99_999).contains(h))
+        .map(Some)
+        .ok_or_else(|| "resolution must look like 1920x1080.".to_owned())
+}
+
+/// Windows: the `.rdp` file `mstsc.exe` opens for `conn` (there is no FreeRDP). `password_blob`
+/// is the password encrypted for this user with DPAPI, hex (`password 51:b:`), or `None`: mstsc
+/// then asks for it itself. `home_drive` is the drive letter (`C:`) of the user's profile, for
+/// `home_drive`. Shared folders map to their drives (mstsc redirects drives, not folders).
+/// FreeRDP's own extra arguments and the SSH gateway have no `.rdp` form: refused, not ignored.
+pub fn rdp_file(
+    conn: &Value,
+    password_blob: Option<&str>,
+    home_drive: Option<&str>,
+) -> Result<String, String> {
+    let MstscTarget {
+        host,
+        port,
+        user,
+        domain,
+        gateway: gw,
+    } = mstsc_target(conn)?;
     let mut lines = vec![if port == RDP_DEFAULT_PORT {
         format!("full address:s:{host}")
     } else {
         format!("full address:s:{host}:{port}")
     }];
-    let user = text_stripped(conn.get("user"));
-    let domain = text_stripped(conn.get("domain"));
-    clean("user", &user)?;
-    clean("domain", &domain)?;
     if !user.is_empty() {
         lines.push(if domain.is_empty() {
             format!("username:s:{user}")
@@ -438,15 +495,7 @@ pub fn rdp_file(
         lines.push("screen mode id:i:2".to_owned());
     } else {
         lines.push("screen mode id:i:1".to_owned());
-        let resolution = text_stripped(conn.get("resolution"));
-        if !resolution.is_empty() {
-            let size = resolution
-                .split_once('x')
-                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-                .filter(|(w, h)| (100..=99_999).contains(w) && (100..=99_999).contains(h));
-            let Some((w, h)) = size else {
-                return Err("resolution must look like 1920x1080.".to_owned());
-            };
+        if let Some((w, h)) = fixed_resolution(conn)? {
             lines.push(format!("desktopwidth:i:{w}"));
             lines.push(format!("desktopheight:i:{h}"));
         }
@@ -489,9 +538,7 @@ pub fn rdp_file(
     if is_true(conn.get("multimon")) {
         lines.push("use multimon:i:1".to_owned());
     }
-    let gw = text_stripped(conn.get("gateway"));
     if !gw.is_empty() {
-        clean("gateway", &gw)?;
         lines.push(format!("gatewayhostname:s:{gw}"));
         lines.push("gatewayusagemethod:i:1".to_owned());
         lines.push("gatewayprofileusagemethod:i:1".to_owned());
@@ -499,6 +546,122 @@ pub fn rdp_file(
     let mut out = lines.join("\r\n");
     out.push_str("\r\n");
     Ok(out)
+}
+
+/// Windows: an RDP session inside a tab, through the Remote Desktop ActiveX control (mstscax.dll,
+/// the engine of mstsc). The settings the control gets; the password travels separately.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedRdp {
+    pub server: String,
+    pub port: i64,
+    pub user: String,
+    pub domain: String,
+    /// A desktop size the host chose (`resolution`): kept and scaled into the tab. `None`: the
+    /// desktop follows the tab's size.
+    pub fixed_size: Option<(u32, u32)>,
+    /// `None`: the control's default (on).
+    pub clipboard: Option<bool>,
+    pub sound: bool,
+    pub microphone: bool,
+    pub gateway: String,
+    pub gateway_user: String,
+    pub gateway_domain: String,
+}
+
+/// Why `conn` opens in mstsc's own window instead of a tab, or `None`. Full screen and several
+/// monitors are mstsc's window by nature; shared drives need the control's non-scriptable drive
+/// list, which the tab does not drive yet (`RedirectDrives` alone would share every drive).
+pub fn embed_blocker(conn: &Value) -> Option<&'static str> {
+    if is_true(conn.get("fullscreen")) {
+        Some("full screen")
+    } else if is_true(conn.get("multimon")) {
+        Some("all monitors")
+    } else if is_true(conn.get("home_drive"))
+        || !shared_folders(conn.get("shared_folders")).is_empty()
+    {
+        Some("shared drives")
+    } else {
+        None
+    }
+}
+
+/// The settings of an embedded session (see [`EmbeddedRdp`]); the same checks as [`rdp_file`].
+/// `has_password`: a password goes with them (it then needs a user, as in the file).
+pub fn embedded_rdp(conn: &Value, has_password: bool) -> Result<EmbeddedRdp, String> {
+    let t = mstsc_target(conn)?;
+    if has_password && t.user.is_empty() {
+        return Err("Password is set but user is empty — set user as well.".to_owned());
+    }
+    let gateway_user = text_stripped(conn.get("gateway_user"));
+    let gateway_domain = text_stripped(conn.get("gateway_domain"));
+    one_line("gateway_user", &gateway_user)?;
+    one_line("gateway_domain", &gateway_domain)?;
+    Ok(EmbeddedRdp {
+        server: t.host,
+        port: t.port,
+        user: t.user,
+        domain: t.domain,
+        fixed_size: fixed_resolution(conn)?,
+        clipboard: match conn.get("clipboard") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        },
+        sound: is_true(conn.get("sound")),
+        microphone: is_true(conn.get("microphone")),
+        gateway: t.gateway,
+        gateway_user,
+        gateway_domain,
+    })
+}
+
+/// The remote desktop's size for a tab area, in the units the RDP display update takes
+/// (MS-RDPEDISP monitor layout, `IMsRdpClient9::UpdateSessionDisplaySettings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionGeometry {
+    /// Desktop size in pixels: 200..=8192 each, the width even.
+    pub width: u32,
+    pub height: u32,
+    /// The area's physical size in millimetres (at 96 dpi per scale step).
+    pub physical_width: u32,
+    pub physical_height: u32,
+    /// Percent: the desktop scale (100..=500) and the device scale (100, 140 or 180).
+    pub desktop_scale: u32,
+    pub device_scale: u32,
+}
+
+/// Smallest and largest desktop side the protocol accepts.
+pub const RDP_DESKTOP_MIN: u32 = 200;
+pub const RDP_DESKTOP_MAX: u32 = 8192;
+
+/// The [`SessionGeometry`] of an area `width` x `height` device pixels at device pixel ratio
+/// `ratio` (1.0 = 96 dpi). `None` for an area that is not there to show (zero or negative, as a
+/// hidden or minimised tab reports) or a ratio that is not a number.
+pub fn session_geometry(width: f64, height: f64, ratio: f64) -> Option<SessionGeometry> {
+    if !(width >= 1.0 && height >= 1.0 && ratio.is_finite() && ratio > 0.0) {
+        return None;
+    }
+    let side = |v: f64| {
+        // Clamped first, so the cast cannot overflow.
+        v.round()
+            .clamp(f64::from(RDP_DESKTOP_MIN), f64::from(RDP_DESKTOP_MAX)) as u32
+    };
+    let w = side(width) & !1; // the monitor layout refuses an odd width
+    let h = side(height);
+    let desktop_scale = (ratio * 100.0).round().clamp(100.0, 500.0) as u32;
+    let device_scale = match desktop_scale {
+        0..125 => 100,
+        125..175 => 140,
+        _ => 180,
+    };
+    let mm = |px: u32| (f64::from(px) * 25.4 / (96.0 * ratio)).round() as u32;
+    Some(SessionGeometry {
+        width: w,
+        height: h,
+        physical_width: mm(w),
+        physical_height: mm(h),
+        desktop_scale,
+        device_scale,
+    })
 }
 
 /// Extra environment for spawning a command from [`build_rdp_command`]: the pipeline reads the

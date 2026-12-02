@@ -16,9 +16,9 @@ use cxx_qt_lib::QString;
 use serde_json::{Value as J, json};
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::{
-    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_SSH, PROTOCOL_VNC, TERMINAL_EXTERNAL,
-    connection_protocol, default_terminal_from_cfg, normalize_terminal_mode, section, strip_space,
-    terminal_mode_for_entry, truthy, value_str,
+    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_SSH, PROTOCOL_VNC, TERMINAL_EMBEDDED,
+    TERMINAL_EXTERNAL, connection_protocol, default_terminal_from_cfg, normalize_terminal_mode,
+    section, strip_space, terminal_mode_for_entry, truthy, value_str,
 };
 use termigator_core::credentials::apply_credential;
 use termigator_core::hosttree::{entry_label, touch_recent};
@@ -30,7 +30,9 @@ use termigator_core::proc::external::spawn_external_terminal;
 use termigator_core::proto::gateway;
 use termigator_core::proto::konsole::external_terminal_argv;
 use termigator_core::proto::local_shell::{self, LocalShell};
-use termigator_core::proto::rdp::rdp_password_env;
+use termigator_core::proto::rdp::{
+    EmbeddedRdp, embed_blocker, embedded_rdp, rdp_password_env, with_default_geometry,
+};
 use termigator_core::proto::serial::serial_access_problem;
 use termigator_core::proto::ssh::{
     build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env, which,
@@ -171,15 +173,25 @@ pub mod qobject {
         ) -> QString;
 
         /// `openConnection` for a saved connection or favorite ([`super::connection_plan`]) as
-        /// JSON: `{files}`, `{stop, locked}` or `{inner, title, mode, error, env, notice, conn,
-        /// distro, recent}`; `recent`: it is now the newest Recent entry (not saved yet). `screen`: `WxH`
-        /// of the display the window is on (the RDP start size), "" when unknown.
+        /// JSON: `{files}`, `{stop, locked}`, `{inner, title, mode, error, env, notice, conn,
+        /// distro, recent}` or, Windows RDP in a tab, `{rdp, password, title, recent}`; `recent`:
+        /// it is now the newest Recent entry (not saved yet). `screen` / `pane`: `WxH` in device
+        /// pixels of the display the window is on and of the active pane (the RDP start size),
+        /// "" when unknown.
         #[qinvokable]
         fn connection_plan(
             self: &PanesController,
             entry_json: &QString,
             screen: &QString,
+            pane: &QString,
         ) -> QString;
+
+        /// The remote desktop for an RDP tab of `width` x `height` device pixels at `ratio`
+        /// ([`termigator_core::proto::rdp::session_geometry`]) as JSON `{width, height,
+        /// physicalWidth, physicalHeight, desktopScale, deviceScale}`, or `{}` when the tab shows
+        /// nothing (hidden, minimised).
+        #[qinvokable]
+        fn rdp_geometry(self: &PanesController, width: f64, height: f64, ratio: f64) -> QString;
 
         /// `_reopen_tab_record` for a restored connection tab: `{inner, env}`, `{}` = drop it.
         #[qinvokable]
@@ -377,28 +389,39 @@ impl qobject::PanesController {
         QString::from(err.as_str())
     }
 
-    fn connection_plan(&self, entry_json: &QString, screen: &QString) -> QString {
+    fn connection_plan(&self, entry_json: &QString, screen: &QString, pane: &QString) -> QString {
         let Some(entry) = parse_entry("connection_plan", entry_json) else {
             return QString::from("{}");
         };
         let display = std::env::var("DISPLAY").ok();
-        let screen = screen.to_string();
+        let (screen, pane) = (screen.to_string(), pane.to_string());
+        let sizes = StartSizes {
+            screen: Some(screen.as_str()).filter(|s| !s.is_empty()),
+            pane: Some(pane.as_str()).filter(|s| !s.is_empty()),
+        };
         let key = vault::session_key();
         let out = with_app(|app| {
-            let plan = connection_plan(
-                &app.cfg,
-                &entry,
-                key.as_ref(),
-                display.as_deref(),
-                Some(screen.as_str()).filter(|s| !s.is_empty()),
-            );
-            let recent = matches!(&plan, Plan::Open { conn: true, error, inner, .. }
+            let plan = connection_plan(&app.cfg, &entry, key.as_ref(), display.as_deref(), sizes);
+            let recent = matches!(&plan, Plan::Rdp { .. })
+                || matches!(&plan, Plan::Open { conn: true, error, inner, .. }
                 if error.is_empty() && !inner.is_empty());
             if recent {
                 touch_recent(&mut app.cfg, &entry);
             }
             plan_json(&plan, recent)
         });
+        QString::from(out.to_string().as_str())
+    }
+
+    fn rdp_geometry(&self, width: f64, height: f64, ratio: f64) -> QString {
+        let out = termigator_core::proto::rdp::session_geometry(width, height, ratio).map_or_else(
+            || json!({}),
+            |g| {
+                json!({"width": g.width, "height": g.height, "physicalWidth": g.physical_width,
+                       "physicalHeight": g.physical_height, "desktopScale": g.desktop_scale,
+                       "deviceScale": g.device_scale})
+            },
+        );
         QString::from(out.to_string().as_str())
     }
 

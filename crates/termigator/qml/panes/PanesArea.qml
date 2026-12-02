@@ -15,7 +15,7 @@ import Termigator
 // (window.session_restore); restores it at start. Connection tabs keep their entry in
 // PaneTab.conn (detectDistro: one opened from the host list).
 //
-// Tab contents (terminal, Files) — set or call these here:
+// Tab contents (terminal, Files, RDP on Windows — qml/rdp/) — set or call these here:
 //   tabContent        Component of a tab's view; the terminal area sets the terminal
 //                     (qml/terminal/); the
 //                     placeholder at the bottom is the fallback. Created for a tab wherever it is shown with `tab` (its PaneTab)
@@ -613,15 +613,23 @@ FocusScope {
         open(inner, title, mode, extraEnvJson ? JSON.parse(extraEnvJson) : null, "", {});
     }
 
-    // "WxH" in device pixels of the display this window is on: the start size of an RDP session.
+    // "WxH" in device pixels of the display this window is on, and of the active pane's tab
+    // area: the start size of an RDP session (launch.rdp_resolution `screen` / `pane`).
     function screenSize() {
         const ratio = Screen.devicePixelRatio || 1;
         return Screen.width > 0 ? Math.round(Screen.width * ratio) + "x" + Math.round(Screen.height * ratio) : "";
     }
 
+    function paneSize() {
+        const pv = paneViews[activePane];
+        const s = pv ? pv.contentSize() : Qt.size(0, 0);
+        const ratio = Screen.devicePixelRatio || 1;
+        return s.width > 0 && s.height > 0 ? Math.round(s.width * ratio) + "x" + Math.round(s.height * ratio) : "";
+    }
+
     // A saved connection or favorite (open at an index).
     function openConnection(entryJson) {
-        const p = JSON.parse(controller.connectionPlan(entryJson, screenSize()));
+        const p = JSON.parse(controller.connectionPlan(entryJson, screenSize(), paneSize()));
         if (p.files) {
             if (shell.openFilesTab)
                 shell.openFilesTab(entryJson);
@@ -633,6 +641,11 @@ FocusScope {
         }
         if (p.stop !== undefined) {
             message(p.stop);
+            return;
+        }
+        if (p.rdp) {
+            shell.controller.persist(); // the plan put it first in Recent
+            rdpTabs.openTab(p, entryJson);
             return;
         }
         if (p.inner === undefined)
@@ -1010,6 +1023,13 @@ FocusScope {
     // The terminal behind every embedded tab, the terminal actions and MultiExec.
     TerminalHost {
         id: terminals
+
+        panes: area
+    }
+
+    // RDP tabs on Windows (the Remote Desktop control): `{rdp}` plans.
+    RdpHost {
+        id: rdpTabs
 
         panes: area
     }

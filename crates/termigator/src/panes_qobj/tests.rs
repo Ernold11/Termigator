@@ -172,7 +172,7 @@ fn connection_plans_like_golden() {
         &entry("{command: '  htop  ', terminal: embedded}"),
         None,
         None,
-        None,
+        StartSizes::default(),
     );
     let Plan::Open {
         inner,
@@ -189,22 +189,38 @@ fn connection_plans_like_golden() {
         ("htop", "Favorite", "embedded", false)
     );
     let files = entry("{host: h, files_only: true}");
-    assert_eq!(connection_plan(&c, &files, None, None, None), Plan::Files);
+    assert_eq!(
+        connection_plan(&c, &files, None, None, StartSizes::default()),
+        Plan::Files
+    );
 
     let ssh =
         entry("{label: web, host: h, user: u, x11_forwarding: true, remote_locale: de_DE.UTF-8}");
-    let (inner, title, env, notice, distro) = open(connection_plan(&c, &ssh, None, None, None));
+    let (inner, title, env, notice, distro) =
+        open(connection_plan(&c, &ssh, None, None, StartSizes::default()));
     assert!(
         inner.contains("u@h") && title == "web" && distro,
         "{inner} {title}"
     );
     assert!(notice.is_some_and(|n| n.starts_with("X11 forwarding is on, but DISPLAY")));
     assert_eq!(env.len(), 2);
-    let (.., notice, _) = open(connection_plan(&c, &ssh, None, Some(":0"), None));
+    let (.., notice, _) = open(connection_plan(
+        &c,
+        &ssh,
+        None,
+        Some(":0"),
+        StartSizes::default(),
+    ));
     assert_eq!(notice, None);
 
     let with_pw = entry("{host: h, user: u, password: s3}");
-    let (_, title, env, ..) = open(connection_plan(&c, &with_pw, None, None, None));
+    let (_, title, env, ..) = open(connection_plan(
+        &c,
+        &with_pw,
+        None,
+        None,
+        StartSizes::default(),
+    ));
     assert!(title.starts_with("u@h"));
     let want = if cfg!(windows) {
         // Windows: the askpass channel, one token per password.
@@ -218,7 +234,7 @@ fn connection_plans_like_golden() {
     let sealed = entry("{host: h, user: u, password: 'enc:v1:AAAA'}");
     let text = "Cannot decrypt the saved password:\nThe vault is locked.".to_owned();
     assert_eq!(
-        connection_plan(&c, &sealed, None, None, None),
+        connection_plan(&c, &sealed, None, None, StartSizes::default()),
         Plan::Stop(Stop {
             text: text.clone(),
             locked: false
@@ -226,41 +242,45 @@ fn connection_plans_like_golden() {
     );
     let vaulted = cfg("vault: {salt: abc, check: def}\n");
     assert_eq!(
-        connection_plan(&vaulted, &sealed, None, None, None),
+        connection_plan(&vaulted, &sealed, None, None, StartSizes::default()),
         Plan::Stop(Stop { text, locked: true })
     );
 
-    // The RDP start size: the window's screen unless the host or Settings say otherwise (FreeRDP
+    // The RDP start size: the pane unless the host or Settings say otherwise (FreeRDP
     // argv; mstsc gets it in the .rdp file, `proto::rdp` tests). `rdp_client: sh`: a client that
     // is always there, or connecting stops with "No FreeRDP client found" on a machine without it.
     let c = cfg("window: {default_terminal: konsole}\nlaunch: {rdp_client: sh}\n");
+    let sizes = StartSizes {
+        screen: Some("2560x1440"),
+        pane: Some("1700x900"),
+    };
     if !cfg!(windows) {
         let plain = entry("{protocol: rdp, host: w, user: u}");
-        let (inner, ..) = open(connection_plan(&c, &plain, None, None, Some("2560x1440")));
-        assert!(inner.contains("/size:2560x1440"), "{inner}");
-        let (inner, ..) = open(connection_plan(&c, &plain, None, None, None));
+        let (inner, ..) = open(connection_plan(&c, &plain, None, None, sizes));
+        assert!(inner.contains("/size:1700x900"), "{inner}");
+        let (inner, ..) = open(connection_plan(
+            &c,
+            &plain,
+            None,
+            None,
+            StartSizes::default(),
+        ));
         assert!(
             !inner.contains("/size:") && !inner.contains("/f"),
             "{inner}"
         );
         let own = entry("{protocol: rdp, host: w, user: u, resolution: 1280x720}");
-        let (inner, ..) = open(connection_plan(&c, &own, None, None, Some("2560x1440")));
+        let (inner, ..) = open(connection_plan(&c, &own, None, None, sizes));
         assert!(
-            inner.contains("/size:1280x720") && !inner.contains("2560"),
+            inner.contains("/size:1280x720") && !inner.contains("1700"),
             "{inner}"
         );
         let fixed = cfg("launch: {rdp_resolution: fullscreen, rdp_client: sh}\n");
-        let (inner, ..) = open(connection_plan(
-            &fixed,
-            &plain,
-            None,
-            None,
-            Some("2560x1440"),
-        ));
+        let (inner, ..) = open(connection_plan(&fixed, &plain, None, None, sizes));
         assert!(inner.contains(" /f"), "{inner}");
     }
     let rdp = entry("{protocol: rdp, host: w, ssh_gateway: jump}");
-    let (inner, title, ..) = open(connection_plan(&c, &rdp, None, None, None));
+    let (inner, title, ..) = open(connection_plan(&c, &rdp, None, None, StartSizes::default()));
     // Windows (mstsc) refuses an SSH gateway for RDP before looking the gateway up.
     let why = if cfg!(windows) {
         "An SSH gateway for RDP is not supported on Windows yet."
@@ -271,6 +291,65 @@ fn connection_plans_like_golden() {
         (inner.as_str(), title.as_str()),
         ("", format!("w{why}").as_str())
     );
+}
+
+/// Windows: an RDP entry opens in a tab (the Remote Desktop control). The plan itself is the
+/// same on every platform; only `connection_plan` picks it on Windows.
+#[test]
+fn an_rdp_tab_gets_the_control_settings() {
+    let revealed = entry(
+        "{label: desk, protocol: rdp, host: w, port: 3390, user: ann, password: pw, resolution: 1600x900}",
+    );
+    let plan = embedded_rdp_plan(&revealed);
+    let Plan::Rdp {
+        title,
+        settings,
+        password,
+    } = &plan
+    else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(title, "desk");
+    assert_eq!(
+        (settings.server.as_str(), settings.port, settings.fixed_size),
+        ("w", 3390, Some((1600, 900)))
+    );
+    assert_eq!(password.as_ref().map(Secret::expose), Some(&b"pw"[..]));
+    let j = plan_json(&plan, true);
+    assert_eq!(j["rdp"]["fixedWidth"], 1600);
+    assert_eq!(j["rdp"]["clipboard"], J::Null);
+    assert_eq!(j["password"], "pw");
+    assert_eq!(j["recent"], true);
+    // Without a password the control asks; a setting it cannot take is an error to show.
+    let asks = plan_json(
+        &embedded_rdp_plan(&entry("{protocol: rdp, host: w}")),
+        false,
+    );
+    assert_eq!(
+        (asks["password"].clone(), asks["rdp"]["fixedWidth"].clone()),
+        (J::Null, json!(0))
+    );
+    let (inner, title, ..) = open(embedded_rdp_plan(&entry(
+        "{protocol: rdp, host: w, extra_rdp_args: /x}",
+    )));
+    assert!(inner.is_empty() && title.contains("FreeRDP"), "{title}");
+    if cfg!(windows) {
+        let c = cfg("launch: {}\n");
+        let sizes = StartSizes {
+            screen: Some("2560x1440"),
+            pane: Some("1700x900"),
+        };
+        // The pane's size is not pinned: the desktop follows the tab.
+        let plain = entry("{protocol: rdp, host: w}");
+        assert!(matches!(
+            connection_plan(&c, &plain, None, None, sizes),
+            Plan::Rdp { settings, .. } if settings.fixed_size.is_none()
+        ));
+        // Full screen stays mstsc's own window.
+        let full = entry("{protocol: rdp, host: w, fullscreen: true}");
+        let (inner, ..) = open(connection_plan(&c, &full, None, None, sizes));
+        assert!(inner.to_lowercase().contains("mstsc"), "{inner}");
+    }
 }
 
 /// Quick connect and reopening a tab record.

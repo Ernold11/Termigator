@@ -179,6 +179,13 @@ pub enum Plan {
         /// Distro detection (SSH entries from the list).
         distro: bool,
     },
+    /// Windows: the RDP session inside a tab (the Remote Desktop control, `qml/rdp/`).
+    Rdp {
+        title: String,
+        settings: EmbeddedRdp,
+        /// The revealed password, or `None`: the control asks for it.
+        password: Option<Secret>,
+    },
 }
 
 /// Reveals an entry without the unlock prompt: the entry with its credential applied
@@ -194,15 +201,23 @@ fn reveal(cfg: &Value, c: &Value, key: Option<&Secret>) -> Result<Revealed<'stat
         })
 }
 
+/// Where an RDP start size is measured (`launch.rdp_resolution`): `WxH` in device pixels of the
+/// window's display and of the pane the tab opens in, each `None` when unknown.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StartSizes<'a> {
+    pub screen: Option<&'a str>,
+    pub pane: Option<&'a str>,
+}
+
 /// `openConnection(entry)`: a favorite (the only entries with a
-/// `command`) or a connection. `key`: the vault's session key; `display`: `$DISPLAY`; `screen`: `WxH` of the window's display
-/// (the RDP start size).
+/// `command`) or a connection. `key`: the vault's session key; `display`: `$DISPLAY`; `sizes`:
+/// for the RDP start size.
 pub fn connection_plan(
     cfg: &Value,
     c: &Value,
     key: Option<&Secret>,
     display: Option<&str>,
-    screen: Option<&str>,
+    sizes: StartSizes,
 ) -> Plan {
     if c.get("command").is_some() {
         let title = c
@@ -224,7 +239,7 @@ pub fn connection_plan(
     if proto == PROTOCOL_SSH && c.get("files_only") == Some(&Value::Bool(true)) {
         return Plan::Files;
     }
-    open_connection(cfg, c, proto, key, display, screen).unwrap_or_else(Plan::Stop)
+    open_connection(cfg, c, proto, key, display, sizes).unwrap_or_else(Plan::Stop)
 }
 
 /// [`termigator_core::proto::support::client_missing`] on this machine.
@@ -243,16 +258,20 @@ fn open_connection(
     proto: &'static str,
     key: Option<&Secret>,
     display: Option<&str>,
-    screen: Option<&str>,
+    sizes: StartSizes,
 ) -> Result<Plan, Stop> {
     // The program-wide RDP start size (Settings → Connections), unless the host has its own.
+    let launch = cfg.get("launch").unwrap_or(&Value::Null);
     let sized;
     let c = if proto == PROTOCOL_RDP {
-        sized = termigator_core::proto::rdp::with_default_geometry(
-            c,
-            cfg.get("launch").unwrap_or(&Value::Null),
-            screen,
-        );
+        sized = with_default_geometry(c, launch, sizes.screen, sizes.pane);
+        // Windows: a tab follows its pane, so only a size the user fixed (the host's own or a
+        // `WxH` in Settings) stays fixed; a measured pane or screen is dropped.
+        if cfg!(windows) && embed_blocker(&sized).is_none() {
+            let fixed = with_default_geometry(c, launch, None, None);
+            let revealed = reveal(cfg, &fixed, key)?;
+            return Ok(embedded_rdp_plan(&revealed));
+        }
         &sized
     } else {
         c
@@ -324,6 +343,30 @@ fn open_connection(
     })
 }
 
+/// The plan of an RDP tab on Windows ([`Plan::Rdp`]); a setting the control cannot take is
+/// shown like a command that cannot be built (an empty `Open` with its error). `revealed`: the
+/// entry with its password decrypted.
+pub fn embedded_rdp_plan(revealed: &Value) -> Plan {
+    let password = text(revealed, "password");
+    match embedded_rdp(revealed, !password.is_empty()) {
+        Ok(settings) => Plan::Rdp {
+            title: entry_label(revealed),
+            settings,
+            password: (!password.is_empty()).then(|| Secret::new(password.into_bytes())),
+        },
+        Err(error) => Plan::Open {
+            inner: String::new(),
+            title: entry_label(revealed),
+            mode: TERMINAL_EMBEDDED,
+            error,
+            env: Vec::new(),
+            notice: None,
+            conn: true,
+            distro: false,
+        },
+    }
+}
+
 /// Non-secret pairs in the type of the secret ones, for one env list.
 fn secret_pairs(env: Vec<(String, String)>) -> Vec<(String, Secret)> {
     env.into_iter()
@@ -358,7 +401,31 @@ pub(super) fn plan_json(plan: &Plan, recent: bool) -> J {
         } => json!({"inner": inner, "title": title, "mode": mode, "error": error,
                     "env": env_json(env), "notice": notice, "conn": conn, "distro": distro,
                     "recent": recent}),
+        Plan::Rdp {
+            title,
+            settings,
+            password,
+        } => json!({"title": title, "recent": recent, "rdp": embedded_rdp_json(settings),
+                    "password": password.as_ref().map(|p| String::from_utf8_lossy(p.expose()).into_owned())}),
     }
+}
+
+/// [`EmbeddedRdp`] for `RdpSession.open` (rdp_native.h): the names of the control's settings.
+fn embedded_rdp_json(s: &EmbeddedRdp) -> J {
+    json!({
+        "server": s.server,
+        "port": s.port,
+        "user": s.user,
+        "domain": s.domain,
+        "fixedWidth": s.fixed_size.map_or(0, |(w, _)| w),
+        "fixedHeight": s.fixed_size.map_or(0, |(_, h)| h),
+        "clipboard": s.clipboard,
+        "sound": s.sound,
+        "microphone": s.microphone,
+        "gateway": s.gateway,
+        "gatewayUser": s.gateway_user,
+        "gatewayDomain": s.gateway_domain,
+    })
 }
 
 /// A restored SSH tab whose sealed password cannot be revealed because the vault is locked: the
@@ -376,6 +443,10 @@ pub fn reopen_plan(
     key: Option<&Secret>,
 ) -> Option<(String, Vec<(String, Secret)>)> {
     if client_missing_for(cfg, connection_protocol(entry)).is_some() {
+        return None;
+    }
+    // Windows: an RDP tab is the control or mstsc, never a command line to run again.
+    if cfg!(windows) && connection_protocol(entry) == PROTOCOL_RDP {
         return None;
     }
     let cmd = build_conn_command(cfg, entry)
