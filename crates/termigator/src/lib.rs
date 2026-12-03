@@ -253,8 +253,8 @@ pub fn run() -> ExitCode {
     termigator_term_bridge::register_ghostty_types();
     // A see-through terminal background (Preferences → Terminal) needs windows with alpha; set
     // before the first window so the setting can change without a restart. Windows: only when it is
-    // see-through at start, since an alpha window lets the desktop show through the RDP control
-    // in a tab (it draws with alpha 0); changing it there asks for a restart (AppearancePage).
+    // see-through at start, so an opaque setup keeps plain windows (an alpha window is made opaque
+    // while it shows a remote desktop: rdp_native.cpp); changing it asks for a restart (AppearancePage).
     if !cfg!(windows) || see_through {
         termigator_term_bridge::enable_alpha_windows();
         ALPHA_WINDOWS.store(true, Ordering::Relaxed);

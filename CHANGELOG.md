@@ -16,6 +16,14 @@ versions follow [Semantic Versioning](https://semver.org/).
   to install for this system (apt, dnf, pacman, zypper, Homebrew or winget) and links tigervnc.org
   instead of running a missing program.
 
+### Fixed
+
+- **Windows, see-through terminal**: with a background opacity below 100 % the terminal was grey (not
+  see-through) from the start, and only the parts redrawn after the window grew became see-through,
+  leaving patches. It is see-through from the first frame now.
+- **Windows, RDP in a tab**: a see-through setting let the desktop show through the remote desktop. The
+  window is opaque while it shows a remote desktop and see-through again on a terminal tab.
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed

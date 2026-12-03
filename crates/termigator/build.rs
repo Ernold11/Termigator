@@ -221,7 +221,8 @@ fn main() {
         println!("cargo:rustc-link-lib=user32");
         println!("cargo:rustc-link-lib=advapi32"); // RegGetValueW
         // The Remote Desktop control in RDP tabs (rdp_native.cpp): COM, OLE, automation, IIDs.
-        for lib in ["ole32", "oleaut32", "uuid"] {
+        // dwmapi: an alpha window is opaque while it shows a remote desktop.
+        for lib in ["ole32", "oleaut32", "uuid", "dwmapi", "gdi32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }

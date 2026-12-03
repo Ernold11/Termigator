@@ -7,8 +7,9 @@ class QWindow;
 
 namespace termigator::term {
 
-// Before any window exists: every Qt Quick window gets an alpha channel, so a window whose colour
-// is transparent shows what is behind it. Opaque windows look the same as without it.
+// Before any window exists (after the application): every Qt Quick window gets an alpha channel, so
+// a window whose colour is transparent shows what is behind it. Opaque windows look the same as
+// without it.
 void enableAlphaWindows();
 
 // KWin blurs what shows through `window` (KWindowEffects); nothing off Linux / without KWin.

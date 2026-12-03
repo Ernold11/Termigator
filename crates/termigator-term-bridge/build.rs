@@ -33,6 +33,12 @@ fn main() -> Result<()> {
 
     let mut glue = cxx_build::bridge("src/lib.rs");
     qt.cargo_link_libraries(&mut glue);
+    // window_effects.cpp on Windows: GetClientRect / FillRect, GetStockObject.
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        for lib in ["user32", "gdi32"] {
+            println!("cargo::rustc-link-lib={lib}");
+        }
+    }
     for name in ["multiexec", "probe", "terminal_item", "ghostty_session"] {
         let header = manifest.join(format!("src/{name}.h"));
         let header_moc = moc.compile(

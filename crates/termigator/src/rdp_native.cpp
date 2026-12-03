@@ -8,12 +8,17 @@
 #include <QtGui/QFocusEvent>
 #include <QtGui/QResizeEvent>
 
+#include <algorithm>
 #include <functional>
 #include <initializer_list>
 #include <string>
 #include <utility>
 
+#include <QtCore/QSet>
+#include <QtGui/QGuiApplication>
+
 #include <windows.h>
+#include <dwmapi.h>
 #include <ocidl.h>
 #include <ole2.h>
 #include <oleauto.h>
@@ -260,6 +265,35 @@ ComPtr<IUnknown> child(const Late &from, const wchar_t *member)
         v.punkVal->QueryInterface(IID_IUnknown, reinterpret_cast<void **>(out.GetAddressOf()));
     VariantClear(&v);
     return out;
+}
+
+// ---- see-through windows
+
+// The hosts of remote desktops on screen now (RdpSession::setShown).
+QSet<HWND> shownHosts;
+
+// Qt makes an alpha window see-through with DWM's blur behind (an empty blur region), which also
+// takes the alpha of what GDI draws: the remote desktop, drawn with alpha 0, let the desktop show
+// through. So the window `root` is opaque while it shows one, and see-through again after.
+void updateSeeThrough(HWND root)
+{
+    if (!root)
+        return;
+    const auto windows = QGuiApplication::topLevelWindows();
+    const auto top = std::find_if(windows.cbegin(), windows.cend(), [root](QWindow *w) {
+        return w->handle() && reinterpret_cast<HWND>(w->winId()) == root;
+    });
+    if (top == windows.cend() || !(*top)->format().hasAlpha())
+        return;
+    const bool remote = std::any_of(shownHosts.cbegin(), shownHosts.cend(), [root](HWND h) {
+        return GetAncestor(h, GA_ROOT) == root;
+    });
+    DWM_BLURBEHIND bb{};
+    bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+    bb.fEnable = remote ? FALSE : TRUE;
+    bb.hRgnBlur = CreateRectRgn(0, 0, -1, -1);
+    DwmEnableBlurBehindWindow(root, &bb);
+    DeleteObject(bb.hRgnBlur);
 }
 
 // ---- the window the control lives in
@@ -880,6 +914,8 @@ RdpSession::~RdpSession()
 {
     d->closing = true;
     d->teardown();
+    if (const HWND host = d->hostHwnd(); shownHosts.remove(host))
+        updateSeeThrough(GetAncestor(host, GA_ROOT));
     delete m_window.data(); // the control's windows go with it
 }
 
@@ -946,6 +982,11 @@ void RdpSession::setShown(bool shown)
     if (!shown && IsChild(host, GetFocus()))
         SetFocus(GetAncestor(host, GA_ROOT)); // no keys into a hidden desktop
     ShowWindow(host, shown ? SW_SHOWNA : SW_HIDE);
+    if (shown)
+        shownHosts.insert(host);
+    else
+        shownHosts.remove(host);
+    updateSeeThrough(GetAncestor(host, GA_ROOT));
     if (shown)
         d->layout();
 }
