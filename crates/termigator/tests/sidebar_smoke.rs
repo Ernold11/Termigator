@@ -56,6 +56,15 @@ fn host_list_runs_offscreen() {
             "deleted folder {gone} saved:\n{saved}"
         );
     }
+    // The manual folder order and the sort mode stay in config.yaml.
+    assert!(
+        saved.contains("group_order:\n  - zz\n  - infra\n  - aa\n"),
+        "folder order not saved:\n{saved}"
+    );
+    assert!(
+        saved.contains("host_sort: za"),
+        "sort mode not saved:\n{saved}"
+    );
     // The connections go to session.yaml.
     let hosts = fs::read_to_string(dir.join("config/session.yaml")).expect("session.yaml");
     assert!(

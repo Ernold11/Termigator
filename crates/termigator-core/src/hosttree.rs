@@ -298,6 +298,111 @@ pub fn set_explicit_groups(cfg: &mut Value, paths: &[String]) {
     }
 }
 
+/// How the tree orders folders and entries (`window.host_sort`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortMode {
+    /// Folders by `group_order:` (the rest A–Z), entries in config order.
+    #[default]
+    Manual,
+    Az,
+    Za,
+}
+
+impl SortMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Az => "az",
+            Self::Za => "za",
+        }
+    }
+
+    /// Anything unknown is `Manual`.
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "az" => Self::Az,
+            "za" => Self::Za,
+            _ => Self::Manual,
+        }
+    }
+}
+
+pub fn sort_mode(cfg: &Value) -> SortMode {
+    SortMode::parse(&text(section(cfg, "window"), "host_sort"))
+}
+
+/// Stores `mode`; `false` (and nothing written) when it is the current one.
+pub fn set_sort_mode(cfg: &mut Value, mode: SortMode) -> bool {
+    if sort_mode(cfg) == mode {
+        return false;
+    }
+    if !cfg.get("window").is_some_and(is_dict) {
+        set_key(cfg, "window", Value::Map(Vec::new()));
+    }
+    if let Some(w) = cfg.get_mut("window") {
+        set_key(w, "host_sort", Value::Str(mode.name().to_owned()));
+    }
+    true
+}
+
+/// The manual folder order (`group_order:`): folder paths, siblings compared by position.
+pub fn group_order(cfg: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(Value::Seq(items)) = cfg.get("group_order") {
+        for g in items {
+            let p = normalize_group_value(g);
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Write the folder order back; an empty list removes the key.
+pub fn set_group_order(cfg: &mut Value, paths: &[String]) {
+    let mut uniq: Vec<String> = Vec::new();
+    for p in paths {
+        let p = normalize_group_path(p);
+        if !p.is_empty() && !uniq.contains(&p) {
+            uniq.push(p);
+        }
+    }
+    if uniq.is_empty() {
+        remove_key(cfg, "group_order");
+    } else {
+        set_key(
+            cfg,
+            "group_order",
+            Value::Seq(uniq.into_iter().map(Value::Str).collect()),
+        );
+    }
+}
+
+/// Order sibling folder paths for `mode`; `order` is the manual `group_order`.
+fn sort_folders(paths: &mut [String], mode: SortMode, order: &[String]) {
+    match mode {
+        SortMode::Manual => paths.sort_by_key(|p| {
+            (
+                order.iter().position(|o| o == p).unwrap_or(usize::MAX),
+                group_sort_key(p),
+            )
+        }),
+        SortMode::Az => paths.sort_by_key(|p| group_sort_key(p)),
+        SortMode::Za => paths.sort_by_key(|p| std::cmp::Reverse(group_sort_key(p))),
+    }
+}
+
+/// The subfolders of `parent` (`""` = top level) in manual order.
+pub fn sibling_folders(cfg: &Value, parent: &str) -> Vec<String> {
+    let mut sibs: Vec<String> = all_group_names(cfg)
+        .into_iter()
+        .filter(|g| g.rsplit_once('/').map_or("", |(a, _)| a) == parent)
+        .collect();
+    sort_folders(&mut sibs, SortMode::Manual, &group_order(cfg));
+    sibs
+}
+
 /// Case folding approximated by lowercasing plus `ß` → `ss`.
 fn casefold(s: &str) -> String {
     s.to_lowercase().replace('ß', "ss")
@@ -812,6 +917,20 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     for p in &sorted {
         let parent = p.rsplit_once('/').map_or("", |(a, _)| a).to_owned();
         children.entry(parent).or_default().push(p.clone());
+    }
+    let mode = sort_mode(cfg);
+    let order = group_order(cfg);
+    for sibs in children.values_mut() {
+        sort_folders(sibs, mode, &order);
+    }
+    if mode != SortMode::Manual {
+        for list in entries.values_mut() {
+            if mode == SortMode::Za {
+                list.sort_by_key(|r| std::cmp::Reverse(casefold(&r.label)));
+            } else {
+                list.sort_by_key(|r| casefold(&r.label));
+            }
+        }
     }
     let ctx = Emit {
         needle_active: !needle.is_empty(),

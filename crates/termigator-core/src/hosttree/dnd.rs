@@ -34,6 +34,12 @@ pub enum DropAction {
         path: String,
         parent: String,
     },
+    /// Manual order: folder `path` goes before / after folder `anchor` (in its parent).
+    FolderPlaced {
+        path: String,
+        anchor: String,
+        after: bool,
+    },
     EntriesPlaced {
         moving: Vec<EntryRef>,
         group: String,
@@ -109,6 +115,36 @@ pub fn resolve_drop(
     DropAction::EntryMoves { moving, group }
 }
 
+/// [`resolve_drop`] for the tree's sort mode: in `Manual` a folder dropped on the edge of a
+/// folder takes its place; in a sorted mode a drop between entries only changes their folder.
+pub fn resolve_drop_sorted(
+    rows: &[Row],
+    current: usize,
+    selected: &[usize],
+    target: Option<(usize, Zone)>,
+    mode: SortMode,
+) -> DropAction {
+    let action = resolve_drop(rows, current, selected, target);
+    match action {
+        DropAction::FolderMoved { path, .. }
+            if mode == SortMode::Manual
+                && let Some((r, zone)) = target.and_then(|(i, z)| rows.get(i).map(|r| (r, z)))
+                && r.kind == RowKind::Group
+                && zone != Zone::On =>
+        {
+            DropAction::FolderPlaced {
+                path,
+                anchor: r.path.clone(),
+                after: zone == Zone::Below,
+            }
+        }
+        DropAction::EntriesPlaced { moving, group, .. } if mode != SortMode::Manual => {
+            DropAction::EntryMoves { moving, group }
+        }
+        a => a,
+    }
+}
+
 /// Execute a [`DropAction`] on the config. `Ok(Some(entry))` is the entry to select afterwards.
 pub fn apply_drop(
     cfg: &mut Value,
@@ -119,6 +155,14 @@ pub fn apply_drop(
         DropAction::Ignore => Ok(None),
         DropAction::FolderMoved { path, parent } => {
             folder_moved(cfg, state, path, parent)?;
+            Ok(None)
+        }
+        DropAction::FolderPlaced {
+            path,
+            anchor,
+            after,
+        } => {
+            folder_placed(cfg, state, path, anchor, *after)?;
             Ok(None)
         }
         DropAction::EntriesPlaced {

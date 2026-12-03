@@ -470,8 +470,24 @@ FocusScope {
 
     function moveKey(delta) {
         const i = info(currentRow);
-        if (i && (i.kind === "connection" || i.kind === "favorite"))
+        // A sorted list has no order of its own to change.
+        if (!i || hostModel.sortMode() !== "manual")
+            return;
+        if (i.kind === "connection" || i.kind === "favorite")
             moveBy(i, delta);
+        else if (i.kind === "group")
+            finish(hostModel.moveFolderBy(i.path, delta));
+    }
+
+    // Manual / A–Z / Z–A of the list's context menu.
+    function sortMenu(menu) {
+        const s = sub(menu, qsTr("Sort"));
+        const now = hostModel.sortMode();
+        for (const [mode, text] of [["manual", qsTr("Manual (drag to reorder)")], ["az", qsTr("Name A–Z")], ["za", qsTr("Name Z–A")]]) {
+            const item = add(s, text, () => finish(hostModel.setSortMode(mode)), true, "");
+            item.checkable = true;
+            item.checked = now === mode;
+        }
     }
 
     // Menu key: at the current row, else at the viewport's top-left corner.
@@ -713,6 +729,7 @@ FocusScope {
         const i = info(row);
         const editor = shell.openEditor !== null;
         const toggleText = i && i.expanded ? qsTr("Collapse") : qsTr("Expand");
+        const manual = hostModel.sortMode() === "manual";
         if (i && i.kind === "recent") {
             keyed(add(m, toggleText, () => toggle(row)), "Space");
             return m;
@@ -732,6 +749,8 @@ FocusScope {
             sep(m);
             keyed(add(m, qsTr("New folder…"), () => addGroup("")), "Ctrl+N");
             keyed(add(m, qsTr("Paste"), () => pasteAt(-1), hostModel.hasClip()), "Ctrl+V");
+            sep(m);
+            sortMenu(m);
         } else if (i.kind === "group") {
             const g = i.path;
             keyed(add(m, toggleText, () => toggle(row)), "Space");
@@ -749,6 +768,9 @@ FocusScope {
             add(m, qsTr("Move folder to…"), () => moveFolder(g));
             sep(m);
             clipItems(m, row);
+            sep(m);
+            keyed(add(m, qsTr("Move up"), () => finish(hostModel.moveFolderBy(g, -1)), manual), "Alt+Up");
+            keyed(add(m, qsTr("Move down"), () => finish(hostModel.moveFolderBy(g, 1)), manual), "Alt+Down");
             sep(m);
             keyed(add(m, qsTr("Delete folder…"), () => deleteGroup(g)), "Del");
         } else {
@@ -782,8 +804,8 @@ FocusScope {
             sep(m);
             clipItems(m, row);
             sep(m);
-            keyed(add(m, qsTr("Move up"), () => moveBy(i, -1)), "Alt+Up");
-            keyed(add(m, qsTr("Move down"), () => moveBy(i, 1)), "Alt+Down");
+            keyed(add(m, qsTr("Move up"), () => moveBy(i, -1), manual), "Alt+Up");
+            keyed(add(m, qsTr("Move down"), () => moveBy(i, 1), manual), "Alt+Down");
             sep(m);
             keyed(add(m, qsTr("Delete…"), () => removeEntry(i)), "Del");
         }

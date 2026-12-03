@@ -283,6 +283,11 @@ fn signals(a: &DropAction) -> Vec<J> {
         DropAction::FolderMoved { path, parent } => {
             vec![serde_json::json!(["folder", path, parent])]
         }
+        DropAction::FolderPlaced {
+            path,
+            anchor,
+            after,
+        } => vec![serde_json::json!(["folder_placed", path, anchor, after])],
         DropAction::EntriesPlaced {
             moving,
             group,

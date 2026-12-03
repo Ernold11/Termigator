@@ -33,8 +33,8 @@ use termigator_core::config::model::{
 use termigator_core::connectivity::{DEFAULT_TIMEOUT, ProbeReport, probe_connection};
 use termigator_core::credentials::apply_credential;
 use termigator_core::hosttree::{
-    self, Clip, ClipItem, DropAction, EntryKind, EntryRef, Hooks, Icon, Row, RowKind, TreeState,
-    Zone, entry_label, group_of,
+    self, Clip, ClipItem, DropAction, EntryKind, EntryRef, Hooks, Icon, Row, RowKind, SortMode,
+    TreeState, Zone, entry_label, group_of,
 };
 use termigator_core::proc::tunnel::free_local_port;
 use termigator_core::proto::ssh::{Env, quote_repr};
@@ -251,6 +251,18 @@ pub mod qobject {
         /// Moves the folder with its contents into `parent` (`""` / `(top level)` = top).
         #[qinvokable]
         fn move_folder(self: Pin<&mut HostListModel>, path: &QString, parent: &QString) -> QString;
+
+        /// Moves the folder `delta` places among its siblings (manual order).
+        #[qinvokable]
+        fn move_folder_by(self: Pin<&mut HostListModel>, path: &QString, delta: i32) -> QString;
+
+        /// The tree's sort mode: `manual`, `az` or `za`.
+        #[qinvokable]
+        fn sort_mode(self: &HostListModel) -> QString;
+
+        /// Stores the sort mode (`manual`, `az`, `za`).
+        #[qinvokable]
+        fn set_sort_mode(self: &HostListModel, mode: &QString) -> QString;
 
         /// Deletes the folder; its entries and subfolders go into `dest` (`""` = top level).
         #[qinvokable]
@@ -658,9 +670,12 @@ impl qobject::HostListModel {
             let zone = hosttree::drop_zone(&rows[t], y_fraction).unwrap_or(Zone::On);
             (t, zone)
         });
-        let action = hosttree::resolve_drop(&rows, current, &selected, target);
+        let mode = with_app(|app| hosttree::sort_mode(&app.cfg));
+        let action = hosttree::resolve_drop_sorted(&rows, current, &selected, target, mode);
         let moved = match &action {
-            DropAction::FolderMoved { path, .. } => Some(path.as_str()),
+            DropAction::FolderMoved { path, .. } | DropAction::FolderPlaced { path, .. } => {
+                Some(path.as_str())
+            }
             _ => None,
         };
         let mut state = self.state.clone();
@@ -935,6 +950,31 @@ impl qobject::HostListModel {
         self.folder_change(&path.to_string(), |cfg, state, path| {
             hosttree::folder_moved(cfg, state, path, &parent).map(|()| None)
         })
+    }
+
+    fn move_folder_by(self: Pin<&mut Self>, path: &QString, delta: i32) -> QString {
+        // While searching, siblings may be hidden: a swap with one would show no change.
+        if !strip_space(&self.filter).is_empty() {
+            return Outcome::default().json();
+        }
+        let delta = isize::try_from(delta).unwrap_or(0);
+        self.folder_change(&path.to_string(), |cfg, _, path| {
+            Ok(hosttree::move_folder_by(cfg, path, delta).then(|| path.to_owned()))
+        })
+    }
+
+    fn sort_mode(&self) -> QString {
+        qs(with_app(|app| hosttree::sort_mode(&app.cfg)).name())
+    }
+
+    fn set_sort_mode(&self, mode: &QString) -> QString {
+        let mode = SortMode::parse(&mode.to_string());
+        let changed = with_app(|app| hosttree::set_sort_mode(&mut app.cfg, mode));
+        Outcome {
+            changed,
+            ..Outcome::default()
+        }
+        .json()
     }
 
     fn delete_folder_into(self: Pin<&mut Self>, path: &QString, dest: &QString) -> QString {

@@ -103,6 +103,11 @@ pub fn apply_group_rename(
         .map(|g| map_group_on_rename(g, &old, &new))
         .collect();
     set_explicit_groups(cfg, &mapped);
+    let order: Vec<String> = group_order(cfg)
+        .iter()
+        .map(|g| map_group_on_rename(g, &old, &new))
+        .collect();
+    set_group_order(cfg, &order);
     remap_group_environments(cfg, |g| Some(map_group_on_rename(g, &old, &new)));
     state.expanded_groups = state
         .expanded_groups
@@ -130,7 +135,81 @@ pub fn folder_moved(
     } else {
         format!("{parent}/{leaf}")
     };
-    apply_group_rename(cfg, state, &old, &new)
+    let merged = all_group_names(cfg).contains(&new);
+    apply_group_rename(cfg, state, &old, &new)?;
+    // A new parent: its manual rank among the old siblings means nothing there (a namesake it
+    // merged into keeps its own).
+    if !merged && new != old && old.rsplit_once('/').map_or("", |(a, _)| a) != parent {
+        let mut order = group_order(cfg);
+        order.retain(|g| *g != new);
+        set_group_order(cfg, &order);
+    }
+    Ok(())
+}
+
+/// Store `siblings` (all children of one parent) as their manual order.
+fn write_sibling_order(cfg: &mut Value, siblings: &[String]) {
+    let mut order = group_order(cfg);
+    order.retain(|g| !siblings.contains(g));
+    order.extend_from_slice(siblings);
+    set_group_order(cfg, &order);
+}
+
+/// Folder `path` dragged onto the edge of folder `anchor`: it moves into `anchor`'s parent (as
+/// `folder_moved`) and takes the place before (`after` false) or after it.
+pub fn folder_placed(
+    cfg: &mut Value,
+    state: &mut TreeState,
+    path: &str,
+    anchor: &str,
+    after: bool,
+) -> Result<(), String> {
+    let (path, anchor) = (normalize_group_path(path), normalize_group_path(anchor));
+    if path.is_empty() || anchor.is_empty() || path == anchor {
+        return Ok(());
+    }
+    if is_within(&anchor, &path) {
+        return Err(SELF_MOVE.to_owned());
+    }
+    let parent = anchor.rsplit_once('/').map_or("", |(a, _)| a).to_owned();
+    let leaf = path.rsplit('/').next().unwrap_or_default();
+    let new = if parent.is_empty() {
+        leaf.to_owned()
+    } else {
+        format!("{parent}/{leaf}")
+    };
+    if new != path {
+        folder_moved(cfg, state, &path, &parent)?;
+    }
+    // Merged into the anchor itself: the anchor keeps its place.
+    if new == anchor {
+        return Ok(());
+    }
+    let mut sibs = sibling_folders(cfg, &parent);
+    sibs.retain(|s| *s != new);
+    let pos = sibs
+        .iter()
+        .position(|s| *s == anchor)
+        .map_or(sibs.len(), |i| i + usize::from(after));
+    sibs.insert(pos, new);
+    write_sibling_order(cfg, &sibs);
+    Ok(())
+}
+
+/// Move folder `path` `delta` places among its siblings (Move up / down). `false` at an edge.
+pub fn move_folder_by(cfg: &mut Value, path: &str, delta: isize) -> bool {
+    let path = normalize_group_path(path);
+    let parent = path.rsplit_once('/').map_or("", |(a, _)| a);
+    let mut sibs = sibling_folders(cfg, parent);
+    let Some(pos) = sibs.iter().position(|s| *s == path) else {
+        return false;
+    };
+    let Some(j) = pos.checked_add_signed(delta).filter(|&j| j < sibs.len()) else {
+        return false;
+    };
+    sibs.swap(pos, j);
+    write_sibling_order(cfg, &sibs);
+    true
 }
 
 /// `_add_group`: create a folder (possibly empty). `false` when the path is empty.
@@ -180,6 +259,12 @@ fn relocate_contents(cfg: &mut Value, state: &mut TreeState, path: &str, dest: &
         .map(|g| map_group_on_relocate(g, path, dest))
         .collect();
     set_explicit_groups(cfg, &mapped);
+    let order: Vec<String> = group_order(cfg)
+        .iter()
+        .filter(|g| **g != path)
+        .map(|g| map_group_on_relocate(g, path, dest))
+        .collect();
+    set_group_order(cfg, &order);
     // The removed folder's own environment goes with it; its contents now inherit from above.
     remap_group_environments(cfg, |g| {
         (g != path).then(|| map_group_on_relocate(g, path, dest))
@@ -351,6 +436,11 @@ pub fn delete_group(cfg: &mut Value, state: &mut TreeState, name: &str) {
         .filter(|g| *g != path && !g.starts_with(&prefix))
         .collect();
     set_explicit_groups(cfg, &groups);
+    let order: Vec<String> = group_order(cfg)
+        .into_iter()
+        .filter(|g| *g != path && !g.starts_with(&prefix))
+        .collect();
+    set_group_order(cfg, &order);
     remap_group_environments(cfg, |g| {
         (g != path && !g.starts_with(&prefix)).then(|| g.to_owned())
     });

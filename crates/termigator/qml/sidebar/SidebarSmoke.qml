@@ -113,6 +113,17 @@ Item {
         return c && c.group ? c.group : "";
     }
 
+    // Top-level folders, in the order shown.
+    function topFolders() {
+        const out = [];
+        for (let r = 0; r < panel.list.count; ++r) {
+            const i = JSON.parse(panel.hosts.rowJson(r));
+            if (i.kind === "group" && i.depth === 0)
+                out.push(i.label);
+        }
+        return out.join(",");
+    }
+
     function entries() {
         return conns().map(c => c.label).join(",");
     }
@@ -233,9 +244,9 @@ Item {
         // The menus of the list context menu: texts and order.
         () => {
             const empty = menuAt(-1);
-            expect(empty === "!Add SSH connection…|!Add RDP connection…|!Add VNC connection…|!Add Telnet connection…|!Add serial connection…|!Add favorite command…|-|New folder…|!Paste", "empty menu " + empty);
+            expect(empty === "!Add SSH connection…|!Add RDP connection…|!Add VNC connection…|!Add Telnet connection…|!Add serial connection…|!Add favorite command…|-|New folder…|!Paste|-|Sort>", "empty menu " + empty);
             const folder = menuAt(0);
-            expect(folder === "Expand|-|!Add SSH connection here…|!Add RDP connection here…|!Add VNC connection here…|!Add Telnet connection here…|!Add serial connection here…|!Add favorite command here…|-|New subfolder…|Label>|Rename folder|Move folder to…|-|Cut|Copy|!Paste|-|Delete folder…", "folder menu " + folder);
+            expect(folder === "Expand|-|!Add SSH connection here…|!Add RDP connection here…|!Add VNC connection here…|!Add Telnet connection here…|!Add serial connection here…|!Add favorite command here…|-|New subfolder…|Label>|Rename folder|Move folder to…|-|Cut|Copy|!Paste|-|Move up|Move down|-|Delete folder…", "folder menu " + folder);
             const fav = menuAt(rowOf("top"));
             expect(fav === "!Connect / Run|-|!Edit…|Rename|Duplicate entry|Move to folder…|-|Cut|Copy|!Paste|-|Move up|Move down|-|Delete…", "favorite menu " + fav);
             const m = panel.buildContextMenu(rowOf("desk"));
@@ -578,6 +589,46 @@ Item {
             editor.done(JSON.stringify(m));
             const desk = conns().find(c => c.label === "desk");
             expect(entries() === "db,desk,u@10.0.0.9,broken,jump,ops@192.0.2.20" && desk.host === "10.0.0.70" && desk.group === "infra", "updated " + JSON.stringify(desk));
+        },
+        // Manual folder order: Alt+Up on a folder, a folder dropped below another; then the sort modes.
+        () => {
+            panel.finish(panel.hosts.addGroup("", "aa"));
+            panel.finish(panel.hosts.addGroup("", "zz"));
+            expect(topFolders() === "aa,infra,zz", "new folders " + topFolders());
+            shell.requestActivate();
+            panel.list.forceActiveFocus();
+            panel.setCurrent(rowOf("zz"), true);
+            press(Qt.Key_Up, Qt.AltModifier);
+        },
+        () => {
+            expect(topFolders() === "aa,zz,infra" && panel.currentRow === rowOf("zz"), "folder Alt+Up " + topFolders());
+            panel.dropRows(rowOf("aa"), [rowOf("aa")], rowOf("infra"), 0.95);
+            expect(topFolders() === "zz,infra,aa", "folder dropped below " + topFolders());
+            const sort = panel.buildContextMenu(-1);
+            const s = sort.itemAt(sort.count - 1).subMenu;
+            expect(menuTexts(s) === "Manual (drag to reorder)|Name A–Z|Name Z–A" && s.itemAt(0).checked, "sort menu " + menuTexts(s));
+            s.itemAt(1).triggered();
+            sort.destroy();
+        },
+        () => {
+            expect(panel.hosts.sortMode() === "az" && topFolders() === "aa,infra,zz", "A–Z " + topFolders());
+            const folder = menuAt(rowOf("zz"));
+            expect(folder.indexOf("!Move up|!Move down") >= 0, "move disabled when sorted " + folder);
+            panel.list.forceActiveFocus();
+            panel.setCurrent(rowOf("zz"), true);
+            press(Qt.Key_Up, Qt.AltModifier);
+            expect(topFolders() === "aa,infra,zz", "Alt+Up ignored when sorted " + topFolders());
+            panel.finish(panel.hosts.setSortMode("manual"));
+        },
+        () => {
+            expect(topFolders() === "zz,infra,aa", "manual order kept " + topFolders());
+            // Searching hides siblings: a folder does not move then.
+            panel.hosts.setFilter("infra");
+            panel.finish(panel.hosts.moveFolderBy("infra", -1));
+            panel.hosts.setFilter("");
+            expect(topFolders() === "zz,infra,aa", "no move while searching " + topFolders());
+            panel.finish(panel.hosts.setSortMode("za"));
+            expect(topFolders() === "zz,infra,aa", "Z–A " + topFolders());
         },
         () => {
             const started = shell.contentArea.grabToImage(result => {
