@@ -3,6 +3,92 @@
 All notable changes to Termigator. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.6.1] - 2026-12-03
+
+### Fixed
+
+- **Named credentials with a master password**: an entry that uses a credential with a saved password
+  failed to connect ("Cannot decrypt the saved password … does not match this entry") once a master
+  password was set — in terminal tabs, the Files panel, scp transfers and tunnels. The credential's
+  password is now opened as the credential and then lent to the entry.
+- An encrypted password of the current format is never passed on as a password when the vault was
+  not unlocked (the check knew only the older format).
+- **RDP with a saved password and no domain** (Linux, macOS): FreeRDP asked for the domain first, took the
+  password for it and stopped with `ERRCONNECT_CONNECT_CANCELLED`. The domain is now answered (empty) up front.
+- **RDP with a saved password and a self-signed certificate** (Linux, macOS): with the password on its standard
+  input FreeRDP could not ask whether to trust a certificate it had not seen, and gave up. Such a connection now
+  trusts the first certificate and refuses a changed one (`/cert:tofu`, `/cert-tofu` for FreeRDP 2), unless the
+  entry's extra arguments name a certificate option of their own.
+- **RDP / VNC without a client installed**: instead of a terminal saying `xfreerdp3: command not found`,
+  Termigator says that FreeRDP (or a VNC viewer) is missing and how to install it, or where to choose the
+  program (Settings → Connections). A program set there that does not exist is named the same way, and on
+  Windows a VNC entry without TigerVNC says so instead of failing in the terminal.
+- **macOS: RDP uses FreeRDP's SDL client** (native window) before `xfreerdp`, which needs XQuartz; SDL3-only
+  FreeRDP builds (`sdl3-freerdp3`, `sdl3-freerdp`) are found on Linux too.
+- **macOS: install hints name Homebrew** (`brew install telnet`, `picocom`, `mosh`, `freerdp`, `tiger-vnc`)
+  instead of `apt`.
+- "Permission denied" when saving the configuration now says which directory belongs to another user
+  (for example root) and how to give it back, or suggests `TERMIGATOR_CONFIG_DIR`.
+
+### Added
+
+- **Windows: RDP inside the tab** (the Remote Desktop control) instead of a separate mstsc window — tested against
+  servers with a login screen of their own (xrdp) too: the screen shows at once, menus and dialogs of Termigator
+  stay above the remote desktop, and nothing of the Windows desktop shows through it. "Open in a tab" in the RDP
+  editor (Display) turns it off for an entry: it then opens in Remote Desktop Connection as before. The remote
+  desktop follows the tab's size and scale across splits, detached windows and screen changes. Full screen,
+  multiple monitors and shared drives still open mstsc.
+- **Label names in the host list**: a folder or entry with its own label shows the label's name in a small
+  pill in its color, so it reads without telling colors apart (Settings → Labels can turn it off). Entries
+  that inherit it from their folder keep the colored bar, except in Recent, where no folder stands above
+  them and they show the name too.
+- An empty host list offers "New SSH connection…" and "Import ~/.ssh/config hosts…"; an empty pane after a
+  split offers "New local shell".
+
+### Changed
+
+- **macOS: settings and sessions move to `~/Library/Application Support/Termigator`** (or
+  `$XDG_CONFIG_HOME/termigator` when that variable is set). `~/.config` is often left owned by root by
+  tools run under `sudo`, and Termigator could not save there. If you used Termigator 0.5 or 0.6 on a Mac,
+  move the files once: `mv ~/.config/termigator/* ~/Library/Application\ Support/Termigator/` (before the
+  first start of the new version, or with it closed).
+- RDP's start size (`launch.rdp_resolution`) is now the pane the tab opens in by default, not the whole screen.
+- Questions answer with what they do instead of Yes / No: “Overwrite / Skip” for files that already
+  exist, “Update Entry / Add New” when a tab's connection is already in Hosts, “Delete Tunnel”, “Send”
+  (broadcast), “Paste”, “Restart Now / Later” and “Close Anyway” when sessions are still running.
+- Clearer messages: field names as the dialogs show them (“Use mosh”, Extra arguments, Remote command)
+  instead of config keys, one wording for the same failure (“Could not build the ssh command.”), no
+  leftover QTermWidget in the session-log notice, and `~/.ssh` instead of the full path in SSH keys.
+  The editors' button reads “Test connection…” like the menu, and Settings → Labels talks about labels.
+- Empty Credentials and Snippets windows show only what to do first, not a disabled form beside it.
+- Test connection: the DNS row says why briefly (“No address associated with hostname”), and the results
+  use theme icons instead of ✔ ✘.
+- The built-in “Test” label is violet: blue was the selection color and looked like a selected row.
+  Existing configurations keep their colors. Label names in the host list are never smaller than 8 pt.
+- Windows, RDP in its own window (mstsc): it starts at the screen's size, and "Resize the desktop with the window"
+  also scales the picture when the host cannot change its resolution, instead of scroll bars.
+- Windows: changing the terminal's background opacity between 100 % and see-through asks for a restart (a
+  see-through window let the desktop show through a remote desktop in a tab).
+- FluentWinUI3 style: the tab's close button and the terminal icons ("New local shell", the "+" menu) show again
+  instead of blank squares.
+- Settings: Connections explains its fields in notes instead of hover-only tooltips; the Appearance note
+  about restarts is one line; keyboard shortcuts list one section per menu.
+
+### Packages
+
+- New manual workflow **Clients** (`.github/workflows/clients.yml`): installs FreeRDP and TigerVNC the way the
+  messages say (pacman, apt, Homebrew) and checks that Termigator finds and runs them; on Windows, without
+  TigerVNC, that a VNC entry says to install it.
+- The macOS and Windows sources archives retry `craft --fetch` when a download server fails for a moment.
+
+### Known issues
+
+- **Windows: a tab with a remote desktop cannot be detached to its own window yet** (Detach to window is greyed
+  out for it): moved into another window the Remote Desktop control kept showing only a corner of the desktop.
+  Planned for 0.7.0.
+
 ## [0.6.0] - 2026-11-30
 
 Termigator on Windows updates itself; copy and paste in the terminal work as in Konsole and PuTTY.
