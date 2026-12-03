@@ -197,7 +197,15 @@ pub fn reveal_entry(cfg: &Value, state: &mut TreeState, filter: &str, entry: Ent
     } else {
         hosttree::build(cfg, &all, filter, &())
     };
-    let Some(found) = tree.rows.iter().find(|r| r.entry() == Some(entry)) else {
+    // While the tree's state is remembered, a Recent the user collapsed stays shut: the entry's
+    // own folder copy is revealed instead. Without it Recent opens, as before.
+    let auto_open = !hosttree::remembers_folders(cfg);
+    let skip_recent = !state.recent_expanded && !auto_open;
+    let Some(found) = tree
+        .rows
+        .iter()
+        .find(|r| r.entry() == Some(entry) && !(skip_recent && r.in_recent))
+    else {
         return;
     };
     if filtering {

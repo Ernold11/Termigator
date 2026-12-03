@@ -6,7 +6,8 @@ use termigator_core::config::groups::map_group_on_relocate;
 use termigator_core::hosttree::{
     EntryKind, EntryRef, FolderContents, TreeState, all_group_names, delete_folder_into,
     entry_moved, explicit_groups, folder_contents, folder_move_targets, folder_moved,
-    group_environments, group_of, rename_folder, with_folders_kept,
+    group_environments, group_of, remembered_tree_state, rename_folder, store_tree_state,
+    with_folders_kept,
 };
 
 fn cfg(text: &str) -> Value {
@@ -246,4 +247,79 @@ fn folder_changes_survive_a_save_and_reload() {
         ["prod", "prod/web", "test", "test/empty"]
     );
     assert_eq!(settings(&back), settings(&sample()));
+}
+
+fn open(st: &TreeState) -> Vec<&str> {
+    st.expanded_groups.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn open_folders_survive_a_restart_through_renames_moves_and_deletes() {
+    let mut c = sample();
+    let mut st = TreeState {
+        expanded_groups: ["prod".into(), "prod/web".into(), "gone".into()].into(),
+        ..TreeState::default()
+    };
+    assert!(store_tree_state(&mut c, &st));
+    assert!(!store_tree_state(&mut c, &st), "unchanged");
+    // A restart: only what was stored, without folders that no longer exist.
+    let restart = |c: &Value| remembered_tree_state(&cfg(&dump(c)));
+    assert_eq!(open(&restart(&c)), ["prod", "prod/web"]);
+
+    rename_folder(&mut c, &mut st, "prod/web", "front").expect("rename");
+    folder_moved(&mut c, &mut st, "prod", "lab").expect("move");
+    store_tree_state(&mut c, &st);
+    assert_eq!(open(&restart(&c)), ["lab", "lab/prod", "lab/prod/front"]);
+
+    delete_folder_into(&mut c, &mut st, "lab/prod/front", "lab").expect("delete");
+    store_tree_state(&mut c, &st);
+    assert_eq!(open(&restart(&c)), ["lab", "lab/prod"]);
+}
+
+#[test]
+fn a_collapsed_recent_survives_a_restart() {
+    let mut c = sample();
+    let mut st = TreeState {
+        recent_expanded: false,
+        ..TreeState::default()
+    };
+    assert!(store_tree_state(&mut c, &st));
+    assert!(!remembered_tree_state(&cfg(&dump(&c))).recent_expanded);
+    st.recent_expanded = true;
+    assert!(store_tree_state(&mut c, &st));
+    assert!(
+        c.get("window")
+            .and_then(|w| w.get("recent_collapsed"))
+            .is_none()
+    );
+    assert!(remembered_tree_state(&c).recent_expanded);
+}
+
+#[test]
+fn remembering_off_drops_the_record_and_on_again_stores_the_current_state() {
+    let mut c = sample();
+    let st = TreeState {
+        expanded_groups: ["lab".into()].into(),
+        recent_expanded: false,
+    };
+    store_tree_state(&mut c, &st);
+    let stale =
+        cfg("window: {remember_folders: false, expanded_folders: [lab], recent_collapsed: true}");
+    assert_eq!(remembered_tree_state(&stale), TreeState::default());
+
+    let mut off = c.clone();
+    *off.get_mut("window").expect("window") =
+        cfg("{remember_folders: false, expanded_folders: [lab], recent_collapsed: true}");
+    assert!(store_tree_state(&mut off, &st));
+    assert_eq!(off.get("window"), Some(&cfg("{remember_folders: false}")));
+
+    let st = TreeState {
+        expanded_groups: ["prod".into()].into(),
+        recent_expanded: true,
+    };
+    *off.get_mut("window").expect("window") = cfg("{remember_folders: true}");
+    store_tree_state(&mut off, &st);
+    assert_eq!(remembered_tree_state(&off), st);
+    // An old config without the keys: remembering is on, nothing is open, Recent is.
+    assert_eq!(remembered_tree_state(&sample()), TreeState::default());
 }

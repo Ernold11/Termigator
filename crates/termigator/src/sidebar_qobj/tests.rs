@@ -328,8 +328,18 @@ fn reveal_expands_the_folders_or_recent() {
         st.expanded_groups,
         ["prod".into(), "prod/web".into()].into()
     );
+    // A collapsed Recent stays shut: the top-level copy of b is shown instead.
     reveal_entry(&c, &mut st, "", conn(1));
-    assert!(st.recent_expanded, "the Recent copy comes first");
+    assert!(!st.recent_expanded);
+    let auto = cfg(
+        "window: {remember_folders: false}\nconnections:\n- {label: b, host: hb, user: u}\n\
+             recent: ['hb|u|']\n",
+    );
+    reveal_entry(&auto, &mut st, "", conn(0));
+    assert!(
+        st.recent_expanded,
+        "not remembering: the Recent copy comes first"
+    );
     let mut quiet = TreeState::default();
     reveal_entry(&c, &mut quiet, "ha", conn(0));
     assert!(quiet.expanded_groups.is_empty());

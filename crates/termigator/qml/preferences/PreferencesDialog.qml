@@ -222,6 +222,7 @@ PrefWindow {
                 // hint shows up after a style change): grow with it to keep it all in view.
                 Connections {
                     target: pageStack.children[pageStack.currentIndex] ?? null
+                    ignoreUnknownSignals: true // pages that are not a PrefPage have no neededHeight
 
                     function onNeededHeightChanged() {
                         if (dlg.visible)

@@ -15,6 +15,10 @@ PrefPage {
         key: "show_recent"
         text: qsTr("Show Recent connections above the host list")
     }
+    PrefCheck {
+        key: "remember_folders"
+        text: qsTr("Remember which host folders and Recent are expanded")
+    }
     // No form label: the spin box and its text sit in the check boxes' column, like they do.
     RowLayout {
         spacing: Kirigami.Units.smallSpacing

@@ -402,6 +402,8 @@ pub struct RowView {
 pub struct HostListModelRust {
     views: Vec<RowView>,
     state: TreeState,
+    /// The remembered open folders and Recent were read from the config (first refresh).
+    folders_restored: bool,
     filter: String,
     /// Folders collapsed by hand while a search is active (not remembered).
     filter_collapsed: BTreeSet<String>,
@@ -532,7 +534,13 @@ impl qobject::HostListModel {
 
     fn refresh(mut self: Pin<&mut Self>) {
         let (views, status, hint) = with_app(|app| {
-            let me = self.rust();
+            let mut me = self.as_mut().rust_mut();
+            if !me.folders_restored {
+                me.folders_restored = true;
+                me.state = hosttree::remembered_tree_state(&app.cfg);
+            }
+            // In memory only: written with the next save (at the latest when the window closes).
+            hosttree::store_tree_state(&mut app.cfg, &me.state);
             build_views(&app.cfg, &me.state, &me.filter, &me.filter_collapsed)
         });
         // The same rows again (a config change that touched nothing shown, a repeated search):
@@ -582,7 +590,12 @@ impl qobject::HostListModel {
         }
         self.as_mut().refresh();
         let new: Vec<Row> = self.views.iter().map(|v| v.row.clone()).collect();
-        remap_rows(&old, &new, &indices(keep))
+        // One answer per kept row, -1 too (no current row): QML reads them by position.
+        let keep: Vec<usize> = keep
+            .iter()
+            .map(|&i| usize::try_from(i).unwrap_or(usize::MAX))
+            .collect();
+        remap_rows(&old, &new, &keep)
             .into_iter()
             .map(|r| r.and_then(|r| i32::try_from(r).ok()).unwrap_or(-1))
             .collect()

@@ -125,3 +125,60 @@ fn host_tree_is_managed_from_the_keyboard() {
         "deleted entry saved:\n{hosts}"
     );
 }
+
+const RECENT_CONFIG: &str = "\
+connections:
+- {label: a, host: ha, user: u, group: lab}
+- {label: b, host: hb, user: u}
+- {label: c, host: hc, user: u}
+recent: ['hb|u|']
+";
+
+/// Recent collapsed by hand stays shut through drag & drop and a refresh.
+#[test]
+fn collapsed_recent_stays_shut() {
+    let log = common::run_check("u2-recent", RECENT_CONFIG, "sidebar/RecentSmoke.qml");
+    assert!(
+        log.contains("termigator recent smoke: done"),
+        "stderr:\n{log}"
+    );
+}
+
+/// Open folders (nested ones too) and a collapsed Recent come back after a restart; a folder that
+/// no longer exists is dropped.
+#[test]
+fn open_folders_are_remembered() {
+    let first = "\
+connections:
+- {label: a, host: ha, user: u, group: lab}
+- {label: d, host: hd, user: u, group: lab/inner}
+- {label: c, host: hc, user: u}
+recent: ['hc|u|']
+window: {expanded_folders: [lab, gone]}
+";
+    let mut run = common::launch(
+        "u2-folders",
+        first,
+        &["--smoke-check=sidebar/FoldersSmoke.qml"],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(
+        status.success() && log.contains("folders smoke: saved"),
+        "stderr:\n{log}"
+    );
+    let saved = std::fs::read_to_string(run.config.join("config.yaml")).expect("config.yaml");
+    assert!(
+        saved.contains("expanded_folders:\n  - lab/inner\n"),
+        "{saved}"
+    );
+    assert!(
+        !saved.contains("gone") && saved.contains("recent_collapsed: true"),
+        "{saved}"
+    );
+
+    // The restart (the connections went to session.yaml, so the first config is reused).
+    let second = first.replace("[lab, gone]", "[lab/inner], recent_collapsed: true");
+    let log = common::run_check("u2-folders", &second, "sidebar/FoldersSmoke.qml");
+    assert!(log.contains("folders smoke: restored"), "stderr:\n{log}");
+}

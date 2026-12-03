@@ -18,6 +18,7 @@ use termigator_core::config::model::{
     COPY_ON_SELECT, DEFAULT_SCROLLBACK_LINES, default_config, normalize_terminal_mode, section,
     strip_space, truthy, value_int, value_str,
 };
+use termigator_core::hosttree;
 use termigator_core::konsole::{XdgDirs, scheme_dirs};
 use termigator_core::proto::rdp;
 use termigator_core::quick_history;
@@ -363,6 +364,10 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         json!(close_action::configured(cfg).as_str()),
     );
     put("show_recent", json!(flag_of(w, "show_recent", true)));
+    put(
+        hosttree::REMEMBER_FOLDERS_KEY,
+        json!(hosttree::remembers_folders(cfg)),
+    );
     put(quick_history::LIMIT_KEY, json!(quick_history::limit(cfg)));
     put(
         "host_list_detailed",
@@ -491,6 +496,7 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     for name in [
         "tray_icon",
         "show_recent",
+        hosttree::REMEMBER_FOLDERS_KEY,
         "host_list_detailed",
         "confirm_close",
         "confirm_close_tab",

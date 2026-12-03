@@ -345,6 +345,91 @@ pub fn set_sort_mode(cfg: &mut Value, mode: SortMode) -> bool {
     true
 }
 
+/// `window.remember_folders` (default on): the folders left open, and a collapsed Recent, come
+/// back after a restart.
+pub const REMEMBER_FOLDERS_KEY: &str = "remember_folders";
+/// `window.expanded_folders`: the open folders' paths (a folder is known by its path; renames,
+/// moves and deletes remap or drop it in [`TreeState`] before it is stored).
+pub const EXPANDED_FOLDERS_KEY: &str = "expanded_folders";
+/// `window.recent_collapsed: true` while Recent is collapsed (absent when open).
+pub const RECENT_COLLAPSED_KEY: &str = "recent_collapsed";
+
+pub fn remembers_folders(cfg: &Value) -> bool {
+    section(cfg, "window")
+        .get(REMEMBER_FOLDERS_KEY)
+        .is_none_or(truthy)
+}
+
+/// The state stored by [`store_tree_state`], without folders that no longer exist (the default
+/// state when remembering is off).
+pub fn remembered_tree_state(cfg: &Value) -> TreeState {
+    if !remembers_folders(cfg) {
+        return TreeState::default();
+    }
+    let w = section(cfg, "window");
+    let known: BTreeSet<String> = all_group_names(cfg).into_iter().collect();
+    let expanded_groups = match w.get(EXPANDED_FOLDERS_KEY) {
+        Some(Value::Seq(items)) => items
+            .iter()
+            .map(normalize_group_value)
+            .filter(|p| known.contains(p))
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    TreeState {
+        expanded_groups,
+        recent_expanded: !w.get(RECENT_COLLAPSED_KEY).is_some_and(truthy),
+    }
+}
+
+/// Mirrors `state` into `window.expanded_folders` (only folders that exist) and
+/// `window.recent_collapsed`; with remembering off, or nothing to keep, the keys go.
+/// `true` when the config changed.
+pub fn store_tree_state(cfg: &mut Value, state: &TreeState) -> bool {
+    let remember = remembers_folders(cfg);
+    let known: BTreeSet<String> = all_group_names(cfg).into_iter().collect();
+    let open: Vec<Value> = state
+        .expanded_groups
+        .iter()
+        .filter(|p| remember && known.contains(*p))
+        .map(|p| Value::Str(p.clone()))
+        .collect();
+    let folders = put_window(
+        cfg,
+        EXPANDED_FOLDERS_KEY,
+        (!open.is_empty()).then_some(Value::Seq(open)),
+    );
+    let recent = put_window(
+        cfg,
+        RECENT_COLLAPSED_KEY,
+        (remember && !state.recent_expanded).then_some(Value::Bool(true)),
+    );
+    folders || recent
+}
+
+/// Sets (`Some`) or removes (`None`) `window.<key>`; `true` when that changed the config.
+fn put_window(cfg: &mut Value, key: &str, value: Option<Value>) -> bool {
+    if section(cfg, "window").get(key) == value.as_ref() {
+        return false;
+    }
+    match value {
+        None => {
+            if let Some(w) = cfg.get_mut("window") {
+                remove_key(w, key);
+            }
+        }
+        Some(v) => {
+            if !cfg.get("window").is_some_and(is_dict) {
+                set_key(cfg, "window", Value::Map(Vec::new()));
+            }
+            if let Some(w) = cfg.get_mut("window") {
+                set_key(w, key, v);
+            }
+        }
+    }
+    true
+}
+
 /// The manual folder order (`group_order:`): folder paths, siblings compared by position.
 pub fn group_order(cfg: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

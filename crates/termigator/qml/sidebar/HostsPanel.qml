@@ -771,6 +771,7 @@ FocusScope {
             sep(m);
             keyed(add(m, qsTr("Move up"), () => finish(hostModel.moveFolderBy(g, -1)), manual), "Alt+Up");
             keyed(add(m, qsTr("Move down"), () => finish(hostModel.moveFolderBy(g, 1)), manual), "Alt+Down");
+            sortMenu(m); // also here: a full list has no empty space to right-click
             sep(m);
             keyed(add(m, qsTr("Delete folder…"), () => deleteGroup(g)), "Del");
         } else {
@@ -806,6 +807,7 @@ FocusScope {
             sep(m);
             keyed(add(m, qsTr("Move up"), () => moveBy(i, -1), manual), "Alt+Up");
             keyed(add(m, qsTr("Move down"), () => moveBy(i, 1), manual), "Alt+Down");
+            sortMenu(m); // also here: a full list has no empty space to right-click
             sep(m);
             keyed(add(m, qsTr("Delete…"), () => removeEntry(i)), "Del");
         }

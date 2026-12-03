@@ -32,6 +32,9 @@ window:
   # How many targets the toolbar's Quick connect field remembers (newest first, kept in
   # quick_history; passwords are never stored). 0 keeps none. Also in Settings > Application.
   # quick_history_limit: 20
+  # Open the host folders that were expanded when Termigator last closed, and keep a collapsed
+  # Recent shut (kept in expanded_folders / recent_collapsed). Also in Settings > Application.
+  # remember_folders: true
 
 launch:
   shell: bash

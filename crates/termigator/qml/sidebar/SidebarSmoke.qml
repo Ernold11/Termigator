@@ -239,16 +239,16 @@ Item {
             panel.setCurrent(rowOf("desk"), true);
             press(Qt.Key_Return);
             const m = menuAt(rowOf("desk"));
-            expect(m === "!Connect / Run|Test connection…|Network tools>|Copy RDP command|Copy address|-|!Edit…|Rename|Duplicate entry|Move to folder…|Label>|Set icon>|-|Cut|Copy|!Paste|-|Move up|Move down|-|Delete…", "rdp menu " + m);
+            expect(m === "!Connect / Run|Test connection…|Network tools>|Copy RDP command|Copy address|-|!Edit…|Rename|Duplicate entry|Move to folder…|Label>|Set icon>|-|Cut|Copy|!Paste|-|Move up|Move down|Sort>|-|Delete…", "rdp menu " + m);
         },
         // The menus of the list context menu: texts and order.
         () => {
             const empty = menuAt(-1);
             expect(empty === "!Add SSH connection…|!Add RDP connection…|!Add VNC connection…|!Add Telnet connection…|!Add serial connection…|!Add favorite command…|-|New folder…|!Paste|-|Sort>", "empty menu " + empty);
             const folder = menuAt(0);
-            expect(folder === "Expand|-|!Add SSH connection here…|!Add RDP connection here…|!Add VNC connection here…|!Add Telnet connection here…|!Add serial connection here…|!Add favorite command here…|-|New subfolder…|Label>|Rename folder|Move folder to…|-|Cut|Copy|!Paste|-|Move up|Move down|-|Delete folder…", "folder menu " + folder);
+            expect(folder === "Expand|-|!Add SSH connection here…|!Add RDP connection here…|!Add VNC connection here…|!Add Telnet connection here…|!Add serial connection here…|!Add favorite command here…|-|New subfolder…|Label>|Rename folder|Move folder to…|-|Cut|Copy|!Paste|-|Move up|Move down|Sort>|-|Delete folder…", "folder menu " + folder);
             const fav = menuAt(rowOf("top"));
-            expect(fav === "!Connect / Run|-|!Edit…|Rename|Duplicate entry|Move to folder…|-|Cut|Copy|!Paste|-|Move up|Move down|-|Delete…", "favorite menu " + fav);
+            expect(fav === "!Connect / Run|-|!Edit…|Rename|Duplicate entry|Move to folder…|-|Cut|Copy|!Paste|-|Move up|Move down|Sort>|-|Delete…", "favorite menu " + fav);
             const m = panel.buildContextMenu(rowOf("desk"));
             const net = m.itemAt(2).subMenu;
             expect(menuTexts(net) === "!Ping|!Trace route|!DNS lookup|!Check port|!Scan common ports", "network tools " + menuTexts(net));

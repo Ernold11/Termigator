@@ -14,6 +14,11 @@ versions follow [Semantic Versioning](https://semver.org/).
   saving, and a key the terminal needs (Ctrl+letter, Tab, Enter, Backspace, Esc) or a key on its own (a
   letter, an arrow, Delete…) is refused — F-keys may stand alone. Only the changes are stored (`shortcuts:`
   in config.yaml). The host list and Files keys stay fixed.
+- **Folders stay open after a restart**: the host list remembers which folders (nested ones too) were
+  expanded, and a collapsed Recent, and restores them; renamed, moved or deleted folders are followed. A
+  collapsed Recent also stays shut when a host in it is dragged, moved or renamed.
+  Settings → Application → "Remember which host folders and Recent are expanded" (on by default;
+  `window.expanded_folders` / `window.recent_collapsed` in config.yaml).
 - **Host list order**: right-click the empty space under the list → Sort: Manual (drag to reorder), Name
   A–Z or Z–A. In the manual order a folder dropped on the edge of another takes its place, and Move up /
   Move down (Alt+↑ / Alt+↓) moves it among its siblings (`group_order:` in config.yaml).
