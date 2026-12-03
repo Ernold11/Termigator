@@ -48,6 +48,20 @@ const MAIN_QML: &str = "qrc:/qt/qml/Termigator/qml/shell/ShellWindow.qml";
 fn askpass_helper(channel: &str) -> ExitCode {
     use std::io::Write;
     let prompt = std::env::args().nth(1).unwrap_or_default();
+    // A new host key: the user answers in the session's terminal, as with ssh on its own.
+    if askpass::classify(&prompt) == askpass::PromptKind::Confirm {
+        return match askpass::ask_on_tty(&prompt) {
+            Some(reply) => {
+                let mut out = std::io::stdout();
+                if out.write_all(&reply).and_then(|()| out.flush()).is_ok() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            None => ExitCode::FAILURE,
+        };
+    }
     let token = std::env::var(askpass::TOKEN_ENV).unwrap_or_default();
     match askpass::fetch(std::path::Path::new(channel), &token, &prompt) {
         Ok(Some(reply)) => {
@@ -320,7 +334,7 @@ fn restart() {
     let args = args
         .into_iter()
         .filter(|a| a != shell_qobj::RESTORE_ARG && a != "--warm-up");
-    let started = std::env::current_exe().and_then(|exe| {
+    let started = termigator_core::platform::self_exe().and_then(|exe| {
         std::process::Command::new(exe)
             .args(args)
             .arg(shell_qobj::RESTORE_ARG)

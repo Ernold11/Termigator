@@ -904,7 +904,7 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
     if has_password {
         // Windows has no sshpass, and through a jump host sshpass would answer the jump host's
         // prompt: ssh asks the askpass helper instead (see `ssh_password_env`).
-        if !password_via_askpass(conn) {
+        if !password_via_askpass(conn) && !launch.get(ASKPASS_IN_TERMINAL).is_some_and(truthy) {
             if (env.which)("sshpass").is_none() {
                 return Err(NO_SSHPASS.to_owned());
             }
@@ -918,6 +918,15 @@ pub fn build_ssh_command_with(conn: &Value, launch: &Value, env: &Env) -> Result
 /// Environment for spawning a built command: `SSHPASS` for `sshpass -e`. A sealed token is
 /// refused, never sent (the connection must be revealed first).
 pub fn ssh_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultError> {
+    password_env(conn, password_via_askpass(conn))
+}
+
+/// [`ssh_password_env`] for a command built with [`ASKPASS_IN_TERMINAL`]: always the helper.
+pub fn terminal_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultError> {
+    password_env(conn, true)
+}
+
+fn password_env(conn: &Value, via_askpass: bool) -> Result<Vec<(String, Secret)>, VaultError> {
     let password = text(conn.get("password"));
     if is_sealed_text(&password) {
         return Err(VaultError::Vault(
@@ -928,7 +937,7 @@ pub fn ssh_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultErro
         return Ok(Vec::new());
     }
     let password = Secret::new(password.into_bytes());
-    if password_via_askpass(conn) {
+    if via_askpass {
         return askpass_env(&password, conn);
     }
     Ok(vec![("SSHPASS".to_owned(), password)])
@@ -942,6 +951,11 @@ pub fn password_via_askpass(conn: &Value) -> bool {
     cfg!(any(windows, target_os = "macos"))
         || normalize_proxy_jump_hops(conn).is_ok_and(|hops| !hops.is_empty())
 }
+
+/// `launch.askpass_in_terminal` (set by the app for a terminal tab, never by the golden configs):
+/// the saved password goes through the askpass helper on Linux too, so a new host key is asked in
+/// the tab (sshpass gives up on it with exit 6). Pair it with [`terminal_password_env`].
+pub const ASKPASS_IN_TERMINAL: &str = "askpass_in_terminal";
 
 /// `(major, minor)` of the local OpenSSH (`ssh -V`), read once; `None` when unknown.
 fn local_openssh_version() -> Option<(u32, u32)> {
@@ -989,7 +1003,7 @@ fn askpass_env(password: &Secret, conn: &Value) -> Result<Vec<(String, Secret)>,
         user: strip_space(&text(conn.get("user"))).to_owned(),
         host: strip_space(&text(conn.get("host"))).to_owned(),
     });
-    let exe = std::env::current_exe().map_err(|_| unavailable())?;
+    let exe = crate::platform::self_exe().map_err(|_| unavailable())?;
     let env = askpass::env_for(password, target.as_ref(), &exe.to_string_lossy())
         .ok_or_else(unavailable)?;
     Ok(env
@@ -1020,7 +1034,8 @@ pub fn x11_display_warning(conn: &Value, display: Option<&str>) -> Option<String
 
 /// Clipboard variant of a command line: a masked `SSHPASS=` prefix instead of the password.
 pub fn clipboard_ssh_command(cmd: &str, conn: &Value) -> String {
-    if text(conn.get("password")).is_empty() {
+    // Only a line that reads $SSHPASS needs it said (the tab's askpass line has no sshpass).
+    if text(conn.get("password")).is_empty() || !cmd.starts_with("sshpass ") {
         cmd.to_owned()
     } else {
         format!("SSHPASS='****' {cmd}")

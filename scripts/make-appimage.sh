@@ -146,6 +146,8 @@ sed -e '/^#!/d' -e 's/^TryExec=.*//' "$REPO/termigator.desktop" >"$APPDIR/termig
 cat >"$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
+# The app runs itself again (restart, the ssh password helper) through this script, not the loader.
+export TERMIGATOR_EXE="$HERE/AppRun"
 exec "$HERE/usr/lib/ld-linux-x86-64.so.2" --library-path "$HERE/usr/lib" --argv0 termigator "$HERE/usr/bin/termigator" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"

@@ -310,7 +310,7 @@ fn open_connection(
     let mut notice = None;
     if proto == PROTOCOL_SSH {
         env = secret_pairs(ssh_session_env(c));
-        env.extend(ssh_password_env(&revealed)?);
+        env.extend(terminal_password_env(&revealed)?);
         if built.is_ok() {
             let key = termigator_core::proto::ssh::identity_warning(
                 c,
@@ -464,7 +464,7 @@ pub fn reopen_plan(
         && let Ok(revealed) = reveal(cfg, entry, key)
     {
         env = secret_pairs(ssh_session_env(entry));
-        env.extend(ssh_password_env(&revealed).unwrap_or_default());
+        env.extend(terminal_password_env(&revealed).unwrap_or_default());
     }
     Some((cmd, env))
 }

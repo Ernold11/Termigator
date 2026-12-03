@@ -222,14 +222,14 @@ fn connection_plans_like_golden() {
         StartSizes::default(),
     ));
     assert!(title.starts_with("u@h"));
-    let want = if cfg!(windows) {
-        // Windows: the askpass channel, one token per password.
-        termigator_core::proto::ssh::ssh_password_env(&doc::load("password: s3").expect("yaml"))
-            .expect("askpass env")
-    } else {
-        vec![("SSHPASS".to_owned(), Secret::new(b"s3".to_vec()))]
-    };
-    assert_eq!(env, want);
+    // The askpass channel, one token per password (a new host key is asked in the tab); the
+    // password itself stays in the app.
+    let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(
+        keys.contains(&"SSH_ASKPASS_REQUIRE") && !keys.contains(&"SSHPASS"),
+        "{keys:?}"
+    );
+    assert!(env.iter().all(|(_, v)| v.expose() != b"s3"));
 
     let sealed = entry("{host: h, user: u, password: 'enc:v1:AAAA'}");
     let text = "Cannot decrypt the saved password:\nThe vault is locked.".to_owned();
@@ -430,8 +430,9 @@ fn a_sealed_credential_password_reaches_the_tab() {
         StartSizes::default(),
     ));
     assert!(inner.contains("root@h"), "{inner}");
+    // Revealed: the askpass helper gets it (a sealed one would have stopped the plan).
     assert!(
-        env.contains(&("SSHPASS".to_owned(), Secret::new(b"pc".to_vec()))),
+        env.iter().any(|(k, _)| k == "SSH_ASKPASS") && env.iter().all(|(_, v)| v.expose() != b"pc"),
         "{env:?}"
     );
 }

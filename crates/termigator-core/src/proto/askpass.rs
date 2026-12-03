@@ -102,6 +102,32 @@ pub fn answer(prompt: &str, secret: &Secret, target: Option<&Target>) -> Option<
     Some(out)
 }
 
+/// A yes/no question (a new host key) asked on the controlling terminal, as ssh asks it without a
+/// helper: the typed line, or `None` without a terminal (Files, scp and tunnels run without one;
+/// ssh then refuses the host). Never the saved password.
+pub fn ask_on_tty(prompt: &str) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        let tty = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .ok()?;
+        (&tty).write_all(prompt.as_bytes()).ok()?;
+        let mut line = Vec::new();
+        BufReader::new((&tty).take(MAX_LINE))
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        (!line.is_empty()).then_some(line)
+    }
+    #[cfg(not(unix))]
+    {
+        // shortcut: Windows has no /dev/tty; a new host key is refused there (connect once from a console).
+        let _ = prompt;
+        None
+    }
+}
+
 /// Environment that makes ssh call `exe --askpass`-style helper `exe` for every prompt, even
 /// with a terminal attached (`SSH_ASKPASS_REQUIRE=force`), plus the channel the helper dials.
 pub fn env(exe: &str, channel: &str, token: &str) -> Vec<(String, String)> {

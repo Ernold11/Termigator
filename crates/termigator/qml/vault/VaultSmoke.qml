@@ -225,7 +225,8 @@ Item {
             if (area.tabList.length !== 1)
                 return false;
             expect(!area.messageBox.visible, "warning after unlock: " + area.messageBox.text);
-            expect(area.tabList[0].extraEnv !== null && !!area.tabList[0].extraEnv.SSHPASS, "no password in the tab's environment");
+            // The tab hands the password to ssh through the askpass helper (a new host key is asked in the tab).
+            expect(area.tabList[0].extraEnv !== null && !!area.tabList[0].extraEnv.SSH_ASKPASS && !area.tabList[0].extraEnv.SSHPASS, "no askpass helper in the tab's environment");
             shell.openConnection(connectionJson(0)); // unlocked: no question
         },
         () => {
@@ -435,7 +436,7 @@ Item {
             if (area.tabList.length !== 2)
                 return false;
             expect(area.tabList[0].title === "web" && area.tabList[1].title === "web", "restored tabs");
-            expect(area.tabList[1].extraEnv !== null && !!area.tabList[1].extraEnv.SSHPASS, "second tab without the password");
+            expect(area.tabList[1].extraEnv !== null && !!area.tabList[1].extraEnv.SSH_ASKPASS, "second tab without the password helper");
             expect(!backend.needsUnlock() && !area.messageBox.visible, "state after restore");
             shell.shellActions.actions["tools.master_password"].trigger();
         },

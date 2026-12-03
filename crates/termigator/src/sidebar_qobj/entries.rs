@@ -62,7 +62,9 @@ pub(super) fn with_credential(cfg: &Value, c: &Value) -> Value {
 
 /// `launch.track_remote_folder` (Preferences → Terminal, on unless turned off) as the flag
 /// `build_ssh_command` reads: the SSH tab then starts its shell through the OSC 7 bootstrap.
-fn with_folder_tracking(lo: &Value) -> Value {
+/// Also [`ssh::ASKPASS_IN_TERMINAL`]: a new host key is asked in the tab (the env side is
+/// `ssh::terminal_password_env`).
+fn for_terminal(lo: &Value) -> Value {
     let mut lo = lo.clone();
     let on = lo.get("track_remote_folder").is_none_or(truthy);
     if let Value::Map(m) = &mut lo {
@@ -70,6 +72,10 @@ fn with_folder_tracking(lo: &Value) -> Value {
         m.push((
             Value::Str("track_remote_folder".to_owned()),
             Value::Bool(on),
+        ));
+        m.push((
+            Value::Str(ssh::ASKPASS_IN_TERMINAL.to_owned()),
+            Value::Bool(true),
         ));
     }
     lo
@@ -101,7 +107,7 @@ fn conn_command(cfg: &Value, c: &Value, resolve_vnc: bool) -> Result<String, Str
         PROTOCOL_VNC => vnc_command(&c, lo, resolve_vnc),
         PROTOCOL_TELNET => telnet::build_telnet_command(&c, &vnc::which_in_path),
         PROTOCOL_SERIAL => serial::build_serial_command(&c, lo, &vnc::which_in_path),
-        _ => ssh::build_ssh_command(&c, &with_folder_tracking(lo)),
+        _ => ssh::build_ssh_command(&c, &for_terminal(lo)),
     }
 }
 

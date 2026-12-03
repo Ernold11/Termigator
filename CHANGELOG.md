@@ -42,6 +42,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **SSH with a saved password to a new host**: the tab now asks whether to trust the host key, as ssh does
+  in Konsole (type yes or no); before, the connection failed until the key was in `known_hosts` (Linux:
+  sshpass gave up on the question; Windows, macOS and jump hosts: the password helper refused it). A changed
+  key is still refused. The Files panel, scp and tunnels cannot ask: connect in a tab first.
 - The serial editor's Data / Parity / Stop row ends with the other fields, and a dialog made smaller no
   longer jumps back taller.
 - An empty host list shows one welcome message instead of two.

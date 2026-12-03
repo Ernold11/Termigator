@@ -286,12 +286,12 @@ fn copy_masks_the_password() {
     let c = cfg("credentials:\n- {name: ops, user: root, password: pw}\n\
              connections:\n- {label: web, host: h, credential: ops}\n- {label: plain, host: h, user: u}\n");
     let conns = seq(&c, "connections");
-    if vnc::which_in_path("sshpass") {
-        let (cmd, notice) = copy_command(&c, &conns[0]).expect("ssh line");
-        assert!(cmd.starts_with("SSHPASS='****' sshpass -e "), "{cmd}");
-        assert!(cmd.contains("root@h"), "{cmd}");
-        assert_eq!(notice, "Copied the SSH command of “web” to the clipboard.");
-    }
+    // The tab's line has no sshpass (the askpass helper answers there): pasted elsewhere, ssh
+    // asks for the password itself, and the password is never in the text.
+    let (cmd, notice) = copy_command(&c, &conns[0]).expect("ssh line");
+    assert!(cmd.starts_with("ssh ") && !cmd.contains("pw"), "{cmd}");
+    assert!(cmd.contains("root@h"), "{cmd}");
+    assert_eq!(notice, "Copied the SSH command of “web” to the clipboard.");
     let (cmd, _) = copy_command(&c, &conns[1]).expect("ssh line");
     assert!(!cmd.contains("SSHPASS"));
     let broken = cfg("connections:\n- {label: x, host: h}\n");

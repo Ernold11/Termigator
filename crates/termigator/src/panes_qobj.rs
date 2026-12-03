@@ -35,8 +35,8 @@ use termigator_core::proto::rdp::{
 };
 use termigator_core::proto::serial::serial_access_problem;
 use termigator_core::proto::ssh::{
-    build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env, which,
-    x11_display_warning,
+    build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env,
+    terminal_password_env, which, x11_display_warning,
 };
 use termigator_core::quick_history;
 use termigator_core::shell::quote;

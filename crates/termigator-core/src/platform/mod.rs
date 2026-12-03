@@ -3,6 +3,16 @@
 
 /// Names to try for `name` on Windows: itself when it already ends in one of `pathext`
 /// (`;`-separated, like `%PATHEXT%`), else `name` plus each extension, in that order.
+/// This program, to run again (restart, the askpass helper). A bundled build starts through its
+/// own dynamic loader (`AppRun`), so `current_exe` is that loader there: `AppRun` names itself in
+/// `TERMIGATOR_EXE`.
+pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
+    match std::env::var_os("TERMIGATOR_EXE") {
+        Some(p) if !p.is_empty() => Ok(p.into()),
+        _ => std::env::current_exe(),
+    }
+}
+
 pub fn pathext_names(name: &str, pathext: &str) -> Vec<String> {
     let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
     let lower = name.to_ascii_lowercase();

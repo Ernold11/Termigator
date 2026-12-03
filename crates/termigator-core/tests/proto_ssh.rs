@@ -11,11 +11,11 @@ use std::path::PathBuf;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::proto::ssh::{
-    Env, KeyKind, available_shells, available_shells_from, build_ssh_command_with,
-    classify_key_file, clipboard_ssh_command, default_interactive_shell, format_proxy_jump_for_ui,
-    forward_specs_from_yaml, identity_flags, identity_warning, keepalive_ssh_opts,
-    parse_openssh_version, parse_quick_ssh_target, ssh_control_opts, ssh_password_env,
-    ssh_session_env, x11_display_warning,
+    ASKPASS_IN_TERMINAL, Env, KeyKind, available_shells, available_shells_from,
+    build_ssh_command_with, classify_key_file, clipboard_ssh_command, default_interactive_shell,
+    format_proxy_jump_for_ui, forward_specs_from_yaml, identity_flags, identity_warning,
+    keepalive_ssh_opts, parse_openssh_version, parse_quick_ssh_target, ssh_control_opts,
+    ssh_password_env, ssh_session_env, terminal_password_env, x11_display_warning,
 };
 
 fn fix_dir() -> String {
@@ -417,6 +417,32 @@ fn remote_command_and_mosh() {
         build(&bad, &Value::Null, &[])
             .expect_err("quoting")
             .contains("quoting")
+    );
+}
+
+/// A terminal tab: the saved password goes through the askpass helper on every platform (it lets
+/// the user answer a new host key in the tab), without needing sshpass.
+#[test]
+fn a_terminal_tab_sends_the_password_through_askpass() {
+    let p = conn(&[
+        ("host", s("h")),
+        ("user", s("u")),
+        ("password", s("s3cret")),
+    ]);
+    let tab = conn(&[
+        ("ssh_keepalive", Value::Bool(false)),
+        (ASKPASS_IN_TERMINAL, Value::Bool(true)),
+    ]);
+    assert_eq!(build(&p, &tab, &[]), Ok("ssh u@h".to_owned()));
+    let env = terminal_password_env(&p).expect("askpass env");
+    let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(
+        keys.contains(&"SSH_ASKPASS_REQUIRE") && !keys.contains(&"SSHPASS"),
+        "{keys:?}"
+    );
+    assert!(
+        env.iter().all(|(_, v)| v.expose() != b"s3cret"),
+        "the password stays in the app"
     );
 }
 
