@@ -118,3 +118,25 @@ fn a_session_end_closes_the_window_without_asking() {
         "stderr:\n{log}"
     );
 }
+
+/// The tray menu's Exit with a real local shell tab open asks first, with the window hidden in the
+/// tray and with it shown; Cancel keeps Termigator running as it was.
+#[test]
+fn the_trays_exit_asks_while_a_session_runs() {
+    for (name, extra) in [
+        ("tray-exit-hidden", None),
+        ("tray-exit-shown", Some("--tray-visible")),
+    ] {
+        let mut args = vec!["--smoke-check=shell/TrayQuitCheck.qml"];
+        args.extend(extra);
+        let mut run = common::launch(name, SHELL, &args);
+        let status = run.wait(60, |_| {});
+        let log = run.log();
+        assert!(status.success(), "{name}: exit {status}, stderr:\n{log}");
+        assert!(
+            log.contains("termigator tray quit: asked: 1 embedded session(s) are still running")
+                && log.contains("termigator tray quit: done"),
+            "{name}: stderr:\n{log}"
+        );
+    }
+}

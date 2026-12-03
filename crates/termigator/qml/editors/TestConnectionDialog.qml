@@ -41,8 +41,10 @@ Window {
 
     title: qsTr("Test connection — %1").arg(heading)
     width: Math.max(520, layout.implicitWidth + 2 * Kirigami.Units.largeSpacing * 2)
-    height: layout.implicitHeight + 2 * Kirigami.Units.largeSpacing * 2
+    // Never past the screen; never so low that the steps or the buttons go under (R11).
+    height: Math.min(layout.implicitHeight + 2 * Kirigami.Units.largeSpacing * 2, Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight - 80 : 100000)
     minimumWidth: 520
+    minimumHeight: layout.Layout.minimumHeight + 2 * Kirigami.Units.largeSpacing * 2
     flags: Qt.Dialog
     modality: Qt.ApplicationModal
     color: Kirigami.Theme.backgroundColor

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import Termigator
 
 // QInputDialog.getText / getItem (editable) for the host list: open with `ask()`; `done(text)`
 // runs after OK (or Enter in the field).
@@ -56,9 +57,16 @@ QQC2.Dialog {
     }
     onRejected: done = null
 
-    ColumnLayout {
+    // Grows with its content up to the window, then scrolls; the buttons stay below (R11).
+    contentWidth: body.implicitWidth
+    contentHeight: body.implicitHeight
+    height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
+
+    DialogBody {
+        id: body
+
         anchors.fill: parent
-        spacing: 6
+        column.spacing: 6
 
         QQC2.Label {
             Layout.fillWidth: true

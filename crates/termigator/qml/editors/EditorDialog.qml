@@ -22,7 +22,7 @@ Window {
     property string sizeName: ""
     property bool testable: false
     property int minWidth: 460
-    default property alias content: body.data
+    default property alias content: body.content
     readonly property int margin: Kirigami.Units.largeSpacing * 2
 
     // fn() -> "" or why the form cannot be stored; the window stays open with the text shown.
@@ -45,7 +45,7 @@ Window {
     }
 
     width: Math.max(minWidth, layout.implicitWidth + 2 * margin)
-    height: layout.implicitHeight + 2 * margin
+    height: Math.min(layout.implicitHeight + 2 * margin, body.screenHeight)
     minimumWidth: Math.max(minWidth, layout.Layout.minimumWidth + 2 * margin)
     minimumHeight: layout.Layout.minimumHeight + 2 * margin
     flags: Qt.Dialog
@@ -93,12 +93,10 @@ Window {
             visible: dlg.error !== ""
         }
 
-        ColumnLayout {
+        DialogBody {
             id: body
 
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: Kirigami.Units.largeSpacing
+            window: dlg
         }
 
         RowLayout {

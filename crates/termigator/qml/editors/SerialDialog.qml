@@ -52,7 +52,7 @@ EditorDialog {
 
     title: ctx.title
     sizeName: "SerialConnectionDialog"
-    minWidth: 460
+    minWidth: 580 // the Data / Parity / Stop row does not wrap (R11 layout check)
     Component.onCompleted: load()
 
     Kirigami.FormLayout {
@@ -89,7 +89,7 @@ EditorDialog {
             DataCombo {
                 id: dataBits
 
-                Layout.fillWidth: false
+                Layout.fillWidth: true // the three share the row, which ends where the other fields end
                 model: dlg.choices(["8", "7", "6", "5"])
                 Accessible.name: qsTr("Data")
             }
@@ -99,7 +99,7 @@ EditorDialog {
             DataCombo {
                 id: parity
 
-                Layout.fillWidth: false
+                Layout.fillWidth: true
                 model: dlg.choices(["none", "even", "odd"])
                 Accessible.name: qsTr("Parity")
             }
@@ -109,12 +109,9 @@ EditorDialog {
             DataCombo {
                 id: stopBits
 
-                Layout.fillWidth: false
+                Layout.fillWidth: true
                 model: dlg.choices(["1", "2"])
                 Accessible.name: qsTr("Stop")
-            }
-            Item {
-                Layout.fillWidth: true
             }
         }
         DataCombo {

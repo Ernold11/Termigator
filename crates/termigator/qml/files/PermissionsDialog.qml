@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import Termigator
 
 // rwx check boxes for owner / group / others, kept in step with an octal field.
 // `ask(what, mode, anyDir, done)`; `done(mode, recursive)`
@@ -77,9 +78,16 @@ QQC2.Dialog {
     }
     onRejected: done = null
 
-    ColumnLayout {
+    // Grows with its content up to the window, then scrolls; the buttons stay below (R11).
+    contentWidth: body.implicitWidth
+    contentHeight: body.implicitHeight
+    height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
+
+    DialogBody {
+        id: body
+
         anchors.fill: parent
-        spacing: 6
+        column.spacing: 6
 
         QQC2.Label {
             text: qsTr("Permissions of %1").arg(dlg.what)

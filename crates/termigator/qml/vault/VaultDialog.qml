@@ -23,7 +23,7 @@ Window {
     property bool keepAlive: false
     property int minWidth: 380
     property bool accepting: false
-    default property alias content: body.data
+    default property alias content: body.content
     readonly property alias buttons: buttons
     readonly property int margin: Kirigami.Units.largeSpacing * 2
 
@@ -44,7 +44,7 @@ Window {
     }
 
     width: Math.max(minWidth, layout.implicitWidth + 2 * margin)
-    height: layout.implicitHeight + 2 * margin
+    height: Math.min(layout.implicitHeight + 2 * margin, body.screenHeight)
     minimumWidth: Math.max(minWidth, layout.Layout.minimumWidth + 2 * margin)
     minimumHeight: layout.Layout.minimumHeight + 2 * margin
     flags: Qt.Dialog
@@ -85,12 +85,10 @@ Window {
         Keys.onEnterPressed: dlg.accept()
         Keys.onEscapePressed: dlg.reject()
 
-        ColumnLayout {
+        DialogBody {
             id: body
 
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: Kirigami.Units.largeSpacing
+            window: dlg
         }
 
         QQC2.DialogButtonBox {

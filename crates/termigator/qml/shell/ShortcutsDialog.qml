@@ -25,6 +25,8 @@ Window {
     title: qsTr("Keyboard Shortcuts")
     width: 560
     height: 520
+    minimumWidth: 420 // the list scrolls; the search field and Close stay (R11)
+    minimumHeight: 320
     flags: Qt.Dialog
     modality: Qt.ApplicationModal
     color: Kirigami.Theme.backgroundColor

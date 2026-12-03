@@ -23,7 +23,7 @@ Window {
     property var validate: null
     property int minWidth: 460
     property int minHeight: 0
-    default property alias content: body.data
+    default property alias content: body.content
     readonly property int margin: Kirigami.Units.largeSpacing * 2
     readonly property alias messageBox: box
 
@@ -47,7 +47,7 @@ Window {
     }
 
     width: Math.max(minWidth, layout.implicitWidth + 2 * margin)
-    height: Math.max(minHeight, layout.implicitHeight + 2 * margin)
+    height: Math.min(Math.max(minHeight, layout.implicitHeight + 2 * margin), body.screenHeight)
     minimumWidth: Math.max(minWidth, layout.Layout.minimumWidth + 2 * margin)
     minimumHeight: Math.max(minHeight, layout.Layout.minimumHeight + 2 * margin)
     flags: Qt.Dialog
@@ -89,12 +89,10 @@ Window {
 
         Keys.onEscapePressed: dlg.reject()
 
-        ColumnLayout {
+        DialogBody {
             id: body
 
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: Kirigami.Units.largeSpacing
+            window: dlg
         }
 
         QQC2.DialogButtonBox {

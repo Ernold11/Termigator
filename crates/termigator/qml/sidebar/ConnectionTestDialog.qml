@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator
 
 // Test connection: DNS, ping, TCP port and
 // server greeting for one entry, no login. The probe runs on a thread (HostListModel); closing
@@ -79,9 +80,16 @@ QQC2.Dialog {
         }
     }
 
-    ColumnLayout {
+    // Grows with its content up to the window, then scrolls; the buttons stay below (R11).
+    contentWidth: body.implicitWidth
+    contentHeight: body.implicitHeight
+    height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
+
+    DialogBody {
+        id: body
+
         anchors.fill: parent
-        spacing: 8
+        column.spacing: 8
 
         QQC2.TextArea {
             Layout.fillWidth: true
