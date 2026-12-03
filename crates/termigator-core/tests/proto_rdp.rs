@@ -208,6 +208,20 @@ fn sealed_token_is_refused() {
 }
 
 #[test]
+fn a_password_with_a_line_break_is_refused() {
+    for pw in ["two\nlines", "cr\r"] {
+        let conn = map(&[("password", s(pw))]);
+        assert!(
+            rdp_password_env(&conn)
+                .unwrap_err()
+                .to_string()
+                .contains("line break"),
+            "{pw:?}"
+        );
+    }
+}
+
+#[test]
 fn client_resolution_order() {
     let none = Value::Null;
     assert_eq!(

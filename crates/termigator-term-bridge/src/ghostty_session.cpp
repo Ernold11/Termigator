@@ -10,6 +10,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMetaObject>
+#include <QtCore/QPointer>
 #include <QtCore/QSocketNotifier>
 #include <QtCore/QtDebug>
 #include <QtGui/QClipboard>
@@ -218,9 +219,12 @@ void GhosttySession::handleOutput(const char *data, qsizetype size)
 {
     // Rust first: it may re-attach or tear down; the engine is still ours.
     if (m_id != 0) {
+        const QPointer<GhosttySession> self(this);
         on_output(m_id, rust::Slice<const std::uint8_t>(
                              reinterpret_cast<const std::uint8_t *>(data),
                              static_cast<std::size_t>(size)));
+        if (!self)
+            return; // the handler closed this session
     }
     m_engine->feed(rust::Slice<const std::uint8_t>(
         reinterpret_cast<const std::uint8_t *>(data), static_cast<std::size_t>(size)));
@@ -267,8 +271,12 @@ void GhosttySession::drainEvents()
         const QJsonObject event = value.toObject();
         const QString type = event.value(QStringLiteral("t")).toString();
         if (type == QStringLiteral("pty")) {
-            m_pending.append(QByteArray::fromHex(
-                event.value(QStringLiteral("d")).toString().toLatin1()));
+            // The engine's replies (cursor position, device attributes…). A program that asks
+            // without reading its input would grow the unwritten bytes without end: past 1 MiB
+            // its replies are dropped (typed keys and pastes are kept).
+            if (m_pending.size() < 1024 * 1024)
+                m_pending.append(QByteArray::fromHex(
+                    event.value(QStringLiteral("d")).toString().toLatin1()));
             flushPending();
         } else if (type == QStringLiteral("bell")) {
             emit bell(QStringLiteral("Bell in session '%1'").arg(m_title));

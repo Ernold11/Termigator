@@ -19,7 +19,7 @@ use std::{collections::HashMap, io, sync::Mutex, sync::OnceLock, sync::mpsc, thr
 
 use termigator_core::proc::pty::Pty;
 
-type Writers = Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>;
+type Writers = Mutex<HashMap<u64, mpsc::SyncSender<Vec<u8>>>>;
 
 fn writers() -> &'static Writers {
     static WRITERS: OnceLock<Writers> = OnceLock::new();
@@ -28,7 +28,7 @@ fn writers() -> &'static Writers {
 
 /// A poisoned registry is still a usable map (a panic in a thread must not lose the writer of
 /// another session), so the guard is recovered instead of unwrapped.
-fn lock(map: &Writers) -> std::sync::MutexGuard<'_, HashMap<u64, mpsc::Sender<Vec<u8>>>> {
+fn lock(map: &Writers) -> std::sync::MutexGuard<'_, HashMap<u64, mpsc::SyncSender<Vec<u8>>>> {
     map.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -69,7 +69,9 @@ fn attach_feed(id: u64, pty: &mut Pty) -> Result<(), String> {
             termigator_term_bridge::eof_ghostty_pty(id);
         })
         .map_err(|e| format!("cannot start the pty reader thread: {e}"))?;
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    // Bounded: a remote program that stops reading its input (while its output keeps asking the
+    // terminal for replies) must not grow the queue without end; past it, input is dropped.
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(WRITE_QUEUE);
     thread::Builder::new()
         .name(format!("pty-write-{id}"))
         .spawn(move || {
@@ -94,10 +96,15 @@ pub(crate) fn detach(id: u64) {
     lock(writers()).remove(&id);
 }
 
+/// Chunks waiting for a pty writer (each one write from the terminal: keys, a paste, a reply).
+const WRITE_QUEUE: usize = 4096;
+
 /// Input of a feed-mode session, from the bridge (GUI thread). Never blocks: the writer thread
-/// does the writing, and a closed session simply drops the bytes.
+/// does the writing; a closed session, or one whose queue is full, drops the bytes.
 pub(crate) fn write(id: u64, data: &[u8]) {
     // Both the lookup and the send happen under the lock: `detach` may drop the sender between
     // them, and a send on a dropped channel just returns Err.
-    let _ = lock(writers()).get(&id).map(|tx| tx.send(data.to_vec()));
+    let _ = lock(writers())
+        .get(&id)
+        .map(|tx| tx.try_send(data.to_vec()));
 }

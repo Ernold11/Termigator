@@ -240,6 +240,8 @@ fn client_missing_for(cfg: &Value, entry: &Value, proto: &str) -> Option<String>
     if proto == PROTOCOL_VNC {
         use termigator_core::proto::vnc_viewer::{DetectEnv, resolve_vnc_viewer};
         let launch = cfg.get("launch").unwrap_or(&Value::Null);
+        // shortcut: an ambiguous `vncviewer` is asked `--version` here, on the GUI thread (once per
+        // program, at most 2 s); move it to a worker if a viewer turns out slow to answer.
         return resolve_vnc_viewer(entry, launch, &DetectEnv::system()).err();
     }
     termigator_core::proto::support::client_missing(

@@ -201,6 +201,13 @@ impl Server {
         Ok(token)
     }
 
+    /// Drops every secret: their tokens get no answer any more.
+    pub fn clear(&self) {
+        if let Ok(mut all) = self.secrets.lock() {
+            all.clear(); // `Secret` zeroizes on drop
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -285,6 +292,14 @@ pub fn broker() -> Option<&'static Server> {
     BROKER
         .get_or_init(|| Server::start(&broker_path()?).ok())
         .as_ref()
+}
+
+/// Forgets the passwords the broker holds (the vault's key was dropped); a connection made after
+/// this registers its password again. Starts nothing when the broker never ran.
+pub fn forget_secrets() {
+    if let Some(Some(server)) = BROKER.get() {
+        server.clear();
+    }
 }
 
 /// Environment that lets ssh log in with `password` through the helper `exe` (only at `target`
@@ -471,6 +486,11 @@ mod tests {
             fetch(&path, "tok", "Continue (yes/no)? ")
                 .expect("fetch")
                 .is_none()
+        );
+        server.clear();
+        assert!(
+            fetch(&path, "tok", "Password:").expect("fetch").is_none(),
+            "cleared"
         );
         drop(server);
         assert!(!path.exists(), "socket file left behind");

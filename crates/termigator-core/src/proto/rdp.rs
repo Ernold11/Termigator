@@ -742,6 +742,13 @@ pub fn rdp_password_env(conn: &Value) -> Result<Vec<(String, Secret)>, VaultErro
             "Password is still encrypted — unlock the vault first.".to_owned(),
         ));
     }
+    // FreeRDP reads one line from its standard input: the rest would be cut off without a word.
+    if password.contains(['\r', '\n']) {
+        return Err(VaultError::Vault(
+            "The saved password has a line break, which FreeRDP cannot take: edit the entry and type it again."
+                .to_owned(),
+        ));
+    }
     Ok(if password.is_empty() {
         Vec::new()
     } else {

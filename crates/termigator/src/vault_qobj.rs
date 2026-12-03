@@ -186,6 +186,8 @@ impl qobject::VaultBackend {
 
     fn forget_key(&self) {
         vault::remember_key(None);
+        // Decrypted passwords lent to ssh go with the key.
+        termigator_core::proto::askpass::forget_secrets();
     }
 
     fn start_unlock(&self, token: i32, master: &QString) {

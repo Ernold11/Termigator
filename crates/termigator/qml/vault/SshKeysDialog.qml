@@ -264,7 +264,7 @@ VaultDialog {
         QQC2.Button {
             id: agent
 
-            text: qsTr("Add to agent")
+            text: qsTr("Add to agent…")
             enabled: dlg.current !== null
             onClicked: dlg.addToAgent()
         }

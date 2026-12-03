@@ -9,4 +9,6 @@ if [[ -z ${GHOSTTY_RELEASE_DIR:-} && -d $HOME/.cache/ghostty-vt-release ]]; then
     export GHOSTTY_RELEASE_DIR=$HOME/.cache/ghostty-vt-release
 fi
 # Output also goes to a log for bug reports (CONTRIBUTING.md); pipefail keeps the app's exit code.
+# umask: the log is readable by this user only (/tmp is shared).
+umask 077
 "${CARGO:-cargo}" run --release -p termigator -- "$@" 2>&1 | tee "${TMPDIR:-/tmp}/termigator.log"

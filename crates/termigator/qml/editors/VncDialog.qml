@@ -202,24 +202,24 @@ EditorDialog {
                     "value": ""
                 },
                 {
-                    "text": qsTr("Full colour"),
+                    "text": qsTr("Full color"),
                     "value": "full"
                 },
                 {
-                    "text": qsTr("256 colours"),
+                    "text": qsTr("256 colors"),
                     "value": "256"
                 },
                 {
-                    "text": qsTr("64 colours"),
+                    "text": qsTr("64 colors"),
                     "value": "64"
                 },
                 {
-                    "text": qsTr("8 colours"),
+                    "text": qsTr("8 colors"),
                     "value": "8"
                 }
             ]
 
-            Kirigami.FormData.label: qsTr("Colours:")
+            Kirigami.FormData.label: qsTr("Colors:")
             enabled: dlg.supports("colors")
             // One list for every viewer (a value it does not take is left out of its command line).
             model: all

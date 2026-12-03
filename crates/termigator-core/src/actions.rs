@@ -875,10 +875,12 @@ pub fn problem(seq: &str) -> Option<&'static str> {
     let (mods, key) = parse_chord(seq);
     let dangling = key.len() > 1 && key.ends_with('+'); // "Ctrl+" on its own
     if key.is_empty() || dangling || matches!(key.as_str(), "CTRL" | "SHIFT" | "ALT" | "META") {
-        return Some("Not a complete shortcut");
+        return Some("Not a complete shortcut: hold Ctrl, Alt or Meta and press a key");
     }
     if terminal_claims(seq) {
-        return Some("Terminals need this key (Ctrl+letter, Tab, Enter, Backspace, Esc)");
+        return Some(
+            "Terminals need this key (Ctrl+letter, Tab, Enter, Backspace, Esc): try it with Shift, Alt or an F-key",
+        );
     }
     // Window shortcuts come before the focused terminal or list: a bare key (or Shift+key) would
     // stop typing there. F-keys, mouse gestures and the table's own keys (Shift+Ins) may.

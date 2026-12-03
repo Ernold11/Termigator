@@ -34,6 +34,7 @@ compat/.venv*/
 /WINDOWS_SNAPSHOT.md
 # Release audit reports (internal; THIRD_PARTY_NOTICES.md / RELEASE_NOTES_DRAFT.md are drafts too)
 /AUDIT_REPORT*.md
+/AUDIT_20*.md
 /FINAL_RELEASE_AUDIT.md
 /RELEASE_READINESS_REPORT.md
 /RELEASE_CHECKLIST.md

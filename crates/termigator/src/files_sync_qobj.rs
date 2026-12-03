@@ -220,12 +220,8 @@ impl qobject::FileSyncCore {
         };
         let env = match command_env(&conn, &self.label) {
             Ok(e) => e,
-            Err(_) => {
-                msg(
-                    self,
-                    "error",
-                    "The saved password is locked — enter the master password.",
-                );
+            Err(e) => {
+                msg(self, "error", &e);
                 return;
             }
         };
@@ -352,12 +348,8 @@ impl qobject::FileSyncCore {
         };
         let env = match command_env(&conn, &self.label) {
             Ok(e) => e,
-            Err(_) => {
-                msg(
-                    self,
-                    "error",
-                    "The saved password is locked — enter the master password.",
-                );
+            Err(e) => {
+                msg(self, "error", &e);
                 return;
             }
         };

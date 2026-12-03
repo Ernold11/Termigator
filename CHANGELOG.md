@@ -39,6 +39,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - The serial editor's Data / Parity / Stop row ends with the other fields, and a dialog made smaller no
   longer jumps back taller.
+- An empty host list shows one welcome message instead of two.
+- A saved password that cannot be decrypted (for example after it was changed by hand) says so in the Files
+  panel, transfers and Synchronize, instead of claiming that the vault is locked.
+- An RDP password with a line break is refused with a message (FreeRDP reads only its first line).
+- The distribution badge in the host list uses black on light colours (Linux Mint, openSUSE, Manjaro…), where
+  white was hard to read.
 
 - **Windows, see-through terminal**: with a background opacity below 100 % the terminal was grey (not
   see-through) from the start, and only the parts redrawn after the window grew became see-through,

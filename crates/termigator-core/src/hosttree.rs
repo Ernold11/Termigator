@@ -948,10 +948,7 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     } else if !needle.is_empty() {
         Some("No results match the current search.".to_owned())
     } else if !any_raw {
-        Some(
-            "No saved hosts yet.\n\nUse + above the list (or File → New connection) to add one."
-                .to_owned(),
-        )
+        None // the list's own placeholder (HostsPanel.qml) says how to start
     } else {
         Some("Nothing to show — try adjusting the search, or add a list entry.".to_owned())
     };

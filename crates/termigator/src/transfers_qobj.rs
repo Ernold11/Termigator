@@ -32,7 +32,7 @@ use termigator_core::remote::listing::display_name;
 use termigator_core::remote::transfers::{
     DEFAULT_PARALLEL, JobState, Progress, TransferJob, TransferQueue,
 };
-use termigator_core::vault::{self, Revealed};
+use termigator_core::vault::{self, Revealed, Secret};
 
 use crate::files_qobj::credentials;
 use crate::shell_qobj::with_app;
@@ -163,29 +163,38 @@ pub struct ScpRequest<'a> {
     pub purpose: String,
 }
 
-/// The entry with its credential applied and its password decrypted (the vault's session key),
-/// `None` while it is locked.
-pub fn reveal_conn(conn: &Value, creds: &[Value]) -> Option<Revealed<'static>> {
-    let key = vault::session_key();
-    reveal_with_credential(conn, creds, key.as_ref()).ok()
+/// What a saved password says while the vault is locked.
+pub const LOCKED_TEXT: &str =
+    "The saved password is locked. Enter the master password to continue.";
+
+/// The entry with its credential applied and its password decrypted (the vault's session key).
+/// `Err` is the text to show: [`LOCKED_TEXT`] while the vault is locked, else why it failed.
+pub fn reveal_conn(conn: &Value, creds: &[Value]) -> Result<Revealed<'static>, String> {
+    reveal_with_key(conn, creds, vault::session_key().as_ref())
+}
+
+fn reveal_with_key(
+    conn: &Value,
+    creds: &[Value],
+    key: Option<&Secret>,
+) -> Result<Revealed<'static>, String> {
+    reveal_with_credential(conn, creds, key).map_err(|e| match key {
+        None => LOCKED_TEXT.to_owned(),
+        Some(_) => format!("Cannot decrypt the saved password: {e}"),
+    })
 }
 
 /// Builds the scp command now (the credentials are resolved now, so the job runs fine even when
 /// the panel moves on) and queues the job. Returns the tag-less outcome.
 pub fn queue_scp(r: ScpRequest<'_>) -> Result<(), QueueError> {
-    let locked = || {
-        QueueError::Status(format!(
-            "{}: saved password is locked — enter the master password.",
-            r.host_label
-        ))
-    };
     let (launch, creds) = with_app(|app| {
         (
             section(&app.cfg, "launch").clone(),
             credentials(&app.cfg).to_vec(),
         )
     });
-    let revealed = reveal_conn(r.conn, &creds).ok_or_else(locked)?;
+    let revealed = reveal_conn(r.conn, &creds)
+        .map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
     let (Some(local), Ok(remote)) = (r.local.to_str(), std::str::from_utf8(&r.remote)) else {
         return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
     };
@@ -686,6 +695,23 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&job_json(&j, "")).unwrap_or_default();
         assert_eq!(v["percent"], 100);
         assert_eq!(v["speed"], "");
+    }
+
+    #[test]
+    fn a_password_that_cannot_open_says_why() {
+        let conn =
+            termigator_core::config::doc::load("{host: h, password: 'enc:v2:AAAA'}").expect("yaml");
+        assert_eq!(
+            reveal_with_key(&conn, &[], None).err().as_deref(),
+            Some(LOCKED_TEXT)
+        );
+        let wrong = Secret::new(vec![7; 32]);
+        let e = reveal_with_key(&conn, &[], Some(&wrong))
+            .err()
+            .unwrap_or_default();
+        assert!(e.starts_with("Cannot decrypt the saved password: "), "{e}");
+        let plain = termigator_core::config::doc::load("{host: h, password: pw}").expect("yaml");
+        assert!(reveal_with_key(&plain, &[], None).is_ok());
     }
 
     #[test]

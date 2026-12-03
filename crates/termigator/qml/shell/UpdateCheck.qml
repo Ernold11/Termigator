@@ -3,7 +3,7 @@ import QtQuick.Dialogs
 import Termigator
 
 // Smoke-only check (tests/update_smoke.rs). TERMIGATOR_UPDATE_URL points at a local "latest release"
-// JSON for 9.9.9. With window.check_updates on: the banner shows 9.9.9, "Skip this version" hides it
+// JSON for 9.9.9. With window.check_updates on: the banner shows 9.9.9, "Skip This Version" hides it
 // and is remembered; the welcome box's check box (a real QMessageBox) reports its state. With it off:
 // no banner. Prints "update: shown" / "update: none".
 Item {

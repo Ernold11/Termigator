@@ -21,6 +21,7 @@ Window {
     required property var rows
     readonly property alias shownCount: shown.count
     readonly property alias recorder: recorder
+    readonly property alias list: list
     // {id: [keys]}: the edited bindings of every editable row.
     property var draft: ({})
     property var conflicts: []
@@ -31,6 +32,7 @@ Window {
     property var problem: null
     property string needle: ""
     property bool showAll: false
+    property bool refreshing: false
 
     onShowAllChanged: refresh()
 
@@ -44,6 +46,7 @@ Window {
     }
 
     function refresh() {
+        refreshing = true; // rebuilding the rows moves the current row: the edited action stays
         shown.clear();
         for (const r of rows) {
             const keys = KeyNames.text(keysOf(r).join(", "));
@@ -59,6 +62,24 @@ Window {
                     clash: conflicts.some(c => c.first === r.id || c.second === r.id)
                 });
         }
+        let at = -1;
+        for (let i = 0; i < shown.count && selectedId !== ""; i++) {
+            if (shown.get(i).actionId === selectedId)
+                at = i;
+        }
+        list.currentIndex = at;
+        refreshing = false;
+    }
+
+    // The row at `i` (a click or the arrow keys) becomes the edited action.
+    function select(i) {
+        if (refreshing)
+            return;
+        const id = i >= 0 && i < shown.count ? shown.get(i).actionId : "";
+        if (id === selectedId)
+            return;
+        selectedId = id;
+        problem = null;
     }
 
     function setKeys(id, keys) {
@@ -128,7 +149,7 @@ Window {
             close();
     }
 
-    title: qsTr("Keyboard Shortcuts")
+    title: qsTr("Configure Keyboard Shortcuts")
     width: 640
     height: 600
     minimumWidth: 480 // the list scrolls; the editor and the buttons stay (R11)
@@ -199,6 +220,21 @@ Window {
 
                 clip: true
                 model: shown
+                // One stop for Tab; the arrows pick the action, Enter records a key for it.
+                activeFocusOnTab: true
+                keyNavigationEnabled: true
+                currentIndex: -1
+                onCurrentIndexChanged: dialog.select(currentIndex)
+                Keys.onReturnPressed: {
+                    if (dialog.selectedRow !== null)
+                        dialog.startRecording();
+                }
+                Keys.onEnterPressed: {
+                    if (dialog.selectedRow !== null)
+                        dialog.startRecording();
+                }
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Actions and their shortcuts")
                 section.property: "menu"
                 section.delegate: Kirigami.ListSectionHeader {
                     required property string section
@@ -214,12 +250,16 @@ Window {
                     required property string actionId
                     required property bool clash
 
+                    required property int index
+
                     width: ListView.view.width
-                    highlighted: actionId !== "" && actionId === dialog.selectedId
+                    highlighted: ListView.isCurrentItem
+                    focusPolicy: Qt.NoFocus
                     onClicked: {
-                        dialog.selectedId = actionId;
-                        dialog.problem = null;
+                        list.currentIndex = index;
+                        list.forceActiveFocus(Qt.MouseFocusReason);
                     }
+                    Accessible.name: actionText + ", " + (keys !== "" ? keys : qsTr("no shortcut")) + (clash ? ", " + qsTr("conflict") : "") + (actionId === "" ? ", " + qsTr("fixed") : "")
                     contentItem: RowLayout {
                         QQC2.Label {
                             text: entry.actionText
@@ -274,6 +314,7 @@ Window {
                         text: KeyNames.text(modelData)
                         icon.name: "list-remove"
                         flat: false
+                        Accessible.name: qsTr("Remove %1").arg(KeyNames.text(modelData))
                         QQC2.ToolTip.text: qsTr("Remove")
                         QQC2.ToolTip.visible: hovered
                         onClicked: dialog.setKeys(dialog.selectedId, dialog.draft[dialog.selectedId].filter(k => k !== modelData))
@@ -307,7 +348,7 @@ Window {
                 visible: text !== ""
                 actions: [
                     Kirigami.Action {
-                        text: qsTr("Take them over")
+                        text: qsTr("Reassign")
                         icon.name: "edit-cut"
                         visible: dialog.canTakeKeys()
                         onTriggered: dialog.takeKeys()
@@ -325,7 +366,7 @@ Window {
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 type: Kirigami.MessageType.Error
-                text: dialog.conflicts.length > 0 && !clashMessage.visible ? qsTr("%n conflict(s): the rows marked with a warning share a key.", "", dialog.conflicts.length) : ""
+                text: dialog.conflicts.length > 0 && !clashMessage.visible ? (dialog.conflicts.length === 1 ? qsTr("One conflict: the rows marked with a warning share a key.") : qsTr("%1 conflicts: the rows marked with a warning share keys.").arg(dialog.conflicts.length)) : ""
                 visible: text !== ""
             }
         }

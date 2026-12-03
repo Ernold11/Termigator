@@ -69,7 +69,7 @@ Kirigami.InlineMessage {
             }
         },
         Kirigami.Action {
-            text: qsTr("Skip this version")
+            text: qsTr("Skip This Version")
             onTriggered: {
                 appController.skipUpdate(banner.version);
                 banner.version = "";

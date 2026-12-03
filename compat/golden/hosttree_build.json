@@ -1359,7 +1359,7 @@
    "expect": {
     "rows": [],
     "entries": 0,
-    "hint": "No saved hosts yet.\n\nUse + above the list (or File → New connection) to add one.",
+    "hint": null,
     "status": "0 entries"
    }
   },
@@ -1442,7 +1442,7 @@
      }
     ],
     "entries": 0,
-    "hint": "No saved hosts yet.\n\nUse + above the list (or File → New connection) to add one.",
+    "hint": null,
     "status": "0 entries · 3 folder(s)"
    }
   },

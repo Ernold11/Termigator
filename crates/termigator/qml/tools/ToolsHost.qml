@@ -43,7 +43,7 @@ Item {
         if (panes && panes.unlockVault)
             panes.unlockVault(() => host.startTunnel(name));
         else
-            backend.failTunnel(name, qsTr("the saved password is locked (master password not entered)"));
+            backend.failTunnel(name, qsTr("The saved password is locked. Enter the master password to continue."));
     }
 
     function openTunnels() {

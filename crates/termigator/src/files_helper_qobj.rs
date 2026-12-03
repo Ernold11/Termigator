@@ -17,7 +17,7 @@ use termigator_core::remote::local_ops;
 
 use crate::files_qobj::{credentials, qs, text_json};
 use crate::shell_qobj::with_app;
-use crate::transfers_qobj::reveal_conn;
+use crate::transfers_qobj::{LOCKED_TEXT, reveal_conn};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -134,11 +134,11 @@ pub fn scp_plan_json(cfg: &Value, entry: &Value, local: &str, remote: &str, uplo
     if mode != TERMINAL_EMBEDDED {
         cmd.push_str(PAUSE);
     }
-    let Some(revealed) = reveal_conn(&conn, credentials(cfg)) else {
-        return json!({
-            "locked": true,
-            "text": "Cannot decrypt the saved password:\nThe vault is locked.",
-        });
+    let revealed = match reveal_conn(&conn, credentials(cfg)) {
+        Ok(r) => r,
+        // Locked: the panel asks for the master password and tries again; else the reason.
+        Err(e) if e == LOCKED_TEXT => return json!({"locked": true, "text": e}),
+        Err(e) => return json!({"error": e}),
     };
     let env: serde_json::Map<String, J> = ssh_password_env(&revealed)
         .unwrap_or_default()

@@ -56,6 +56,11 @@ Item {
     }
 
     readonly property var steps: [
+        // An empty host list shows one placeholder (no second hint from the model above it).
+        () => {
+            const panel = findByName("hostsPanel", shell.contentItem);
+            expect(panel !== null && panel.noConnections && panel.hosts.hint === "", "one empty state: " + (panel ? panel.hosts.hint : "no panel"));
+        },
         // Menu bar: the order and texts of the action table.
         () => {
             const a = shell.shellActions;
@@ -215,6 +220,24 @@ Item {
             dialog.filter("quit");
             expect(dialog.shownCount === 1, "search quit: " + dialog.shownCount);
             dialog.filter("");
+            dialog.showAll = false;
+            dialog.requestActivate();
+            dialog.list.forceActiveFocus();
+        },
+        // Keyboard only: the arrows pick an action, Enter records, Esc cancels; a screen reader
+        // hears the action and its keys.
+        () => {
+            if (!dialog.list.activeFocus && ++check.waitTicks < 20)
+                return check.retry;
+            check.waitTicks = 0;
+            Probe.key(dialog, Qt.Key_Down, 0, "");
+            expect(dialog.selectedId === "file.new_tab", "Down picks the first action: " + dialog.selectedId);
+            const name = dialog.list.currentItem ? dialog.list.currentItem.Accessible.name : "";
+            expect(name.startsWith("New tab, ") && name.includes("Ctrl+Shift+T"), "row name: " + name);
+            Probe.key(dialog, Qt.Key_Return, 0, "\r");
+            expect(dialog.recordingFor === "file.new_tab", "Enter records");
+            Probe.key(dialog, Qt.Key_Escape, 0, "\x1b");
+            expect(dialog.recordingFor === "" && dialog.draft["file.new_tab"].join() === "Ctrl+Shift+T", "Esc cancels: " + dialog.draft["file.new_tab"]);
         },
         // Editing: record Alt+Tab and Mouse 4 for Next tab, refuse the shell's Ctrl+C and a bare
         // key, see and resolve a conflict (a fixed key cannot be taken over), save.

@@ -148,7 +148,7 @@ EditorDialog {
 
                 Kirigami.FormData.label: qsTr("Password:")
                 echoMode: TextInput.Password
-                placeholderText: picker.shared ? qsTr("from credential “%1”").arg(picker.name) : dlg.ctx.form.passwordSealed ? qsTr("saved (encrypted) — leave empty to keep") : ""
+                placeholderText: picker.shared ? qsTr("from credential “%1”").arg(picker.name) : dlg.ctx.form.passwordSealed ? qsTr("saved (encrypted) — leave empty to keep") : qsTr("optional")
                 tip: qsTr("Saved in session.yaml — in plain text unless a master password is set\n(Tools → Master password…), then encrypted.")
             }
             // Say it where the password is typed, not only in a tooltip.
@@ -169,6 +169,7 @@ EditorDialog {
                 id: domainEdit
 
                 Kirigami.FormData.label: qsTr("Domain:")
+                placeholderText: qsTr("optional")
             }
             PortSpin {
                 id: port

@@ -5,8 +5,8 @@ import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
 
-// Settings → Environments: the names and colours of the entry/folder categories. The
-// stable id is never shown; entries store it, so renaming a category keeps every mark.
+// Settings → Labels: the names and colors of the entry/folder labels. The
+// stable id is never shown; entries store it, so renaming a label keeps every mark.
 Item {
     id: page
 
@@ -151,7 +151,7 @@ Item {
                 QQC2.TextField {
                     Layout.fillWidth: true
                     text: model.name
-                    placeholderText: qsTr("Category name")
+                    placeholderText: qsTr("Label name")
                     placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
                     Accessible.name: qsTr("Label name")
                     onTextEdited: {
@@ -188,7 +188,7 @@ Item {
                     text: qsTr("Remove")
                     Accessible.name: qsTr("Remove %1").arg(model.name || model.id)
                     QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: qsTr("Remove this category")
+                    QQC2.ToolTip.text: qsTr("Remove this label")
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     onClicked: page.removeEnvironment(index)
                 }

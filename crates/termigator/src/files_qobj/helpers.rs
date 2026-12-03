@@ -177,11 +177,7 @@ pub(crate) fn command_env(
     host_label: &str,
 ) -> Result<BTreeMap<OsString, OsString>, String> {
     let creds = with_app(|app| credentials(&app.cfg).to_vec());
-    let Some(revealed) = reveal_conn(conn, &creds) else {
-        return Err(format!(
-            "{host_label}: saved password is locked — enter the master password."
-        ));
-    };
+    let revealed = reveal_conn(conn, &creds).map_err(|e| format!("{host_label}: {e}"))?;
     let pw = ssh_password_env(&revealed).map_err(|e| format!("{host_label}: {e}"))?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     env.extend(pw.into_iter().map(|(k, v)| {

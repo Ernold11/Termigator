@@ -31,6 +31,7 @@ pub mod engine;
 pub mod session;
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -232,35 +233,73 @@ thread_local! {
 
 /// Installs the handler for all `ExternalSession`s; call on the GUI thread.
 ///
-/// Events raised while the handler itself runs (it re-entered the event loop) are dropped.
+/// Events raised while the handler itself runs (it re-entered the event loop) are delivered, in
+/// order, right after it returns.
 pub fn set_pty_events(handler: Box<dyn PtyEvents>) {
     HANDLER.with(|h| *h.borrow_mut() = Some(handler));
 }
 
-fn with_handler(f: impl FnOnce(&mut dyn PtyEvents)) {
+/// An event that came while the handler was running, kept for after it.
+enum Pending {
+    Output(u64, Vec<u8>),
+    Resized(u64, u16, u16),
+    Eof(u64),
+    Write(u64, Vec<u8>),
+}
+
+impl Pending {
+    fn deliver(self, h: &mut dyn PtyEvents) {
+        match self {
+            Pending::Output(id, data) => h.output(id, &data),
+            Pending::Resized(id, cols, rows) => h.resized(id, cols, rows),
+            Pending::Eof(id) => h.eof(id),
+            Pending::Write(id, data) => h.write(id, &data),
+        }
+    }
+}
+
+thread_local! {
+    static PENDING: RefCell<VecDeque<Pending>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Runs `f` on the handler; when the handler is busy (this event comes from inside it), `later`
+/// makes a copy that is delivered once it returns. Copies only in that case.
+fn with_handler(f: impl FnOnce(&mut dyn PtyEvents), later: impl FnOnce() -> Pending) {
     HANDLER.with(|h| {
-        if let Ok(mut guard) = h.try_borrow_mut()
-            && let Some(handler) = guard.as_mut()
-        {
-            f(handler.as_mut());
+        let Ok(mut guard) = h.try_borrow_mut() else {
+            PENDING.with(|p| p.borrow_mut().push_back(later()));
+            return;
+        };
+        let Some(handler) = guard.as_mut() else {
+            return;
+        };
+        f(handler.as_mut());
+        while let Some(ev) = PENDING.with(|p| p.borrow_mut().pop_front()) {
+            ev.deliver(handler.as_mut());
         }
     });
 }
 
 fn on_output(id: u64, data: &[u8]) {
-    with_handler(|h| h.output(id, data));
+    with_handler(
+        |h| h.output(id, data),
+        || Pending::Output(id, data.to_vec()),
+    );
 }
 
 fn on_resize(id: u64, cols: u16, rows: u16) {
-    with_handler(|h| h.resized(id, cols, rows));
+    with_handler(
+        |h| h.resized(id, cols, rows),
+        || Pending::Resized(id, cols, rows),
+    );
 }
 
 fn on_eof(id: u64) {
-    with_handler(|h| h.eof(id));
+    with_handler(|h| h.eof(id), || Pending::Eof(id));
 }
 
 fn on_write(id: u64, data: &[u8]) {
-    with_handler(|h| h.write(id, data));
+    with_handler(|h| h.write(id, data), || Pending::Write(id, data.to_vec()));
 }
 
 /// Attaches a pty master to the live `GhosttySession` whose `sessionId` is `id`, replacing the pty
@@ -309,4 +348,36 @@ fn on_toggle_shortcut() {
             handler();
         }
     });
+}
+
+#[cfg(test)]
+mod reentry_tests {
+    use super::*;
+    use std::rc::Rc;
+
+    /// Records the events; its first output re-enters, as a nested event loop would.
+    struct Nested(Rc<RefCell<Vec<String>>>);
+
+    impl PtyEvents for Nested {
+        fn output(&mut self, id: u64, data: &[u8]) {
+            self.0
+                .borrow_mut()
+                .push(format!("out {id} {}", String::from_utf8_lossy(data)));
+            if id == 1 {
+                on_output(2, b"inner");
+                on_eof(2);
+            }
+        }
+        fn eof(&mut self, id: u64) {
+            self.0.borrow_mut().push(format!("eof {id}"));
+        }
+    }
+
+    #[test]
+    fn events_from_inside_the_handler_come_after_it_in_order() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        set_pty_events(Box::new(Nested(Rc::clone(&log))));
+        on_output(1, b"outer");
+        assert_eq!(*log.borrow(), ["out 1 outer", "out 2 inner", "eof 2"]);
+    }
 }
