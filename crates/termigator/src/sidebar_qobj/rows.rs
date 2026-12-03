@@ -10,7 +10,7 @@ struct SidebarHooks<'a> {
 
 impl Hooks for SidebarHooks<'_> {
     fn build_error(&self, conn: &Value) -> Option<String> {
-        build_conn_command(self.cfg, conn)
+        check_conn_command(self.cfg, conn)
             .err()
             .filter(|e| !e.is_empty())
     }

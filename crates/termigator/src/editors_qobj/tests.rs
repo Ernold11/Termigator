@@ -477,3 +477,87 @@ fn forms_say_whether_a_master_password_is_set() {
         );
     }
 }
+
+#[test]
+fn vnc_viewer_and_display_options_load_and_save() {
+    let initial = json!({"label": "x", "host": "h", "protocol": "vnc", "vnc_client": "xtigervncviewer",
+        "vnc_quality": 7, "vnc_compression": 0, "vnc_colors": "256",
+        "vnc_fullscreen": true, "vnc_view_only": true, "vnc_keep_remote_size": true});
+    let entry = parse_entry("test", &initial.to_string());
+    let form = prepare(&cfg("{}"), Kind::Vnc, entry.as_ref(), "", &[])["form"].clone();
+    assert_eq!(
+        [
+            &form["viewer"],
+            &form["quality"],
+            &form["compression"],
+            &form["colors"]
+        ],
+        [
+            &json!("xtigervncviewer"),
+            &json!(7),
+            &json!(0),
+            &json!("256")
+        ]
+    );
+    assert_eq!(
+        [
+            &form["fullscreen"],
+            &form["viewOnly"],
+            &form["keepRemoteSize"]
+        ],
+        [&json!(true); 3]
+    );
+    let out = save(Kind::Vnc, &initial, |_| {});
+    assert_has_all(&out, &initial);
+}
+
+#[test]
+fn vnc_default_options_store_nothing() {
+    let initial = json!({"label": "x", "host": "h", "protocol": "vnc", "vnc_client": "krdc",
+        "vnc_quality": 7, "vnc_colors": "8", "vnc_fullscreen": true});
+    let fresh = prepare(&cfg("{}"), Kind::Vnc, None, "", &[])["form"].clone();
+    assert_eq!(
+        [&fresh["quality"], &fresh["compression"]],
+        [&json!(-1), &json!(-1)]
+    );
+    assert_eq!(
+        [&fresh["viewer"], &fresh["colors"]],
+        [&json!(""), &json!("")]
+    );
+    let out = save(Kind::Vnc, &initial, |f| {
+        f["viewer"] = json!("");
+        f["quality"] = json!(-1);
+        f["colors"] = json!("");
+        f["fullscreen"] = json!(false);
+    });
+    for k in ["vnc_client", "vnc_quality", "vnc_colors", "vnc_fullscreen"] {
+        assert!(out.get(k).is_none(), "{k}");
+    }
+}
+
+#[test]
+fn vnc_viewer_list_for_the_dialog() {
+    use termigator_core::proto::vnc_viewer::{VncKind, VncViewer};
+    let j = vnc_viewers_json(&[
+        VncViewer {
+            program: "/usr/bin/vncviewer".into(),
+            kind: VncKind::TigerVnc,
+        },
+        VncViewer {
+            program: "open".into(),
+            kind: VncKind::ScreenSharing,
+        },
+    ]);
+    assert_eq!(
+        j[0],
+        json!({"program": "/usr/bin/vncviewer", "label": "TigerVNC — /usr/bin/vncviewer",
+               "kind": "TigerVnc",
+               "options": ["quality", "compression", "colors", "fullscreen", "viewOnly", "keepRemoteSize"],
+               "colors": ["full", "256", "64", "8"]})
+    );
+    assert_eq!(
+        j[1],
+        json!({"program": "open", "label": "Screen Sharing", "kind": "ScreenSharing",
+               "options": [], "colors": []})
+    );
+}

@@ -492,3 +492,23 @@ fn tab_save_plan_drops_secrets_and_finds_the_duplicate() {
     let telnet = tab_save_plan(&c, &map("label: sw\nprotocol: telnet\nhost: 10.0.0.9\n"));
     assert_eq!(telnet["kind"], "telnet");
 }
+
+#[test]
+fn tree_rows_check_vnc_entries_without_resolving_the_viewer() {
+    // Building the tree must not ask a viewer for --version on the GUI thread: its check is the
+    // plain builder, while connecting uses the resolved viewer and its options.
+    let dir = std::env::temp_dir().join(format!("tg-tree-vnc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let tiger = dir.join("xtigervncviewer");
+    std::fs::write(&tiger, "").expect("stub");
+    let entry = map(&format!(
+        "{{protocol: vnc, host: h, vnc_client: '{}', vnc_fullscreen: true}}",
+        tiger.display()
+    ));
+    let c = cfg("{}");
+    let connect = build_conn_command(&c, &entry).expect("connect");
+    assert!(connect.contains("-FullScreen"), "{connect}");
+    let check = check_conn_command(&c, &entry).expect("check");
+    assert!(!check.contains("-FullScreen"), "{check}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

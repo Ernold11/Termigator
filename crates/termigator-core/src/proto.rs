@@ -15,3 +15,4 @@ pub mod support;
 pub mod telnet;
 pub mod tunnels;
 pub mod vnc;
+pub mod vnc_viewer;

@@ -102,6 +102,16 @@ pub mod qobject {
         /// The key path with `~` expanded, as ssh-add and the key list name it.
         #[qinvokable]
         fn key_path(self: &EditorBackend, path: &QString) -> QString;
+
+        /// Finds the VNC viewers off the GUI thread (a `--version` probe can take 2 s); answers
+        /// with `vnc_viewers_ready`. `extra_program` (a typed path, the Settings value) is listed
+        /// first when it is not among them.
+        #[qinvokable]
+        fn detect_vnc_viewers(self: &EditorBackend, extra_program: &QString);
+
+        /// The viewers as JSON: `[{program, label, kind, options: [...], colors: [...]}]`.
+        #[qsignal]
+        fn vnc_viewers_ready(self: Pin<&mut EditorBackend>, viewers_json: QString);
     }
 
     impl cxx_qt::Threading for EditorBackend {}
@@ -161,6 +171,32 @@ impl qobject::EditorBackend {
 
     fn key_path(&self, path: &QString) -> QString {
         QString::from(key_path(&path.to_string()).as_str())
+    }
+
+    fn detect_vnc_viewers(&self, extra_program: &QString) {
+        use termigator_core::proto::vnc_viewer::{
+            DetectEnv, VncViewer, detect_vnc_viewers, kind_of,
+        };
+        let extra = strip_space(&extra_program.to_string()).to_owned();
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let env = DetectEnv::system();
+            let mut viewers = detect_vnc_viewers(&env);
+            if !extra.is_empty() && !viewers.iter().any(|v| v.program == extra) {
+                let kind = kind_of(std::path::Path::new(&extra), &env);
+                viewers.insert(
+                    0,
+                    VncViewer {
+                        program: extra,
+                        kind,
+                    },
+                );
+            }
+            let out = vnc_viewers_json(&viewers).to_string();
+            let _ = thread.queue(move |c: Pin<&mut qobject::EditorBackend>| {
+                c.vnc_viewers_ready(QString::from(out.as_str()));
+            });
+        });
     }
 
     fn start_test(&self, token: &QString, conn_json: &QString) {
@@ -351,6 +387,15 @@ impl Dict {
 
 // -- reading the entry (the dialogs' `__init__`) -----------------------------------------------
 
+/// A stored 0–9 level for the dialog's spin box, -1 when unset or not a level.
+fn vnc_level(entry: Option<&Value>, key: &str) -> i64 {
+    entry
+        .and_then(|e| e.get(key))
+        .and_then(value_int)
+        .filter(|n| (0..=9).contains(n))
+        .unwrap_or(-1)
+}
+
 /// `str(entry.get(key) or "")`.
 fn sx(entry: Option<&Value>, key: &str) -> String {
     entry
@@ -527,7 +572,15 @@ pub fn prepare(
             let mut f = common(VNC_DEFAULT_PORT);
             merge(
                 &mut f,
-                json!({"sshGateway": sx(e, "ssh_gateway"), "extra": args_text(e, "extra_vnc_args")}),
+                json!({"sshGateway": sx(e, "ssh_gateway"), "extra": args_text(e, "extra_vnc_args"),
+                    "viewer": strip_space(&sx(e, "vnc_client")),
+                    "quality": vnc_level(e, "vnc_quality"),
+                    "compression": vnc_level(e, "vnc_compression"),
+                    "colors": strip_space(&sx(e, "vnc_colors")),
+                    "fullscreen": is_true(e, "vnc_fullscreen"),
+                    "viewOnly": is_true(e, "vnc_view_only"),
+                    "keepRemoteSize": is_true(e, "vnc_keep_remote_size"),
+                    "settingsViewer": strip_space(&sx(cfg.get("launch"), "vnc_client"))}),
             );
             f
         }
@@ -702,6 +755,66 @@ fn fi(form: &J, key: &str, default: i64) -> i64 {
     form.get(key).and_then(J::as_i64).unwrap_or(default)
 }
 
+/// The VNC viewers for the dialog: what each one is called and which options it takes.
+pub fn vnc_viewers_json(viewers: &[termigator_core::proto::vnc_viewer::VncViewer]) -> J {
+    use termigator_core::proto::vnc_viewer::{VncKind, VncOption};
+    let name = |o: VncOption| match o {
+        VncOption::Quality => "quality",
+        VncOption::Compression => "compression",
+        VncOption::Colors => "colors",
+        VncOption::Fullscreen => "fullscreen",
+        VncOption::ViewOnly => "viewOnly",
+        VncOption::KeepRemoteSize => "keepRemoteSize",
+    };
+    J::Array(
+        viewers
+            .iter()
+            .map(|v| {
+                let label = if v.kind == VncKind::ScreenSharing {
+                    v.kind.label().to_owned()
+                } else {
+                    format!("{} — {}", v.kind.label(), v.program)
+                };
+                json!({
+                    "program": v.program,
+                    "label": label,
+                    "kind": format!("{:?}", v.kind),
+                    "options": VncOption::ALL.iter().filter(|o| v.kind.supports(**o)).map(|o| name(*o)).collect::<Vec<_>>(),
+                    "colors": v.kind.colors(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The VNC viewer and display options; a default (empty, -1, unticked) stores nothing.
+fn store_vnc_display(out: &mut Dict, form: &J) {
+    if !ft(form, "viewer").is_empty() {
+        out.set_str("vnc_client", &ft(form, "viewer"));
+    }
+    for (field, key) in [
+        ("quality", "vnc_quality"),
+        ("compression", "vnc_compression"),
+    ] {
+        let n = fi(form, field, -1);
+        if (0..=9).contains(&n) {
+            out.set(key, Value::Int(n));
+        }
+    }
+    if !ft(form, "colors").is_empty() {
+        out.set_str("vnc_colors", &ft(form, "colors"));
+    }
+    for (field, key) in [
+        ("fullscreen", "vnc_fullscreen"),
+        ("viewOnly", "vnc_view_only"),
+        ("keepRemoteSize", "vnc_keep_remote_size"),
+    ] {
+        if fb(form, field) {
+            out.set(key, Value::Bool(true));
+        }
+    }
+}
+
 /// `[ln.strip() for ln in text.splitlines() if ln.strip()]`.
 fn lines_of(text: &str) -> Vec<Value> {
     text.split(['\n', '\r'])
@@ -807,6 +920,13 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
                     "group",
                     "password",
                     "ssh_gateway",
+                    "vnc_client",
+                    "vnc_quality",
+                    "vnc_compression",
+                    "vnc_colors",
+                    "vnc_fullscreen",
+                    "vnc_view_only",
+                    "vnc_keep_remote_size",
                 ],
                 &[],
             );
@@ -823,6 +943,7 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
             if !fs(form, "sshGateway").is_empty() {
                 out.set_str("ssh_gateway", &fs(form, "sshGateway"));
             }
+            store_vnc_display(&mut out, form);
         }
         Kind::Telnet => {
             out.pop_managed(

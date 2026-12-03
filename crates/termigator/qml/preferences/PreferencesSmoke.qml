@@ -125,6 +125,7 @@ Item {
             expect(find("embedded_pyte_history").value === 10000, "history " + find("embedded_pyte_history").value);
             expect(find("color_scheme").model.indexOf("Solarized") > 0, "built-in schemes: " + find("color_scheme").model);
             expect(find("font_family").editText === "" && find("color_scheme").editText === "", "free-text combos not empty");
+            expect(find("vnc_client").editable && find("vnc_client").editText === "", "VNC viewer: an editable list, automatic");
             // The "default"/hint text of a field stays readable (the style's own colour was too faint on light).
             const hint = find("rdp_client");
             expect(hint && contrast(hint.placeholderTextColor, Qt.color(dlg.color)) >= 4, "placeholder contrast " + (hint ? contrast(hint.placeholderTextColor, Qt.color(dlg.color)) : "no field"));

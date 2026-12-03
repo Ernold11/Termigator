@@ -331,6 +331,36 @@ Item {
         },
         () => {
             same([got.protocol, "password" in got, got.ssh_gateway], ["vnc", false, "bastion"], "VNC entry");
+            // Display options follow the viewer; one it does not take is greyed out and kept.
+            open("vnc", JSON.stringify({
+                "label": "v",
+                "host": "h",
+                "vnc_client": "x",
+                "vnc_quality": 7,
+                "vnc_colors": "256",
+                "vnc_fullscreen": true
+            }), "");
+            dlg.applyViewers(JSON.stringify([{
+                    "program": "x",
+                    "label": "TigerVNC — x",
+                    "kind": "TigerVnc",
+                    "options": ["quality", "compression", "colors", "fullscreen", "viewOnly", "keepRemoteSize"],
+                    "colors": ["full", "256", "64", "8"]
+                }]));
+            expect(check_(dlg, "Full screen").enabled && check_(dlg, "Keep the remote").enabled, "TigerVNC options");
+            dlg.applyViewers(JSON.stringify([{
+                    "program": "x",
+                    "label": "Other viewer — x",
+                    "kind": "Other",
+                    "options": [],
+                    "colors": []
+                }]));
+            expect(!check_(dlg, "Full screen").enabled && check_(dlg, "Full screen").checked, "other viewer greys out");
+            same(dlg.collect().viewer, "x", "viewer text kept");
+            dlg.accept();
+        },
+        () => {
+            same([got.vnc_client, got.vnc_quality, got.vnc_colors, got.vnc_fullscreen], ["x", 7, "256", true], "greyed options kept");
             open("telnet", JSON.stringify({
                 "label": "sw",
                 "host": "10.0.0.2",

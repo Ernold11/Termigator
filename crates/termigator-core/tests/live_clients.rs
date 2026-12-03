@@ -24,8 +24,8 @@ use termigator_core::{
     proto::{
         rdp::{build_rdp_command, resolve_rdp_client},
         ssh::{self, Env},
-        support::{NO_VNC_VIEWER_WINDOWS, client_missing, kind_unavailable},
-        vnc::resolve_vnc_client,
+        support::{client_missing, kind_unavailable},
+        vnc_viewer::{DetectEnv, Os, no_vnc_viewer_message, resolve_vnc_viewer},
     },
     shell,
 };
@@ -164,22 +164,34 @@ fn rdp_client_is_found_and_runs() {
 fn vnc_viewer_is_found_and_runs() {
     let test = "vnc_viewer_is_found_and_runs";
     let which = |n: &str| find(n).is_some();
-    if let Some(why) = client_missing("vnc", cfg!(windows), &Value::Null, &which) {
-        if cfg!(windows) {
-            // No TigerVNC: a checked state, not a skip. Connecting and the menu say the same.
-            assert_eq!(why, NO_VNC_VIEWER_WINDOWS);
-            assert_eq!(
-                kind_unavailable("vnc", true, &Value::Null, &which).as_deref(),
-                Some(NO_VNC_VIEWER_WINDOWS)
-            );
-            eprintln!("{test}: no vncviewer.exe; the message: {why}");
-        } else {
-            skip(test, &why);
+    let env = DetectEnv::system();
+    let viewer = match resolve_vnc_viewer(&Value::Null, &Value::Null, &env) {
+        Ok(v) => v,
+        Err(why) => {
+            if cfg!(windows) {
+                // No viewer: a checked state, not a skip. Connecting and the menu say the same.
+                assert_eq!(why, no_vnc_viewer_message(Os::Windows, None));
+                assert_eq!(
+                    kind_unavailable("vnc", true, &Value::Null, &which).as_deref(),
+                    Some(why.as_str())
+                );
+                eprintln!("{test}: no VNC viewer; the message: {why}");
+            } else {
+                skip(test, &why);
+            }
+            return;
         }
-        return;
+    };
+    eprintln!("{test}: {viewer:?}");
+    if viewer.program == "open" {
+        return; // macOS Screen Sharing: nothing to run without a server
     }
-    let viewer = resolve_vnc_client(&Value::Null, &which);
-    let program = find(&viewer).expect("the resolved viewer is on PATH");
+    let viewer = viewer.program;
+    let program = if viewer.contains(['/', '\\']) {
+        PathBuf::from(&viewer)
+    } else {
+        find(&viewer).expect("the resolved viewer is on PATH")
+    };
     eprintln!("{test}: {viewer} = {}", program.display());
     if cfg!(windows) {
         return; // vncviewer.exe answers -h with a dialog box
@@ -198,19 +210,26 @@ fn vnc_viewer_is_found_and_runs() {
 fn missing_clients_say_what_to_install() {
     let none = |_: &str| false;
     let windows = cfg!(windows);
-    let vnc = client_missing("vnc", windows, &Value::Null, &none).expect("vnc");
+    let os = if windows {
+        Os::Windows
+    } else if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else {
+        Os::Linux
+    };
+    let vnc = no_vnc_viewer_message(os, None);
     let rdp = client_missing("rdp", windows, &Value::Null, &none);
     if windows {
-        assert_eq!(vnc, NO_VNC_VIEWER_WINDOWS);
+        assert!(vnc.contains("https://tigervnc.org/"), "{vnc}");
         assert_eq!(rdp, None); // mstsc
     } else {
         let rdp = rdp.expect("rdp");
         let (rdp_hint, vnc_hint) = if cfg!(target_os = "macos") {
-            ("brew install freerdp", "brew install tiger-vnc")
+            ("brew install freerdp", "brew install")
         } else {
             (
                 "sudo apt install freerdp3-x11",
-                "sudo apt install tigervnc-viewer",
+                "sudo apt install tigervnc-viewer", // the list for an unknown distribution
             )
         };
         assert!(rdp.contains(rdp_hint), "{rdp}");
@@ -228,6 +247,6 @@ fn missing_clients_say_what_to_install() {
     // A program set in Settings that is not there is named.
     let set = doc::load("{rdp_client: /nonexistent/xfreerdp, vnc_client: /nonexistent/vncviewer}")
         .expect("yaml");
-    let why = client_missing("vnc", windows, &set, &|n| find(n).is_some()).expect("set vnc");
+    let why = resolve_vnc_viewer(&Value::Null, &set, &DetectEnv::system()).expect_err("set vnc");
     assert!(why.contains("/nonexistent/vncviewer"), "{why}");
 }

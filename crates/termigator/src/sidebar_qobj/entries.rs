@@ -77,6 +77,16 @@ fn with_folder_tracking(lo: &Value) -> Value {
 
 /// The launch command of an entry, by its protocol.
 pub fn build_conn_command(cfg: &Value, c: &Value) -> Result<String, String> {
+    conn_command(cfg, c, true)
+}
+
+/// As [`build_conn_command`], for checking an entry (the host tree's error badge): a VNC entry is
+/// built for today's default viewer, so drawing the tree never runs a viewer's `--version` probe.
+pub fn check_conn_command(cfg: &Value, c: &Value) -> Result<String, String> {
+    conn_command(cfg, c, false)
+}
+
+fn conn_command(cfg: &Value, c: &Value, resolve_vnc: bool) -> Result<String, String> {
     let c = with_credential(cfg, c);
     let proto = connection_protocol(&c);
     let lo = section(cfg, "launch");
@@ -84,15 +94,30 @@ pub fn build_conn_command(cfg: &Value, c: &Value) -> Result<String, String> {
         .get("ssh_gateway")
         .is_some_and(|g| truthy(g) && !strip_space(&value_str(g)).is_empty());
     if (proto == PROTOCOL_RDP || proto == PROTOCOL_VNC) && gateway_set {
-        return build_via_gateway(cfg, &c, proto);
+        return build_via_gateway(cfg, &c, proto, resolve_vnc);
     }
     match proto {
         PROTOCOL_RDP => rdp_command(&c, lo, &Env::system()),
-        PROTOCOL_VNC => vnc::build_vnc_command(&c, lo, &vnc::which_in_path),
+        PROTOCOL_VNC => vnc_command(&c, lo, resolve_vnc),
         PROTOCOL_TELNET => telnet::build_telnet_command(&c, &vnc::which_in_path),
         PROTOCOL_SERIAL => serial::build_serial_command(&c, lo, &vnc::which_in_path),
         _ => ssh::build_ssh_command(&c, &with_folder_tracking(lo)),
     }
+}
+
+/// The VNC line for the viewer this entry resolves to, with its display options. With no viewer
+/// (connecting stops earlier, `panes_qobj::plans`) the line names today's default, as "Copy command"
+/// always did.
+fn vnc_command(c: &Value, lo: &Value, resolve: bool) -> Result<String, String> {
+    use termigator_core::proto::vnc_viewer::{DetectEnv, VncKind, VncViewer, resolve_vnc_viewer};
+    if !resolve {
+        return vnc::build_vnc_command(c, lo, &vnc::which_in_path);
+    }
+    let viewer = resolve_vnc_viewer(c, lo, &DetectEnv::system()).unwrap_or_else(|_| VncViewer {
+        program: vnc::resolve_vnc_client(lo, &vnc::which_in_path),
+        kind: VncKind::Other,
+    });
+    vnc::build_vnc_command_with(c, &viewer)
 }
 
 /// The FreeRDP line with trust on first use for a piped password, in the installed client's syntax
@@ -104,7 +129,12 @@ fn rdp_command(c: &Value, lo: &Value, env: &Env) -> Result<String, String> {
 }
 
 /// RDP / VNC through an SSH entry.
-fn build_via_gateway(cfg: &Value, c: &Value, proto: &str) -> Result<String, String> {
+fn build_via_gateway(
+    cfg: &Value,
+    c: &Value,
+    proto: &str,
+    resolve_vnc: bool,
+) -> Result<String, String> {
     let name = c.get("ssh_gateway");
     let Some(gw) = gateway::find_gateway(seq(cfg, "connections"), name) else {
         let shown = match name {
@@ -122,7 +152,7 @@ fn build_via_gateway(cfg: &Value, c: &Value, proto: &str) -> Result<String, Stri
         if proto == PROTOCOL_RDP {
             rdp_command(cc, lo, &env)
         } else {
-            vnc::build_vnc_command(cc, lo, &vnc::which_in_path)
+            vnc_command(cc, lo, resolve_vnc)
         }
     };
     gateway::build_via_gateway(c, &gw, &client, lo, port, &env)

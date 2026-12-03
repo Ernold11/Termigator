@@ -16,6 +16,7 @@
 
 use crate::config::doc::Value;
 use crate::config::model::{strip_space, truthy, value_int, value_str};
+use crate::proto::vnc_viewer::{VncKind, VncViewer, option_flags, target_argv};
 use crate::shell;
 
 pub const VNC_DEFAULT_PORT: i64 = 5900;
@@ -123,8 +124,18 @@ fn value_guard(s: &str) -> Option<&'static str> {
     None
 }
 
-/// `vncviewer [extra…] host::port`, shell-quoted.
+/// `vncviewer [extra…] host::port`, shell-quoted, with the viewer resolved from `launch` by name
+/// only (kind `Other`: no display options). The golden data pins this form.
 pub fn build_vnc_command(conn: &Value, launch: &Value, which: Which) -> Result<String, String> {
+    let viewer = VncViewer {
+        program: resolve_vnc_client(launch, which),
+        kind: VncKind::Other,
+    };
+    build_vnc_command_with(conn, &viewer)
+}
+
+/// `<viewer> [options…] [extra…] <target>`, shell-quoted; Screen Sharing is `open -W vnc://…`.
+pub fn build_vnc_command_with(conn: &Value, viewer: &VncViewer) -> Result<String, String> {
     let host = text_stripped(conn.get("host"));
     if host.is_empty() {
         return Err("Host is missing.".to_owned());
@@ -133,8 +144,16 @@ pub fn build_vnc_command(conn: &Value, launch: &Value, which: Which) -> Result<S
         return Err(format!("host {}: {g}", quote_repr(&host)));
     }
     let port = parse_port(conn, VNC_DEFAULT_PORT)?;
-    let mut argv = vec![resolve_vnc_client(launch, which)];
-    match conn.get("extra_vnc_args") {
+    let mut argv = vec![viewer.program.clone()];
+    if viewer.kind == VncKind::ScreenSharing {
+        argv.push("-W".to_owned()); // `open` waits for Screen Sharing, so the tab lives as long
+    }
+    argv.extend(option_flags(viewer.kind, conn)?);
+    // `open` would take Extra arguments (meant for another viewer) as its own options.
+    let extra = conn
+        .get("extra_vnc_args")
+        .filter(|_| viewer.kind != VncKind::ScreenSharing);
+    match extra {
         Some(Value::Seq(items)) => argv.extend(items.iter().map(value_str)),
         Some(x) if truthy(x) => argv.extend(
             shell::split(&value_str(x))
@@ -142,8 +161,7 @@ pub fn build_vnc_command(conn: &Value, launch: &Value, which: Which) -> Result<S
         ),
         _ => {}
     }
-    // host::port is the TigerVNC syntax for a raw TCP port (single colon = display number).
-    argv.push(format!("{host}::{port}"));
+    argv.extend(target_argv(viewer.kind, &host, port));
     if !text(conn.get("password")).is_empty() {
         return Err(
             "VNC entries do not support a stored password — the viewer prompts for it. \

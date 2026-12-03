@@ -5,6 +5,17 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **VNC viewer choice and display options**: the VNC editor picks the viewer (the one from Settings, any
+  found, or a typed path) and sets image quality, compression, colour depth, full screen, view only and
+  keeping the remote desktop size — each only where the chosen viewer supports it (TigerVNC, TightVNC;
+  KRDC and macOS Screen Sharing open with `vnc://`). Settings → Connections lists the viewers found.
+- **Finding VNC viewers**: TigerVNC, TightVNC and RealVNC in Program Files on Windows, the TigerVNC app
+  and the built-in Screen Sharing on macOS, KRDC and gvncviewer on Linux. With none, the tab says what
+  to install for this system (apt, dnf, pacman, zypper, Homebrew or winget) and links tigervnc.org
+  instead of running a missing program.
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed

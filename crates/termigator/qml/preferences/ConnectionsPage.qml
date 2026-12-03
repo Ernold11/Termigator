@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator
 
 PrefPage {
     title: qsTr("Connections")
@@ -57,13 +58,26 @@ PrefPage {
         visible: rdpClient.visible
         text: Qt.platform.os === "osx" ? qsTr("Empty: the first found of sdl-freerdp, xfreerdp.") : qsTr("Empty: the first found of xfreerdp3, xfreerdp, wlfreerdp.")
     }
-    PrefField {
+    PrefCombo {
+        id: vncClient
+
+        // [{program, label, …}] from EditorBackend.detectVncViewers; null while it looks.
+        property var viewers: null
+
         key: "vnc_client"
-        placeholderText: qsTr("automatic")
+        freeText: true
+        model: (viewers || []).map(v => v.program)
+        placeholder: qsTr("automatic")
         Kirigami.FormData.label: qsTr("VNC viewer:")
+        Component.onCompleted: vncBackend.detectVncViewers("")
     }
     PrefHint {
-        text: Qt.platform.os === "windows" ? qsTr("Empty: TigerVNC's vncviewer.exe on PATH.") : qsTr("Empty: the first found of vncviewer, xtigervncviewer, gvncviewer.")
+        text: vncClient.viewers === null ? qsTr("Looking for VNC viewers…") : vncClient.viewers.length === 0 ? qsTr("No VNC viewer found: install TigerVNC, or type the program's path.") : qsTr("Empty: the first found — %1. A host's own viewer (its VNC editor) wins.").arg(vncClient.viewers[0].label)
+    }
+    EditorBackend {
+        id: vncBackend
+
+        onVncViewersReady: json => vncClient.viewers = JSON.parse(json)
     }
     PrefField {
         key: "editor"

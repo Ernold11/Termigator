@@ -234,8 +234,14 @@ pub fn connection_plan(
     open_connection(cfg, c, proto, key, display, sizes).unwrap_or_else(Plan::Stop)
 }
 
-/// [`termigator_core::proto::support::client_missing`] on this machine.
-fn client_missing_for(cfg: &Value, proto: &str) -> Option<String> {
+/// [`termigator_core::proto::support::client_missing`] on this machine; VNC also looks at the
+/// entry's own viewer (`vnc_viewer::resolve_vnc_viewer`).
+fn client_missing_for(cfg: &Value, entry: &Value, proto: &str) -> Option<String> {
+    if proto == PROTOCOL_VNC {
+        use termigator_core::proto::vnc_viewer::{DetectEnv, resolve_vnc_viewer};
+        let launch = cfg.get("launch").unwrap_or(&Value::Null);
+        return resolve_vnc_viewer(entry, launch, &DetectEnv::system()).err();
+    }
     termigator_core::proto::support::client_missing(
         proto,
         cfg!(windows),
@@ -276,7 +282,7 @@ fn open_connection(
         c
     };
     // No client: say what to install, before asking for a password or running a missing program.
-    if let Some(why) = client_missing_for(cfg, proto) {
+    if let Some(why) = client_missing_for(cfg, c, proto) {
         return Err(Stop {
             text: why,
             locked: false,
@@ -441,7 +447,7 @@ pub fn reopen_plan(
     entry: &Value,
     key: Option<&Secret>,
 ) -> Option<(String, Vec<(String, Secret)>)> {
-    if client_missing_for(cfg, connection_protocol(entry)).is_some() {
+    if client_missing_for(cfg, entry, connection_protocol(entry)).is_some() {
         return None;
     }
     // Windows: an RDP tab is the control or mstsc, never a command line to run again.
