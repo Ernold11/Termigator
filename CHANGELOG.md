@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-03
+
 ### Added
 
 - **Your own keyboard shortcuts and mouse buttons**: Settings → Configure Keyboard Shortcuts… (Ctrl+Alt+,,
@@ -56,7 +58,6 @@ versions follow [Semantic Versioning](https://semver.org/).
 - An RDP password with a line break is refused with a message (FreeRDP reads only its first line).
 - The distribution badge in the host list uses black on light colours (Linux Mint, openSUSE, Manjaro…), where
   white was hard to read.
-
 - **Windows, see-through terminal**: with a background opacity below 100 % the terminal was grey (not
   see-through) from the start, and only the parts redrawn after the window grew became see-through,
   leaving patches. It is see-through from the first frame now.

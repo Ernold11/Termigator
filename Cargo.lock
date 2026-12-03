@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "termigator"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "termigator-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "termigator-term-bridge"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "cxx",
  "cxx-build",
