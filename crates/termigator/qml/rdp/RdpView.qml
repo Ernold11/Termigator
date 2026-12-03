@@ -32,6 +32,10 @@ FocusScope {
     readonly property bool showRemote: visible && !minimized && !covered && area.tabDrag === null && rdpState === RdpSession.Connected
     onShowRemoteChanged: if (session)
         session.setShown(showRemote)
+    // The window stays opaque all the time the tab is on screen, menus over it included.
+    readonly property bool onScreen: visible && !minimized && rdpState === RdpSession.Connected
+    onOnScreenChanged: if (session)
+        session.setOpaque(onScreen)
 
     // The session's geometry for this view's size now, or null when there is nothing to show.
     function geometry() {
@@ -122,6 +126,13 @@ FocusScope {
         // window (a click elsewhere must not leave the keys with the control).
         onActiveFocusChanged: view.session.setFocused(activeFocus && visible)
         onVisibleChanged: view.session.setFocused(activeFocus && visible)
+    }
+
+    // Opaque under the status: a see-through window (Background opacity < 100 %) would show the desktop.
+    Rectangle {
+        anchors.fill: parent
+        visible: !container.visible
+        color: Kirigami.Theme.backgroundColor
     }
 
     ColumnLayout {

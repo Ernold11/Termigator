@@ -56,6 +56,9 @@ public:
     // Shows or hides the control's window itself: hiding the WindowContainer leaves a native
     // window on screen, above any popup or dialog of the scene.
     Q_INVOKABLE void setShown(bool shown);
+    // Windows: the window is opaque while the tab is on screen (menus over it included), see-through
+    // again after. Not tied to setShown: switching DWM's blur flashes the whole window see-through.
+    Q_INVOKABLE void setOpaque(bool opaque);
     // Disconnects; `closed` follows once the control is gone (at once when not connected).
     Q_INVOKABLE void close();
 

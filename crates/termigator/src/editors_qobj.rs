@@ -558,7 +558,8 @@ pub fn prepare(
                     "inTab": !matches!(e.and_then(|x| x.get("rdp_in_tab")), Some(Value::Bool(false))),
                     "sound": is_true(e, "sound"), "microphone": is_true(e, "microphone"),
                     "homeDrive": is_true(e, "home_drive"), "multimon": is_true(e, "multimon"),
-                    "dynamicRes": is_true(e, "dynamic_resolution"),
+                    // New: on (the desktop follows the window); saved ones keep what they have.
+                    "dynamicRes": e.is_none() || is_true(e, "dynamic_resolution"),
                     "folders": shared_folders_text(e), "gateway": sx(e, "gateway"),
                     "gwUser": sx(e, "gateway_user"), "gwDomain": sx(e, "gateway_domain"),
                     "fullscreen": is_true(e, "fullscreen"),

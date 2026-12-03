@@ -37,6 +37,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - **Ctrl+mouse wheel zooms the terminal** (one step per notch), as in Konsole; it can be removed or moved to
   another gesture in Configure Keyboard Shortcuts.
+- **A new RDP connection resizes the remote desktop with the window** (Resize the desktop with the window is
+  on by default); saved connections keep their setting.
 - **Dialogs grow with their content** up to the screen (popups up to the window) and then scroll, with OK /
   Cancel always visible below; a message shown in an open dialog no longer pushes the buttons off screen.
 
@@ -59,7 +61,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   see-through) from the start, and only the parts redrawn after the window grew became see-through,
   leaving patches. It is see-through from the first frame now.
 - **Windows, RDP in a tab**: a see-through setting let the desktop show through the remote desktop. The
-  window is opaque while it shows a remote desktop and see-through again on a terminal tab.
+  window is opaque while it shows a remote desktop and see-through again on a terminal tab;
+  the message shown under an open menu is opaque too, and menus opening in turn over the remote desktop
+  no longer make it flash.
 
 ## [0.6.1] - 2026-12-03
 

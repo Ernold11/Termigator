@@ -300,7 +300,7 @@ Item {
             press(dlg, Qt.Key_Return);
         },
         () => {
-            same(Object.keys(got), ["protocol", "label", "host", "port", "terminal"], "new RDP keys");
+            same(Object.keys(got), ["protocol", "label", "host", "port", "terminal", "dynamic_resolution"], "new RDP keys");
             same(got.protocol, "rdp", "protocol");
             open("rdp", JSON.stringify({
                 "label": "w",

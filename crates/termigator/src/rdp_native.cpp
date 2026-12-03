@@ -269,8 +269,8 @@ ComPtr<IUnknown> child(const Late &from, const wchar_t *member)
 
 // ---- see-through windows
 
-// The hosts of remote desktops on screen now (RdpSession::setShown).
-QSet<HWND> shownHosts;
+// The hosts of remote desktops whose tab is on screen now (RdpSession::setOpaque).
+QSet<HWND> opaqueHosts;
 
 // Qt makes an alpha window see-through with DWM's blur behind (an empty blur region), which also
 // takes the alpha of what GDI draws: the remote desktop, drawn with alpha 0, let the desktop show
@@ -285,15 +285,22 @@ void updateSeeThrough(HWND root)
     });
     if (top == windows.cend() || !(*top)->format().hasAlpha())
         return;
-    const bool remote = std::any_of(shownHosts.cbegin(), shownHosts.cend(), [root](HWND h) {
+    const bool remote = std::any_of(opaqueHosts.cbegin(), opaqueHosts.cend(), [root](HWND h) {
         return GetAncestor(h, GA_ROOT) == root;
     });
     DWM_BLURBEHIND bb{};
-    bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+    bb.dwFlags = DWM_BB_ENABLE;
     bb.fEnable = remote ? FALSE : TRUE;
-    bb.hRgnBlur = CreateRectRgn(0, 0, -1, -1);
-    DwmEnableBlurBehindWindow(root, &bb);
-    DeleteObject(bb.hRgnBlur);
+    // Off takes no region: with DWM_BB_BLURREGION it fails (E_INVALIDARG) and the window stays see-through.
+    if (!remote) {
+        bb.dwFlags |= DWM_BB_BLURREGION;
+        bb.hRgnBlur = CreateRectRgn(0, 0, -1, -1);
+    }
+    const HRESULT hr = DwmEnableBlurBehindWindow(root, &bb);
+    if (bb.hRgnBlur)
+        DeleteObject(bb.hRgnBlur);
+    if (FAILED(hr))
+        qCWarning(lcRdp) << "blur behind" << !remote << "failed" << hex(hr);
 }
 
 // ---- the window the control lives in
@@ -914,7 +921,7 @@ RdpSession::~RdpSession()
 {
     d->closing = true;
     d->teardown();
-    if (const HWND host = d->hostHwnd(); shownHosts.remove(host))
+    if (const HWND host = d->hostHwnd(); opaqueHosts.remove(host))
         updateSeeThrough(GetAncestor(host, GA_ROOT));
     delete m_window.data(); // the control's windows go with it
 }
@@ -983,12 +990,21 @@ void RdpSession::setShown(bool shown)
         SetFocus(GetAncestor(host, GA_ROOT)); // no keys into a hidden desktop
     ShowWindow(host, shown ? SW_SHOWNA : SW_HIDE);
     if (shown)
-        shownHosts.insert(host);
-    else
-        shownHosts.remove(host);
-    updateSeeThrough(GetAncestor(host, GA_ROOT));
-    if (shown)
         d->layout();
+}
+
+void RdpSession::setOpaque(bool opaque)
+{
+    const HWND host = d->hostHwnd();
+    if (!host)
+        return;
+    const bool changed = opaque ? !opaqueHosts.contains(host) : opaqueHosts.contains(host);
+    if (opaque)
+        opaqueHosts.insert(host);
+    else
+        opaqueHosts.remove(host);
+    if (changed)
+        updateSeeThrough(GetAncestor(host, GA_ROOT));
 }
 
 void RdpSession::close()
@@ -1036,6 +1052,10 @@ void RdpSession::setFocused(bool)
 }
 
 void RdpSession::setShown(bool)
+{
+}
+
+void RdpSession::setOpaque(bool)
 {
 }
 

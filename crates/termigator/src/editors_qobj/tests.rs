@@ -335,6 +335,15 @@ fn choices_come_from_the_config() {
     assert_eq!(shown["title"], "Add RDP connection");
     assert_eq!(shown["form"]["group"], "ops"); // the folder the editor was opened for
     assert_eq!(shown["form"]["port"], 3389);
+    assert_eq!(shown["form"]["dynamicRes"], true); // a new RDP connection follows the window
+    let saved = prepare(
+        &c,
+        Kind::Rdp,
+        parse_entry("test", r#"{"label":"w","protocol":"rdp"}"#).as_ref(),
+        "",
+        &[],
+    );
+    assert_eq!(saved["form"]["dynamicRes"], false); // a saved one keeps its setting
     let edit = prepare(
         &c,
         Kind::Serial,
