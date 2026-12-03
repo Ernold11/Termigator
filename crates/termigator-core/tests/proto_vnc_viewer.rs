@@ -298,7 +298,7 @@ fn windows_never_probes() {
     f.program_files = vec!["C:/PF"];
     f.files = vec![
         "C:/PF/TigerVNC/vncviewer.exe",
-        // UltraVNC 1.8.3.2 ignores the address on its command line (checked on the VM): not offered.
+        // UltraVNC 1.8.3 ignores the address on its command line (checked on the VM): not offered.
         "C:/PF/uvnc/UltraVNC/vncviewer.exe",
     ];
     f.path = vec![("vncviewer", "C:/tools/vncviewer.exe")];

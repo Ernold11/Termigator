@@ -327,7 +327,8 @@
       {
        "text": "Zoom &in",
        "keys": [
-        "Ctrl++"
+        "Ctrl++",
+        "Ctrl+WheelUp"
        ],
        "checkable": false,
        "tip": "",
@@ -337,7 +338,8 @@
       {
        "text": "Zoom &out",
        "keys": [
-        "Ctrl+-"
+        "Ctrl+-",
+        "Ctrl+WheelDown"
        ],
        "checkable": false,
        "tip": "",
@@ -630,20 +632,22 @@
        "tip": "",
        "display_only": false,
        "kind": "action"
+      },
+      {
+       "text": "Configure &Keyboard Shortcuts…",
+       "keys": [
+        "Ctrl+Alt+,"
+       ],
+       "checkable": false,
+       "tip": "Change the keys and mouse buttons of the actions",
+       "display_only": false,
+       "kind": "action"
       }
      ]
     },
     {
      "text": "&Help",
      "items": [
-      {
-       "text": "&Keyboard shortcuts",
-       "keys": [],
-       "checkable": false,
-       "tip": "",
-       "display_only": false,
-       "kind": "action"
-      },
       {
        "text": "&Host list tips",
        "keys": [],
@@ -847,12 +851,12 @@
     [
      "View",
      "Zoom in",
-     "Ctrl++"
+     "Ctrl++, Ctrl+WheelUp"
     ],
     [
      "View",
      "Zoom out",
-     "Ctrl+-"
+     "Ctrl+-, Ctrl+WheelDown"
     ],
     [
      "View",
@@ -908,6 +912,11 @@
      "Settings",
      "Configure Termigator",
      "Ctrl+Shift+,, Ctrl+,"
+    ],
+    [
+     "Settings",
+     "Configure Keyboard Shortcuts",
+     "Ctrl+Alt+,"
     ],
     [
      "Tabs",

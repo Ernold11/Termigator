@@ -2,7 +2,7 @@
 //!
 //! Each viewer kind takes the options its man page confirms (TigerVNC, TightVNC); an option the kind
 //! does not take is left out, not an error. A viewer whose flags are not confirmed (RealVNC, TightVNC
-//! for Windows, gvncviewer) is `Other`: only Extra arguments. UltraVNC is not offered: 1.8.3.2 ignores
+//! for Windows, gvncviewer) is `Other`: only Extra arguments. UltraVNC is not offered: 1.8.3 ignores
 //! the address on its command line (`host::port`, `-connect`, checked on Windows 11). Spec: `docs/superpowers/specs/2026-12-03-vnc-external-clients-design.md`.
 
 use crate::config::doc::Value;

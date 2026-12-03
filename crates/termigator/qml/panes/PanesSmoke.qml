@@ -18,6 +18,7 @@ Item {
     property var win: null
     property int step: 0
     property int waitTicks: 0
+    property int zoomBefore: 0
     readonly property string retry: "retry" // a step returns this to run again on the next tick
     property bool failed: false
     property int closings: 0
@@ -268,6 +269,16 @@ Item {
             // A restart stays in the window.
             area.restartTab(win.view.currentTab);
             expect(titles(win.view) === "gamma|Local shell" && win.view.current === 1, "restart in the window");
+            // Ctrl+wheel zooms the window's own terminal (its input filter; the event comes later).
+            zoomBefore = win.view.currentTab.zoom;
+            Probe.wheel(win, win.width / 2, win.height / 2, 0, 120, Qt.ControlModifier);
+        },
+        () => {
+            if (win.view.currentTab.zoom === zoomBefore && ++waitTicks < 20)
+                return retry;
+            waitTicks = 0;
+            expect(win.view.currentTab.zoom === zoomBefore + 1, "Ctrl+wheel zoom in the window " + win.view.currentTab.zoom);
+            win.view.currentTab.zoom = zoomBefore;
             press(win, Qt.Key_A, Qt.ControlModifier | Qt.ShiftModifier);
         },
         () => {

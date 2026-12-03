@@ -4,9 +4,11 @@ mod common;
 
 use serde_json::{Value as J, json};
 use termigator_core::actions::{
-    ACTIONS, Action, Context, MENUS, by_id, conflicts, conflicts_in, menu_actions, shortcut_rows,
-    strip_mnemonics, terminal_claims,
+    ACTIONS, Action, Bindings, Context, MENUS, binding_conflicts, bindings, by_id, conflicts,
+    conflicts_in, editable, is_mouse, keys_of, menu_actions, mouse_gesture, problem, set_bindings,
+    shortcut_rows, side_effect, strip_mnemonics, terminal_claims,
 };
+use termigator_core::config::doc::{dump, load};
 
 fn case(name: &str) -> J {
     common::golden("actions")
@@ -68,9 +70,12 @@ fn window_actions_outside_menus_equal_golden() {
 
 #[test]
 fn shortcut_rows_equal_golden() {
-    let rust: Vec<J> = shortcut_rows()
+    // The golden table lists bound keys only; the editor adds the unbound actions and the
+    // detached-window keys.
+    let rust: Vec<J> = shortcut_rows(&Bindings::new())
         .into_iter()
-        .map(|(m, a, k)| json!([m, a, k]))
+        .filter(|r| !r.keys.is_empty() && r.menu != "Detached window")
+        .map(|r| json!([r.menu, r.text, r.keys.join(", ")]))
         .collect();
     assert_eq!(J::Array(rust), case("shortcut_rows"));
 }
@@ -78,9 +83,9 @@ fn shortcut_rows_equal_golden() {
 // The shortcuts dialog groups consecutive rows: every menu must be one run of rows.
 #[test]
 fn shortcut_rows_keep_each_menu_together() {
-    let rows = shortcut_rows();
+    let rows = shortcut_rows(&Bindings::new());
     let mut seen: Vec<&str> = Vec::new();
-    for (menu, _, _) in &rows {
+    for menu in rows.iter().map(|r| &r.menu) {
         if seen.last() != Some(&menu.as_str()) {
             assert!(
                 !seen.contains(&menu.as_str()),
@@ -331,4 +336,166 @@ fn every_top_level_menu_has_an_icon() {
     }
     assert_eq!(menu_icon("&Help"), "help-contents");
     assert_eq!(menu_icon("&Nope"), "");
+}
+
+fn cfg(text: &str) -> termigator_core::config::doc::Value {
+    load(text).expect("yaml")
+}
+
+#[test]
+fn every_editable_action_is_a_row_and_fixed_rows_have_no_id() {
+    let rows = shortcut_rows(&Bindings::new());
+    for a in ACTIONS.iter().filter(|a| editable(a)) {
+        assert!(rows.iter().any(|r| r.id == a.id), "{} not listed", a.id);
+    }
+    let fixed: Vec<_> = rows.iter().filter(|r| r.id.is_empty()).collect();
+    assert!(
+        fixed
+            .iter()
+            .all(|r| r.menu == "Host list" || r.menu == "Files")
+    );
+    assert!(!editable(by_id("hostlist.rename").expect("row")));
+    assert!(!editable(by_id("file.import").expect("submenu")));
+    assert!(editable(by_id("detached.attach").expect("row")));
+}
+
+#[test]
+fn bindings_round_trip_only_the_changes() {
+    let mut c = cfg("window: {menubar: false}\n");
+    let mut b = Bindings::new();
+    b.insert("view.next_tab".into(), vec!["Alt+Tab".into()]);
+    b.insert("view.prev_tab".into(), vec![]); // unbound
+    b.insert("file.quit".into(), vec!["Ctrl+Shift+Q".into()]); // the default: not stored
+    b.insert(
+        "tabs.goto_1".into(),
+        vec!["Ctrl+1".into(), "BackButton".into()],
+    );
+    assert!(set_bindings(&mut c, &b));
+    assert!(!set_bindings(&mut c, &b), "unchanged second time");
+    let text = dump(&c);
+    assert!(!text.contains("file.quit"), "{text}");
+    let back = bindings(&cfg(&text));
+    assert_eq!(back.get("view.next_tab"), Some(&vec!["Alt+Tab".to_owned()]));
+    assert_eq!(back.get("view.prev_tab"), Some(&vec![]));
+    assert_eq!(back.get("file.quit"), None);
+    let quit = by_id("file.quit").expect("quit");
+    assert_eq!(keys_of(quit, &back), ["Ctrl+Shift+Q"]);
+    // Back to the defaults: the section goes away.
+    assert!(set_bindings(&mut c, &Bindings::new()));
+    assert!(c.get("shortcuts").is_none());
+}
+
+#[test]
+fn hand_edited_bindings_are_checked() {
+    let b = bindings(&cfg(
+        "shortcuts:\n  view.next_tab: Alt+Tab\n  hostlist.rename: [F3]\n  no.such: [F4]\n  \
+         session.rename: [Ctrl+C, F6]\n  view.sidebar: ~\n",
+    ));
+    assert_eq!(b.get("view.next_tab"), Some(&vec!["Alt+Tab".to_owned()]));
+    assert_eq!(b.get("session.rename"), Some(&vec!["F6".to_owned()]));
+    assert_eq!(b.get("view.sidebar"), Some(&vec![]));
+    assert!(!b.contains_key("hostlist.rename") && !b.contains_key("no.such"));
+}
+
+#[test]
+fn problems_and_side_effects() {
+    assert!(problem("Ctrl+C").is_some(), "the shell's ^C");
+    assert!(problem("Tab").is_some());
+    assert!(problem("Ctrl+").is_some() && problem("Ctrl+Shift").is_some());
+    for ok in [
+        "Alt+Tab",
+        "Ctrl+1",
+        "F6",
+        "Ctrl+WheelUp",
+        "WheelDown",
+        "MiddleButton",
+    ] {
+        assert_eq!(problem(ok), None, "{ok}");
+    }
+    // A bare key (or Shift+key) would stop typing in terminals and lists: refused, except F-keys,
+    // gestures and the table's own keys.
+    for bare in [
+        "A",
+        "Shift+A",
+        "1",
+        "Space",
+        "Up",
+        "Delete",
+        "Home",
+        "PgDown",
+        "Shift+Ins",
+    ] {
+        let refused = problem(bare).is_some();
+        assert_eq!(refused, bare != "Shift+Ins", "{bare}");
+    }
+    for ok in [
+        "F5",
+        "Shift+F5",
+        "Alt+B",
+        "Meta+Up",
+        "Ctrl+Shift+A",
+        "BackButton",
+    ] {
+        assert_eq!(problem(ok), None, "{ok}");
+    }
+    for a in ACTIONS.iter().filter(|a| editable(a)) {
+        for k in a.keys {
+            assert_eq!(problem(k), None, "{}: default {k}", a.id);
+        }
+    }
+    assert!(!side_effect("WheelUp").is_empty());
+    assert!(!side_effect("MiddleButton").is_empty());
+    assert_eq!(side_effect("Ctrl+WheelUp"), "");
+    assert_eq!(side_effect("F6"), "");
+}
+
+#[test]
+fn mouse_gestures_are_normalised_like_the_input_filter() {
+    assert!(is_mouse("Ctrl+WheelUp") && is_mouse("forwardbutton") && !is_mouse("Ctrl+W"));
+    assert_eq!(
+        mouse_gesture("Alt+Ctrl+wheeldown").as_deref(),
+        Some("Ctrl+Alt+WheelDown")
+    );
+    assert_eq!(
+        mouse_gesture("Shift+Ctrl+MiddleButton").as_deref(),
+        Some("Ctrl+Shift+MiddleButton")
+    );
+    assert_eq!(mouse_gesture("F5"), None);
+    // Ctrl+wheel zooms the terminal, as in Konsole.
+    assert!(
+        by_id("view.zoom_in")
+            .expect("zoom")
+            .keys
+            .contains(&"Ctrl+WheelUp")
+    );
+    assert!(
+        by_id("view.zoom_out")
+            .expect("zoom")
+            .keys
+            .contains(&"Ctrl+WheelDown")
+    );
+}
+
+#[test]
+fn user_bindings_conflict_like_the_table() {
+    assert_eq!(binding_conflicts(&Bindings::new()), vec![]);
+    let mut b = Bindings::new();
+    b.insert("view.next_tab".into(), vec!["F2".into()]); // the host list's rename
+    b.insert("session.duplicate".into(), vec!["Ctrl+Shift+T".into()]); // New tab
+    b.insert("detached.attach".into(), vec!["Ctrl+WheelUp".into()]); // zoom, also in detached windows
+    b.insert("detached.new_tab".into(), vec!["F2".into()]); // other window: no conflict
+    b.insert("view.prev_tab".into(), vec!["F5".into()]); // the Files lists' Refresh
+    let got: Vec<_> = binding_conflicts(&b)
+        .into_iter()
+        .map(|c| (c.first, c.second))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("file.new_tab", "session.duplicate"),
+            ("view.zoom_in", "detached.attach"),
+            ("view.next_tab", "hostlist.rename"),
+            ("view.prev_tab", "files.refresh"),
+        ]
+    );
 }

@@ -1,7 +1,7 @@
 //! Action table: menus, shortcuts and their contexts (ADR-11).
 //!
 //! One static table ([`ACTIONS`]) is the single source of truth for the menu bar, the window's
-//! shortcuts, Help → Keyboard shortcuts and the uniqueness test. It covers the menus, host-list
+//! shortcuts, Settings → Configure Keyboard Shortcuts and the uniqueness test. It covers the menus, host-list
 //! shortcuts, detached-window shortcuts and terminal keys.
 //!
 //! Key sequences use Qt's portable text (`Ctrl+Shift+T`, `Shift+Ins`). Entries of the same menu keep
@@ -10,6 +10,16 @@
 //!
 //! Key routing: Ctrl+letter and the C0 keys always go to the
 //! terminal ([`terminal_claims`]); every other combination fires application shortcuts first.
+//!
+//! The user may rebind every [`editable`] action ([`Bindings`], `shortcuts:` in config.yaml, only
+//! the differences from this table). A key list may hold mouse gestures too ([`MOUSE_GESTURES`],
+//! e.g. `Ctrl+WheelUp`), which the windows' input filter fires instead of the key shortcuts.
+
+use std::collections::BTreeMap;
+
+use crate::config::doc::Value;
+use crate::config::model::value_str;
+use crate::credentials::{remove_key, set_key};
 
 /// Where a shortcut is live.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -367,15 +377,21 @@ pub const ACTIONS: &[Action] = &[
         &["Ctrl+Shift+F11", "F11"],
     )
     .check(),
-    act("view.zoom_in", "View", "Zoom &in", "zoom-in", &["Ctrl++"])
-        .sep()
-        .ctx(DisplayOnly),
+    act(
+        "view.zoom_in",
+        "View",
+        "Zoom &in",
+        "zoom-in",
+        &["Ctrl++", "Ctrl+WheelUp"],
+    )
+    .sep()
+    .ctx(DisplayOnly),
     act(
         "view.zoom_out",
         "View",
         "Zoom &out",
         "zoom-out",
-        &["Ctrl+-"],
+        &["Ctrl+-", "Ctrl+WheelDown"],
     )
     .ctx(DisplayOnly),
     act(
@@ -612,14 +628,15 @@ pub const ACTIONS: &[Action] = &[
         "configure",
         &["Ctrl+Shift+,", "Ctrl+,"],
     ),
-    // ---- Help
     act(
-        "help.shortcuts",
-        "Help",
-        "&Keyboard shortcuts",
-        "input-keyboard",
-        &[],
-    ),
+        "settings.shortcuts",
+        "Settings",
+        "Configure &Keyboard Shortcuts…",
+        "configure-shortcuts|input-keyboard",
+        &["Ctrl+Alt+,"],
+    )
+    .tip("Change the keys and mouse buttons of the actions"),
+    // ---- Help
     act(
         "help.host_list_tips",
         "Help",
@@ -660,17 +677,27 @@ pub const ACTIONS: &[Action] = &[
     act("hostlist.cut", "", "", "", &["Ctrl+X"]).ctx(HostList),
     act("hostlist.paste", "", "", "", &["Ctrl+V"]).ctx(HostList),
     act("hostlist.new_folder", "", "", "", &["Ctrl+N"]).ctx(HostList),
+    // The Files lists' one key the host list lacks (the rest match its keys or are bare keys),
+    // listed so a window shortcut on it shows as a conflict; bound in RemoteList / LocalPane.qml.
+    act("files.refresh", "", "", "", &["F5"]).ctx(HostList),
     // ---- Terminal keys the terminal binds itself and that have no menu entry
     act("terminal.zoom_in_equals", "", "", "", &["Ctrl+="]).ctx(Terminal),
     // ---- Detached tab window
-    act("detached.close_tab", "", "", "", &["Ctrl+Shift+W"]).ctx(DetachedWindow),
-    act("detached.attach", "", "", "", &["Ctrl+Shift+A"]).ctx(DetachedWindow),
-    act("detached.new_tab", "", "", "", &["Ctrl+Shift+T"]).ctx(DetachedWindow),
-    act("detached.multiexec", "", "", "", &["Ctrl+Alt+M"]).ctx(DetachedWindow),
-    act("detached.fullscreen", "", "", "", &["F11"]).ctx(DetachedWindow),
+    act("detached.close_tab", "", "Close tab", "", &["Ctrl+Shift+W"]).ctx(DetachedWindow),
+    act(
+        "detached.attach",
+        "",
+        "Attach to the main window",
+        "",
+        &["Ctrl+Shift+A"],
+    )
+    .ctx(DetachedWindow),
+    act("detached.new_tab", "", "New tab", "", &["Ctrl+Shift+T"]).ctx(DetachedWindow),
+    act("detached.multiexec", "", "MultiExec", "", &["Ctrl+Alt+M"]).ctx(DetachedWindow),
+    act("detached.fullscreen", "", "Full screen", "", &["F11"]).ctx(DetachedWindow),
 ];
 
-/// The host-list rows of Help → Keyboard shortcuts (the `hostlist.*` keys, and File → New
+/// The host-list rows of Settings → Configure Keyboard Shortcuts (the `hostlist.*` keys, and File → New
 /// connection → SSH, which goes into the selected folder while the list has focus).
 const HOST_LIST_ROWS: [(&str, &str, &str); 13] = [
     (
@@ -738,41 +765,216 @@ pub fn strip_mnemonics(text: &str) -> String {
     out
 }
 
-/// `(menu path, action, keys)` for every menu action and window-level tab action with a shortcut:
-/// what Help → Keyboard shortcuts lists.
-pub fn shortcut_rows() -> Vec<(String, String, String)> {
-    fn walk(path: &str, display: &str, rows: &mut Vec<(String, String, String)>) {
+/// One row of Settings → Configure Keyboard Shortcuts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutRow {
+    /// Section: the menu path (`"File › Import"`), `"Tabs"`, `"Detached window"`, `"Host list"`…
+    pub menu: String,
+    pub text: String,
+    /// The action, `""` for the fixed host-list and Files keys (bound in their QML).
+    pub id: &'static str,
+    pub keys: Vec<String>,
+}
+
+/// Every action the user can bind, by menu, then the tab, detached-window, host-list and Files
+/// keys: what Settings → Configure Keyboard Shortcuts lists, with the keys of `b`.
+pub fn shortcut_rows(b: &Bindings) -> Vec<ShortcutRow> {
+    fn row(menu: &str, a: &'static Action, b: &Bindings) -> ShortcutRow {
+        ShortcutRow {
+            menu: menu.to_owned(),
+            text: strip_mnemonics(a.text).trim_end_matches('…').to_owned(),
+            id: a.id,
+            keys: keys_of(a, b),
+        }
+    }
+    fn walk(path: &str, display: &str, b: &Bindings, rows: &mut Vec<ShortcutRow>) {
         // Submenus after the menu's own entries: the dialog groups consecutive rows by menu,
         // so a submenu in the middle would split its parent into two sections.
         let actions: Vec<_> = menu_actions(path).collect();
         for a in actions.iter().filter(|a| !a.submenu) {
-            if !a.keys.is_empty() {
-                let plain = strip_mnemonics(a.text);
-                rows.push((
-                    display.to_owned(),
-                    plain.trim_end_matches('…').to_owned(),
-                    a.keys.join(", "),
-                ));
-            }
+            rows.push(row(display, a, b));
         }
         for a in actions.iter().filter(|a| a.submenu) {
             let shown = format!("{display} › {}", strip_mnemonics(a.text));
-            walk(&a.submenu_path(), &shown, rows);
+            walk(&a.submenu_path(), &shown, b, rows);
         }
     }
     let mut rows = Vec::new();
     for top in MENUS {
         let plain = strip_mnemonics(top);
-        walk(&plain, &plain, &mut rows);
+        walk(&plain, &plain, b, &mut rows);
     }
-    for a in ACTIONS {
-        if a.menu.is_empty() && a.context == Context::Window && !a.keys.is_empty() {
-            rows.push(("Tabs".into(), a.text.into(), a.keys.join(", ")));
+    for (menu, context) in [
+        ("Tabs", Context::Window),
+        ("Detached window", Context::DetachedWindow),
+    ] {
+        for a in ACTIONS {
+            if a.menu.is_empty() && a.context == context {
+                rows.push(row(menu, a, b));
+            }
         }
     }
-    rows.extend(HOST_LIST_ROWS.map(|(m, a, k)| (m.into(), a.into(), k.into())));
-    rows.extend(FILES_ROWS.map(|(m, a, k)| (m.into(), a.into(), k.into())));
+    for (m, a, k) in HOST_LIST_ROWS.into_iter().chain(FILES_ROWS) {
+        rows.push(ShortcutRow {
+            menu: m.into(),
+            text: a.into(),
+            id: "",
+            keys: k.split(", ").map(str::to_owned).collect(),
+        });
+    }
     rows
+}
+
+/// The user's choices over the table's keys (`shortcuts:` in config.yaml): action id → its keys
+/// and mouse gestures, `[]` = unbound. Ids outside [`editable`] actions are ignored.
+pub type Bindings = BTreeMap<String, Vec<String>>;
+
+/// Mouse gestures, bound like keys (`Ctrl+WheelUp`, `MiddleButton`) and caught by the windows'
+/// input filter (input_native.cpp). Back / Forward are the side buttons, Mouse 4 / Mouse 5.
+pub const MOUSE_GESTURES: [&str; 5] = [
+    "WheelUp",
+    "WheelDown",
+    "MiddleButton",
+    "BackButton",
+    "ForwardButton",
+];
+
+/// Can the user change this action's keys? The menus, tab keys, terminal commands and the
+/// detached-window keys; the host-list and Files keys stay as they are.
+pub fn editable(a: &Action) -> bool {
+    !a.submenu
+        && matches!(
+            a.context,
+            Context::Window | Context::DisplayOnly | Context::DetachedWindow
+        )
+}
+
+/// The keys of `a`: the user's when set, else the table's.
+pub fn keys_of(a: &Action, b: &Bindings) -> Vec<String> {
+    b.get(a.id)
+        .cloned()
+        .unwrap_or_else(|| a.keys.iter().map(|k| (*k).to_owned()).collect())
+}
+
+/// `Ctrl+WheelUp` and the like (see [`MOUSE_GESTURES`]) rather than a key.
+pub fn is_mouse(seq: &str) -> bool {
+    mouse_gesture(seq).is_some()
+}
+
+/// A gesture in the form the input filter reports it: `Ctrl+Shift+Alt+Meta+` order, canonical name.
+pub fn mouse_gesture(seq: &str) -> Option<String> {
+    let (mods, key) = parse_chord(seq);
+    MOUSE_GESTURES
+        .iter()
+        .find(|g| g.eq_ignore_ascii_case(&key))
+        .map(|g| format!("{}{g}", mods_text(mods)))
+}
+
+/// Why `seq` cannot be bound, `None` when it can.
+pub fn problem(seq: &str) -> Option<&'static str> {
+    let (mods, key) = parse_chord(seq);
+    let dangling = key.len() > 1 && key.ends_with('+'); // "Ctrl+" on its own
+    if key.is_empty() || dangling || matches!(key.as_str(), "CTRL" | "SHIFT" | "ALT" | "META") {
+        return Some("Not a complete shortcut");
+    }
+    if terminal_claims(seq) {
+        return Some("Terminals need this key (Ctrl+letter, Tab, Enter, Backspace, Esc)");
+    }
+    // Window shortcuts come before the focused terminal or list: a bare key (or Shift+key) would
+    // stop typing there. F-keys, mouse gestures and the table's own keys (Shift+Ins) may.
+    let plain = mods & (CTRL | ALT | META) == 0;
+    if plain && !is_mouse(seq) && !function_key(&key) && !is_default_key(mods, &key) {
+        return Some("Add Ctrl, Alt or Meta: on its own this key types into terminals and lists");
+    }
+    None
+}
+
+/// `F1`…`F35` (upper-cased, as [`parse_chord`] returns it).
+fn function_key(key: &str) -> bool {
+    key.strip_prefix('F')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=35).contains(&n))
+}
+
+/// A default key of an editable action.
+fn is_default_key(mods: u8, key: &str) -> bool {
+    ACTIONS
+        .iter()
+        .filter(|a| editable(a))
+        .flat_map(|a| a.keys)
+        .any(|k| parse_chord(k) == (mods, key.to_owned()))
+}
+
+/// What binding `seq` takes away from the rest of the window, `""` when nothing.
+pub fn side_effect(seq: &str) -> &'static str {
+    match mouse_gesture(seq).as_deref() {
+        Some("WheelUp" | "WheelDown") => "Scrolling stops working everywhere in the window",
+        Some("MiddleButton") => "Replaces middle-click paste and closing a tab with a middle click",
+        _ => "",
+    }
+}
+
+/// The `shortcuts:` section of `cfg`: entries for unknown or fixed actions and keys that
+/// [`problem`] refuses are dropped (the file may be edited by hand).
+pub fn bindings(cfg: &Value) -> Bindings {
+    let mut out = Bindings::new();
+    let Some(Value::Map(pairs)) = cfg.get("shortcuts") else {
+        return out;
+    };
+    for (k, v) in pairs {
+        let id = value_str(k);
+        if !by_id(&id).is_some_and(editable) {
+            continue;
+        }
+        let keys: Vec<String> = match v {
+            Value::Seq(items) => items.iter().map(value_str).collect(),
+            Value::Null => Vec::new(),
+            other => vec![value_str(other)],
+        };
+        out.insert(
+            id,
+            keys.into_iter()
+                .map(|k| k.trim().to_owned())
+                .filter(|k| problem(k).is_none())
+                .collect(),
+        );
+    }
+    out
+}
+
+/// Stores `b` as `shortcuts:`, keeping only actions whose keys differ from the table's (none
+/// left: no section). `false` when nothing changed.
+pub fn set_bindings(cfg: &mut Value, b: &Bindings) -> bool {
+    let changed: Vec<(Value, Value)> = ACTIONS
+        .iter()
+        .filter(|a| editable(a))
+        .filter_map(|a| {
+            let keys: Vec<String> = b
+                .get(a.id)?
+                .iter()
+                .filter(|k| problem(k).is_none())
+                .cloned()
+                .collect();
+            (keys != a.keys).then(|| {
+                (
+                    Value::Str(a.id.to_owned()),
+                    Value::Seq(keys.into_iter().map(Value::Str).collect()),
+                )
+            })
+        })
+        .collect();
+    let old = cfg.get("shortcuts").cloned();
+    if changed.is_empty() {
+        remove_key(cfg, "shortcuts");
+    } else {
+        set_key(cfg, "shortcuts", Value::Map(changed));
+    }
+    old.as_ref() != cfg.get("shortcuts")
+}
+
+/// [`conflicts`] with the keys of `b`.
+pub fn binding_conflicts(b: &Bindings) -> Vec<Conflict> {
+    conflicts_of(ACTIONS.iter().map(|a| (a, keys_of(a, b))))
 }
 
 const CTRL: u8 = 1;
@@ -857,9 +1059,13 @@ fn overlap(a: Context, b: Context) -> bool {
 /// A key bound twice in contexts that can be active together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
+    /// Normalised (`Ctrl+SHIFT+T`-like modifiers + upper-cased key), for messages.
     pub key: String,
     pub first: &'static str,
     pub second: &'static str,
+    /// The key as each action writes it.
+    pub first_key: String,
+    pub second_key: String,
 }
 
 /// Duplicate keys within overlapping contexts (a key repeated inside one action counts too).
@@ -869,18 +1075,39 @@ pub fn conflicts() -> Vec<Conflict> {
 
 /// [`conflicts`] for any table.
 pub fn conflicts_in(table: &[Action]) -> Vec<Conflict> {
-    let bound: Vec<(&Action, (u8, String))> = table
-        .iter()
-        .flat_map(|a| a.keys.iter().map(move |k| (a, parse_chord(k))))
+    conflicts_of(
+        table
+            .iter()
+            .map(|a| (a, a.keys.iter().map(|k| (*k).to_owned()).collect())),
+    )
+}
+
+fn conflicts_of<'a>(items: impl Iterator<Item = (&'a Action, Vec<String>)>) -> Vec<Conflict> {
+    let bound: Vec<(&Action, String, (u8, String))> = items
+        .flat_map(|(a, keys)| {
+            keys.into_iter()
+                .map(move |k| (a, k.clone(), parse_chord(&k)))
+        })
         .collect();
     let mut out = Vec::new();
-    for (i, (a, ka)) in bound.iter().enumerate() {
-        for (b, kb) in &bound[i + 1..] {
-            if ka == kb && overlap(a.context, b.context) {
+    for (i, (a, ra, ka)) in bound.iter().enumerate() {
+        let mouse = is_mouse(ra);
+        for (b, rb, kb) in &bound[i + 1..] {
+            // A detached window's input filter fires both its own and the terminal commands.
+            let both = overlap(a.context, b.context)
+                || (mouse
+                    && matches!(
+                        (a.context, b.context),
+                        (Context::DetachedWindow, Context::DisplayOnly)
+                            | (Context::DisplayOnly, Context::DetachedWindow)
+                    ));
+            if ka == kb && both {
                 out.push(Conflict {
                     key: format!("{}{}", mods_text(ka.0), ka.1),
                     first: a.id,
                     second: b.id,
+                    first_key: ra.clone(),
+                    second_key: rb.clone(),
                 });
             }
         }

@@ -166,6 +166,8 @@ fn main() {
         .cpp_file("src/message_native.cpp")
         .cpp_file("src/session_native.h")
         .cpp_file("src/session_native.cpp")
+        .cpp_file("src/input_native.h")
+        .cpp_file("src/input_native.cpp")
         .cpp_file("src/update_native.h")
         .cpp_file("src/update_native.cpp")
         .cpp_file("src/rdp_native.h")

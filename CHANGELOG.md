@@ -7,6 +7,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Your own keyboard shortcuts and mouse buttons**: Settings → Configure Keyboard Shortcuts… (Ctrl+Alt+,,
+  in place of Help → Keyboard shortcuts) changes the keys of the menus, tab keys, terminal commands and
+  detached windows: record a key or a mouse gesture (Ctrl/Shift/Alt + wheel, middle button, the side buttons
+  Mouse 4 and 5), remove one, put one action or all of them back to the defaults. Conflicts show before
+  saving, and a key the terminal needs (Ctrl+letter, Tab, Enter, Backspace, Esc) or a key on its own (a
+  letter, an arrow, Delete…) is refused — F-keys may stand alone. Only the changes are stored (`shortcuts:`
+  in config.yaml). The host list and Files keys stay fixed.
+- **Host list order**: right-click the empty space under the list → Sort: Manual (drag to reorder), Name
+  A–Z or Z–A. In the manual order a folder dropped on the edge of another takes its place, and Move up /
+  Move down (Alt+↑ / Alt+↓) moves it among its siblings (`group_order:` in config.yaml).
 - **More terminal colour schemes**: MobaXterm, Dracula, Nord, Gruvbox Dark, Catppuccin Mocha and Latte,
   Tokyo Night, One Dark, Tango, XTerm and PuTTY, built in on Linux, Windows and macOS (Settings → Appearance).
 - **VNC viewer choice and display options**: the VNC editor picks the viewer (the one from Settings, any
@@ -18,7 +28,17 @@ versions follow [Semantic Versioning](https://semver.org/).
   to install for this system (apt, dnf, pacman, zypper, Homebrew or winget) and links tigervnc.org
   instead of running a missing program.
 
+### Changed
+
+- **Ctrl+mouse wheel zooms the terminal** (one step per notch), as in Konsole; it can be removed or moved to
+  another gesture in Configure Keyboard Shortcuts.
+- **Dialogs grow with their content** up to the screen (popups up to the window) and then scroll, with OK /
+  Cancel always visible below; a message shown in an open dialog no longer pushes the buttons off screen.
+
 ### Fixed
+
+- The serial editor's Data / Parity / Stop row ends with the other fields, and a dialog made smaller no
+  longer jumps back taller.
 
 - **Windows, see-through terminal**: with a background opacity below 100 % the terminal was grey (not
   see-through) from the start, and only the parts redrawn after the window grew became see-through,

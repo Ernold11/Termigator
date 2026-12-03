@@ -83,7 +83,6 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, version, READ, CONSTANT)]
         #[qproperty(QString, actions_json, READ, CONSTANT)]
-        #[qproperty(QString, shortcut_rows_json, READ, CONSTANT)]
         #[qproperty(QString, first_run_message, READ, CONSTANT)]
         #[qproperty(QString, about_text, READ, CONSTANT)]
         #[qproperty(QUrl, tray_icon_url, READ, CONSTANT)]
@@ -152,6 +151,29 @@ pub mod qobject {
         /// Saves the config; on failure emits `warning` and returns false.
         #[qinvokable]
         fn persist(self: Pin<&mut AppController>) -> bool;
+
+        /// Settings → Configure Keyboard Shortcuts and the live keys, with the user's bindings: see
+        /// [`shortcuts_json`](super::shortcuts_json).
+        #[qinvokable]
+        fn shortcuts_json(self: &AppController) -> QString;
+
+        /// The conflicts of a draft `{id: [keys]}`:
+        /// `[{key, first, second, firstKey, secondKey, firstText, secondText}]`.
+        #[qinvokable]
+        fn shortcut_conflicts(self: &AppController, draft: &QString) -> QString;
+
+        /// `{error, note}` for one key or gesture: why it cannot be bound, what it takes over.
+        #[qinvokable]
+        fn shortcut_problem(self: &AppController, seq: &QString) -> QString;
+
+        /// Stores a draft `{id: [keys]}` (the differences from the defaults) and saves the config;
+        /// emits `shortcutsChanged` when something changed. False when saving failed.
+        #[qinvokable]
+        fn save_shortcuts(self: Pin<&mut AppController>, draft: &QString) -> bool;
+
+        /// The user's key and mouse bindings changed.
+        #[qsignal]
+        fn shortcuts_changed(self: Pin<&mut AppController>);
 
         /// The URL to ask for the latest release, `""` when not to check now (`window.check_updates`
         /// off, checked less than a day ago, smoke-test mode). Handing one out counts as a check.
@@ -385,7 +407,6 @@ pub struct AppControllerRust {
     control: Option<ControlServer>,
     version: QString,
     actions_json: QString,
-    shortcut_rows_json: QString,
     first_run_message: QString,
     about_text: QString,
     tray_icon_url: QUrl,
@@ -410,7 +431,6 @@ impl Default for AppControllerRust {
             control: None,
             version: QString::from(version),
             actions_json: QString::from(actions_json(&resolve_icon).as_str()),
-            shortcut_rows_json: QString::from(shortcut_rows_json().as_str()),
             about_text: QString::from(
                 about_html(version, &qobject::qt_version().to_string()).as_str(),
             ),
@@ -619,6 +639,36 @@ impl qobject::AppController {
                 false
             }
         }
+    }
+
+    fn shortcuts_json(&self) -> QString {
+        let b = with_app(|app| actions::bindings(&app.cfg));
+        QString::from(shortcuts_json(&b).as_str())
+    }
+
+    fn shortcut_conflicts(&self, draft: &QString) -> QString {
+        let b = draft_bindings("shortcutConflicts", draft);
+        QString::from(conflicts_json(&b).to_string().as_str())
+    }
+
+    fn shortcut_problem(&self, seq: &QString) -> QString {
+        let seq = seq.to_string();
+        let error = actions::problem(&seq).unwrap_or("");
+        QString::from(
+            json!({"error": error, "note": actions::side_effect(&seq)})
+                .to_string()
+                .as_str(),
+        )
+    }
+
+    fn save_shortcuts(mut self: Pin<&mut Self>, draft: &QString) -> bool {
+        let b = draft_bindings("saveShortcuts", draft);
+        if !with_app(|app| actions::set_bindings(&mut app.cfg, &b)) {
+            return true;
+        }
+        let saved = self.as_mut().persist();
+        self.as_mut().shortcuts_changed();
+        saved
     }
 
     fn save_window_state(&self, width: i32, height: i32, list_width: i32) {
@@ -1002,9 +1052,76 @@ pub fn actions_json(icon: &dyn Fn(&str) -> String) -> String {
     json!({ "menus": actions::MENUS, "menuIcons": menu_icons, "actions": list }).to_string()
 }
 
-/// Help → Keyboard shortcuts: `[[menu, action, keys], …]`.
-pub fn shortcut_rows_json() -> String {
-    json!(actions::shortcut_rows()).to_string()
+/// `{rows, keys, mouse, detachedMouse}` with the bindings `b`:
+/// - `rows`: Settings → Configure Keyboard Shortcuts, `[{menu, text, id, keys, defaults}]` (`id` "" = fixed keys);
+/// - `keys`: `{id: [key sequences]}` of every editable action, without the mouse gestures;
+/// - `mouse` / `detachedMouse`: `{gesture: id}` for the input filter of the main window / a
+///   detached window (the terminal commands in both; a window's own action wins a shared gesture).
+pub fn shortcuts_json(b: &actions::Bindings) -> String {
+    use serde_json::Map;
+    let rows: Vec<_> = actions::shortcut_rows(b)
+        .into_iter()
+        .map(|r| {
+            let defaults = actions::by_id(r.id).map_or(&[][..], |a| a.keys);
+            json!({"menu": r.menu, "text": r.text, "id": r.id, "keys": r.keys, "defaults": defaults})
+        })
+        .collect();
+    let (mut keys, mut mouse, mut detached) = (Map::new(), Map::new(), Map::new());
+    for a in actions::ACTIONS.iter().filter(|a| actions::editable(a)) {
+        let all = actions::keys_of(a, b);
+        let typed: Vec<_> = all.iter().filter(|k| !actions::is_mouse(k)).collect();
+        keys.insert(a.id.to_owned(), json!(typed));
+        for g in all.iter().filter_map(|k| actions::mouse_gesture(k)) {
+            if a.context == Context::DetachedWindow {
+                detached.insert(g, json!(a.id));
+                continue;
+            }
+            if a.context == Context::DisplayOnly {
+                detached.entry(g.clone()).or_insert(json!(a.id));
+            }
+            mouse.entry(g).or_insert(json!(a.id));
+        }
+    }
+    json!({"rows": rows, "keys": keys, "mouse": mouse, "detachedMouse": detached}).to_string()
+}
+
+/// A draft `{id: [keys]}` from the shortcuts dialog; a bad one is logged and counts as empty.
+fn draft_bindings(invokable: &str, draft: &QString) -> actions::Bindings {
+    let text = draft.to_string();
+    crate::qml_json::logged(invokable, &text, serde_json::from_str(&text)).unwrap_or_default()
+}
+
+/// [`actions::binding_conflicts`] with the actions' names.
+pub fn conflicts_json(b: &actions::Bindings) -> serde_json::Value {
+    let name = |id: &str| {
+        actions::by_id(id)
+            .map(|a| {
+                actions::strip_mnemonics(a.text)
+                    .trim_end_matches('…')
+                    .to_owned()
+            })
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| match id.split_once('.') {
+                // The fixed keys (bound in their QML, `actions::editable` = false).
+                Some(("files", _)) => "Files (fixed key)".to_owned(),
+                Some(("hostlist", _)) => "Host list (fixed key)".to_owned(),
+                _ => id.to_owned(),
+            })
+    };
+    json!(
+        actions::binding_conflicts(b)
+            .into_iter()
+            .map(|c| json!({
+                "key": c.key,
+                "first": c.first,
+                "second": c.second,
+                "firstKey": c.first_key,
+                "secondKey": c.second_key,
+                "firstText": name(c.first),
+                "secondText": name(c.second),
+            }))
+            .collect::<Vec<_>>()
+    )
 }
 
 #[cfg(test)]

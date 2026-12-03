@@ -394,7 +394,7 @@ Item {
             {
                 name: "Shortcuts",
                 open: () => {
-                    shell.shellActions.actions["help.shortcuts"].trigger();
+                    shell.shellActions.actions["settings.shortcuts"].trigger();
                     return shell.shortcutsWindow;
                 }
             },

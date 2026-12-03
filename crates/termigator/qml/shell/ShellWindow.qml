@@ -118,6 +118,8 @@ QQC2.ApplicationWindow {
     readonly property real contentMinimumWidth: 360
     property string statusMessage: ""
     property Window shortcutsWindow: null
+    // {rows, keys, mouse, detachedMouse} with the user's bindings (AppController.shortcutsJson).
+    property var shortcuts: JSON.parse(appController.shortcutsJson())
 
     signal shuttingDown
 
@@ -466,6 +468,18 @@ QQC2.ApplicationWindow {
         id: appActions
 
         tableJson: appController.actionsJson
+        keyMap: root.shortcuts.keys
+    }
+
+    // Mouse gestures bound to actions (Ctrl+wheel zooms, as in Konsole).
+    InputBindings {
+        window: root
+        bindings: root.shortcuts.mouse
+        onTriggered: id => {
+            const a = appActions.actions[id];
+            if (a && a.enabled)
+                a.trigger();
+        }
     }
 
     QQC2.SplitView {
@@ -616,6 +630,10 @@ QQC2.ApplicationWindow {
 
     Connections {
         target: appController
+
+        function onShortcutsChanged() {
+            root.shortcuts = JSON.parse(appController.shortcutsJson());
+        }
 
         function onConfigChanged() {
             root.terminalBackground = JSON.parse(appController.terminalBackgroundJson());
@@ -813,7 +831,7 @@ QQC2.ApplicationWindow {
             + "• SSH DevOps: edit a connection, open the \"Forwarding\" tab for a jump host (-J), -L/-R/-D tunnels, agent/X11, optional remote command and host key checking. Right-click a host or Edit → Copy connection command copies the exact line to the clipboard.\n\n"
             + "• Quick connect (File menu, Ctrl+Shift+O): connect as user@host[:port] without saving.\n\n"
             + "• Import MobaXterm sessions (File → Import or + above the list): pick an exported .ini to merge its SSH bookmarks into the host list.\n\n"
-            + "• Session log / broadcast: Session menu or terminal tab bar — log embedded output to a file, broadcast one line to all embedded tabs. All keyboard shortcuts: Help → Keyboard shortcuts.")
+            + "• Session log / broadcast: Session menu or terminal tab bar — log embedded output to a file, broadcast one line to all embedded tabs. All keyboard shortcuts: Settings → Configure Keyboard Shortcuts…")
     }
 
     Component {
@@ -821,7 +839,8 @@ QQC2.ApplicationWindow {
 
         ShortcutsDialog {
             transientParent: root
-            rows: JSON.parse(appController.shortcutRowsJson)
+            controller: appController
+            rows: root.shortcuts.rows
             onClosing: destroy()
         }
     }
@@ -1003,10 +1022,13 @@ QQC2.ApplicationWindow {
             else
                 root.showFullScreen();
         }, () => root.visibility === Window.FullScreen);
-        a.handle("help.shortcuts", () => {
-            root.shortcutsWindow = shortcutsDialog.createObject(root);
+        const openShortcuts = () => {
+            if (!root.shortcutsWindow)
+                root.shortcutsWindow = shortcutsDialog.createObject(root);
             root.shortcutsWindow.show();
-        });
+            root.shortcutsWindow.raise();
+        };
+        a.handle("settings.shortcuts", openShortcuts);
         a.handle("help.host_list_tips", () => tipsBox.open());
         a.handle("help.check_updates", () => root.updateWindow().checkNow());
         a.handle("help.about", () => appController.aboutTermigator(qsTr("About Termigator")));

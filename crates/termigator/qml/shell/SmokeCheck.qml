@@ -18,6 +18,8 @@ Item {
     readonly property string retry: "retry" // a step returns this to run again on the next tick
     property var dialog: null
     property var sizedWindow: null
+    property var hits: []
+    property var savedHandlers: []
 
     function fail(reason) {
         console.error("termigator smoke: FAILED at step " + step + ": " + reason);
@@ -204,13 +206,79 @@ Item {
         },
         // The shortcut list and its search.
         () => {
-            actionOf("help.shortcuts").trigger();
+            actionOf("settings.shortcuts").trigger();
             dialog = shell.shortcutsWindow;
             expect(dialog !== null, "no shortcuts dialog");
-            expect(dialog.shownCount === JSON.parse(shell.controller.shortcutRowsJson).length, "rows");
+            expect(dialog.shownCount === shell.shortcuts.rows.filter(r => r.keys.length > 0).length, "rows with keys");
+            dialog.showAll = true;
+            expect(dialog.shownCount === shell.shortcuts.rows.length, "all rows");
             dialog.filter("quit");
             expect(dialog.shownCount === 1, "search quit: " + dialog.shownCount);
-            dialog.close();
+            dialog.filter("");
+        },
+        // Editing: record Alt+Tab and Mouse 4 for Next tab, refuse the shell's Ctrl+C and a bare
+        // key, see and resolve a conflict (a fixed key cannot be taken over), save.
+        () => {
+            dialog.selectedId = "view.next_tab";
+            dialog.startRecording();
+            expect(dialog.recorder.recording, "recording");
+            Probe.key(dialog, Qt.Key_C, Qt.ControlModifier, "\x03");
+            expect(dialog.problem && dialog.problem.error !== "" && !dialog.draft["view.next_tab"].includes("Ctrl+C"), "Ctrl+C refused");
+            dialog.startRecording();
+            Probe.key(dialog, Qt.Key_A, 0, "a");
+            expect(dialog.problem && dialog.problem.error !== "" && !dialog.draft["view.next_tab"].includes("A"), "a bare A refused");
+            dialog.startRecording();
+            Probe.key(dialog, Qt.Key_Tab, Qt.AltModifier, "\t");
+            expect(dialog.draft["view.next_tab"].includes("Alt+Tab"), "Alt+Tab recorded: " + dialog.draft["view.next_tab"]);
+            dialog.startRecording();
+            Probe.click(dialog, 20, 20, Qt.BackButton, 1, 0);
+            expect(dialog.draft["view.next_tab"].includes("BackButton"), "Mouse 4 recorded: " + dialog.draft["view.next_tab"]);
+            expect(!dialog.recorder.recording && dialog.conflicts.length === 0, "no conflicts yet");
+            dialog.selectedId = "session.duplicate";
+            dialog.setKeys("session.duplicate", ["Ctrl+Shift+T"]);
+            expect(dialog.conflicts.length === 1 && dialog.clashText().includes("New tab"), "conflict with New tab: " + dialog.clashText());
+            dialog.takeKeys();
+            expect(dialog.conflicts.length === 0 && !dialog.draft["file.new_tab"].includes("Ctrl+Shift+T"), "taken over");
+            dialog.setKeys("session.duplicate", ["F5"]);
+            expect(dialog.conflicts.length === 1 && dialog.clashText().includes("Files (fixed key)") && !dialog.canTakeKeys(), "Files' F5 is fixed: " + dialog.clashText());
+            dialog.setKeys("file.new_tab", ["Ctrl+Shift+T"]);
+            dialog.setKeys("session.duplicate", []);
+            dialog.accept();
+            expect(shell.shortcutsWindow === null || !shell.shortcutsWindow.visible, "dialog closed after OK");
+            shell.requestActivate();
+        },
+        // The new keys and gestures are live; Ctrl+wheel zooms by default.
+        () => {
+            const next = actionOf("view.next_tab"), zoom = actionOf("view.zoom_in");
+            check.savedHandlers = [next.handler, zoom.handler];
+            check.hits = [];
+            next.handler = () => check.hits.push("next");
+            zoom.handler = () => check.hits.push("zoom");
+            expect(next.shortcut === "Ctrl+Tab" && shell.shortcuts.keys["view.next_tab"].includes("Alt+Tab"), "keys rebound");
+            press(Qt.Key_Tab, Qt.AltModifier);
+            Probe.click(shell, shell.width / 2, shell.height / 2, Qt.BackButton, 1, 0);
+            // A notch of a mouse that sends 2 × 12 (seen on KDE Wayland): one zoom step.
+            Probe.wheel(shell, shell.width / 2, shell.height / 2, 0, 12, Qt.ControlModifier);
+            Probe.wheel(shell, shell.width / 2, shell.height / 2, 0, 12, Qt.ControlModifier);
+        },
+        // The wheel event arrives on a later tick.
+        () => {
+            if (check.hits.length < 3 && ++check.waitTicks < 20)
+                return check.retry;
+            check.waitTicks = 0;
+            actionOf("view.next_tab").handler = check.savedHandlers[0];
+            actionOf("view.zoom_in").handler = check.savedHandlers[1];
+            expect(check.hits.join() === "next,next,zoom", "key, Mouse 4, Ctrl+wheel: " + check.hits);
+        },
+        // Restore Defaults puts every key back; one binding stays for smoke.rs to find saved.
+        () => {
+            actionOf("settings.shortcuts").trigger();
+            dialog = shell.shortcutsWindow;
+            dialog.restoreDefaults();
+            expect(!dialog.draft["view.next_tab"].includes("Alt+Tab"), "defaults back");
+            dialog.setKeys("view.prev_tab", ["F7"]);
+            dialog.accept();
+            expect(actionOf("view.prev_tab").shortcut === "F7" && shell.shortcuts.mouse["BackButton"] === undefined, "defaults live");
         },
         // Status messages replace the summary for a while.
         () => {

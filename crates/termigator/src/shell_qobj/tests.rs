@@ -222,11 +222,52 @@ fn action_json_carries_the_whole_table() {
         .expect("row");
     assert_eq!(search["icon"], "search");
     assert_eq!(search["keys"][0], "Ctrl+Shift+H");
-    let rows: serde_json::Value = serde_json::from_str(&shortcut_rows_json()).expect("json");
+}
+
+#[test]
+fn shortcuts_json_splits_keys_and_gestures() {
+    let mut b = actions::Bindings::new();
+    b.insert(
+        "view.next_tab".into(),
+        vec!["Alt+Tab".into(), "ForwardButton".into()],
+    );
+    b.insert("detached.attach".into(), vec!["Ctrl+WheelUp".into()]);
+    let v: serde_json::Value = serde_json::from_str(&shortcuts_json(&b)).expect("json");
+    let quit = v["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["text"] == "Quit")
+        .expect("quit row");
+    assert_eq!(
+        (quit["id"].clone(), quit["defaults"][0].clone()),
+        ("file.quit".into(), "Ctrl+Shift+Q".into())
+    );
+    assert_eq!(v["keys"]["view.next_tab"], serde_json::json!(["Alt+Tab"]));
+    assert_eq!(v["keys"]["view.zoom_in"], serde_json::json!(["Ctrl++"]));
+    assert_eq!(v["mouse"]["ForwardButton"], "view.next_tab");
+    assert_eq!(v["mouse"]["Ctrl+WheelUp"], "view.zoom_in");
+    // The detached window's own action wins there; the main window keeps zoom.
+    assert_eq!(v["detachedMouse"]["Ctrl+WheelUp"], "detached.attach");
+    assert_eq!(v["detachedMouse"]["Ctrl+WheelDown"], "view.zoom_out");
+    assert!(v["detachedMouse"].get("ForwardButton").is_none());
+    let c = conflicts_json(&b);
+    assert_eq!(c[0]["firstText"], "Zoom in");
+    assert_eq!(c[0]["secondText"], "Attach to the main window");
+    // The fixed keys have no menu text: named by their list.
+    let mut f = actions::Bindings::new();
+    f.insert("view.next_tab".into(), vec!["F5".into()]);
+    f.insert("view.prev_tab".into(), vec!["F2".into()]);
+    let names: Vec<_> = conflicts_json(&f)
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|c| c["secondText"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"Files (fixed key)".to_owned()), "{names:?}");
     assert!(
-        rows.as_array()
-            .expect("rows")
-            .iter()
-            .any(|r| r[1] == "Quit")
+        names.contains(&"Host list (fixed key)".to_owned()),
+        "{names:?}"
     );
 }

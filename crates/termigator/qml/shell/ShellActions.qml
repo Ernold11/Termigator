@@ -19,6 +19,8 @@ import org.kde.kirigami as Kirigami
 //                             the toolbar) and the ones on top are left out of the submenus
 //   fillers[path]             fn(menu): fills a submenu its area owns (Edit/Snippets) in a menu made
 //                             by buildMenu / buildHamburger; the menu bar's own copy stays the area's to fill
+//   keyMap                    {id: [keys]}: the live keys with the user's bindings (AppController
+//                             .shortcutsJson); a new map rebinds the actions in place
 // Host list, terminal and detached-window keys (contexts hostList / terminal / detachedWindow)
 // are not bound here: the host list, terminal and panes bind them in their own FocusScopes.
 Item {
@@ -30,6 +32,21 @@ Item {
     property bool built: false
     property var menus: ({})
     property var fillers: ({})
+    property var keyMap: ({})
+
+    onKeyMapChanged: {
+        if (!built)
+            return;
+        for (const id in actions)
+            bindKeys(actions[id]);
+    }
+
+    // A menu shows the primary key; the alternatives are the extra Shortcut's.
+    function bindKeys(act) {
+        const keys = keyMap[act.actionId] || [];
+        act.shortcut = act.inMenu && keys.length > 0 ? keys[0] : "";
+        act.extra.sequences = act.inMenu ? keys.slice(1) : keys;
+    }
 
     function plain(text) {
         return text.replace(/&&/g, "\u0000").replace(/&/g, "").replace(/\u0000/g, "&");
@@ -142,19 +159,16 @@ Item {
         for (const a of table.actions) {
             if (a.submenu || (a.context !== "window" && a.context !== "displayOnly"))
                 continue;
-            const inMenu = a.menu !== "";
             const act = actionComponent.createObject(registry, {
                 actionId: a.id,
+                inMenu: a.menu !== "",
                 text: a.text,
                 checkable: a.checkable,
-                tip: a.tip,
-                // A menu shows the primary key; the alternatives are extra Shortcuts.
-                shortcut: inMenu && a.keys.length > 0 ? a.keys[0] : ""
+                tip: a.tip
             });
             act.icon.name = a.icon;
-            const extra = inMenu ? a.keys.slice(1) : a.keys;
-            if (extra.length > 0)
-                shortcutComponent.createObject(registry, { action: act, sequences: extra });
+            act.extra = shortcutComponent.createObject(registry, { action: act });
+            bindKeys(act);
             made[a.id] = act;
         }
         actions = made;
@@ -167,6 +181,8 @@ Item {
 
         QQC2.Action {
             property string actionId
+            property bool inMenu
+            property var extra: null
             property string tip
             property var handler: null
             property var checkedFn: null

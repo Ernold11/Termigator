@@ -45,6 +45,11 @@ fn shell_window_runs_offscreen() {
     assert!(size > 0, "no window grab at {}", shot.display());
     let saved = fs::read_to_string(config.join("config.yaml")).expect("config.yaml");
     assert!(saved.contains("height:"), "geometry not saved:\n{saved}");
+    // SmokeCheck.qml rebinds Previous tab in the shortcuts dialog.
+    assert!(
+        saved.contains("shortcuts:") && saved.contains("view.prev_tab:") && saved.contains("F7"),
+        "shortcuts not saved:\n{saved}"
+    );
     assert!(
         saved.contains("SmokeDialog"),
         "dialog size not saved:\n{saved}"

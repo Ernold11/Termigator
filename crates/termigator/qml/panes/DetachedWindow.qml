@@ -16,8 +16,35 @@ QQC2.ApplicationWindow {
     readonly property alias closeBox: closeBox
 
     function keys(id) {
-        const a = area.shell.shellActions.table.actions.find(x => x.id === id);
-        return a ? a.keys : [];
+        return area.shell.shellActions.keyMap[id] || [];
+    }
+
+    // The detachedWindow actions, and the terminal commands for the mouse (Ctrl+wheel zoom).
+    function run(id) {
+        const tab = paneView.currentTab;
+        const view = tab ? paneView.views[tab.tabId] : null;
+        switch (id) {
+        case "detached.close_tab":
+            return area.closeTab(tab);
+        case "detached.attach":
+            return area.attachTab(tab);
+        case "detached.new_tab":
+            return area.newShellIn(windowId);
+        case "detached.multiexec":
+            return area.shell.shellActions.actions["session.multiexec"].trigger();
+        case "detached.fullscreen":
+            return visibility === Window.FullScreen ? showNormal() : showFullScreen();
+        }
+        const viewCall = {
+            "view.zoom_in": "zoomIn",
+            "view.zoom_out": "zoomOut",
+            "view.zoom_reset": "resetZoom",
+            "edit.copy": "copy",
+            "edit.paste": "paste",
+            "edit.paste_selection": "pasteSelection"
+        }[id];
+        if (viewCall && view && view[viewCall])
+            view[viewCall]();
     }
 
     title: paneView.currentTab ? paneView.currentTab.text + " — Termigator" : "Termigator"
@@ -67,23 +94,29 @@ QQC2.ApplicationWindow {
 
     Shortcut {
         sequences: win.keys("detached.close_tab")
-        onActivated: win.area.closeTab(paneView.currentTab)
+        onActivated: win.run("detached.close_tab")
     }
     Shortcut {
         sequences: win.keys("detached.attach")
-        onActivated: win.area.attachTab(paneView.currentTab)
+        onActivated: win.run("detached.attach")
     }
     Shortcut {
         sequences: win.keys("detached.new_tab")
-        onActivated: win.area.newShellIn(win.windowId)
+        onActivated: win.run("detached.new_tab")
     }
     Shortcut {
         sequences: win.keys("detached.multiexec")
-        onActivated: win.area.shell.shellActions.actions["session.multiexec"].trigger()
+        onActivated: win.run("detached.multiexec")
     }
     Shortcut {
         sequences: win.keys("detached.fullscreen")
-        onActivated: win.visibility === Window.FullScreen ? win.showNormal() : win.showFullScreen()
+        onActivated: win.run("detached.fullscreen")
+    }
+
+    InputBindings {
+        window: win
+        bindings: win.area.shell.shortcuts.detachedMouse
+        onTriggered: id => win.run(id)
     }
 
     onClosing: close => {
