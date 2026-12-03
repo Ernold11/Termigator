@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **More terminal colour schemes**: MobaXterm, Dracula, Nord, Gruvbox Dark, Catppuccin Mocha and Latte,
+  Tokyo Night, One Dark, Tango, XTerm and PuTTY, built in on Linux, Windows and macOS (Settings → Appearance).
 - **VNC viewer choice and display options**: the VNC editor picks the viewer (the one from Settings, any
   found, or a typed path) and sets image quality, compression, colour depth, full screen, view only and
   keeping the remote desktop size — each only where the chosen viewer supports it (TigerVNC, TightVNC;

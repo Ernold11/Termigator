@@ -1525,7 +1525,7 @@ Item {
                     expect(ext.historySize === lines, "historySize " + lines + " read back as " + ext.historySize);
                 }
                 const schemes = v.term.availableColorSchemes;
-                expect(schemes.indexOf("DarkPastels") >= 0 && schemes.indexOf("Linux") >= 0, "schemes " + schemes);
+                expect(["DarkPastels", "Linux", "MobaXterm", "Dracula"].every(s => schemes.indexOf(s) >= 0), "schemes " + schemes);
                 expect(v.term.findNext("ready_one", false, false, true, false), "case-insensitive search");
                 expect(v.term.selectedText() === "READY_ONE", "selection " + v.term.selectedText());
                 expect(v.term.findNext("READY_.+", true, true, true, false), "regular expression search");

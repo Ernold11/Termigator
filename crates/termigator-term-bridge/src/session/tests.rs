@@ -393,3 +393,33 @@ fn shift_page_keys_page_the_scrollback_and_typing_returns_to_the_bottom() {
     engine.feed(b"\x1b[?1049h");
     assert_eq!(engine.encode_qt_key(PAGE_UP, SHIFT, ""), b"\x1b[5;2~");
 }
+
+#[test]
+fn every_builtin_scheme_defines_all_colours_and_applies() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("color-schemes");
+    let mut count = 0;
+    for entry in std::fs::read_dir(&dir).expect("color-schemes") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_none_or(|ext| ext != "colorscheme") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("read");
+        let ini = konsole::parse_ini(&text).expect("ini");
+        let mut sections = vec!["Background".to_owned(), "Foreground".to_owned()];
+        for i in 0..8 {
+            sections.push(format!("Color{i}"));
+            sections.push(format!("Color{i}Intense"));
+        }
+        for section in &sections {
+            let value = ini.get(section, "Color").unwrap_or_default();
+            assert!(
+                parse_rgb(value).is_some(),
+                "{path:?} [{section}] = {value:?}"
+            );
+        }
+        let mut engine = SessionEngine::new(20, 4, None).expect("engine");
+        assert!(engine.set_scheme_text(&text), "{path:?}");
+        count += 1;
+    }
+    assert!(count >= 17, "only {count} schemes");
+}
