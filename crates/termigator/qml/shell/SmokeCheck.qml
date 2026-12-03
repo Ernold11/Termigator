@@ -264,6 +264,9 @@ Item {
             expect(dialog.conflicts.length === 0 && !dialog.draft["file.new_tab"].includes("Ctrl+Shift+T"), "taken over");
             dialog.setKeys("session.duplicate", ["F5"]);
             expect(dialog.conflicts.length === 1 && dialog.clashText().includes("Files (fixed key)") && !dialog.canTakeKeys(), "Files' F5 is fixed: " + dialog.clashText());
+            dialog.setKeys("session.duplicate", ["Ctrl+Alt+D", "F5"]);
+            dialog.keepExisting();
+            expect(dialog.conflicts.length === 0 && dialog.draft["session.duplicate"].join() === "Ctrl+Alt+D", "kept existing: " + dialog.draft["session.duplicate"]);
             dialog.setKeys("file.new_tab", ["Ctrl+Shift+T"]);
             dialog.setKeys("session.duplicate", []);
             dialog.accept();

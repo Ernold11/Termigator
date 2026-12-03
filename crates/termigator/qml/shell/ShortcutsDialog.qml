@@ -128,6 +128,12 @@ Window {
         }
     }
 
+    // The other way out of a conflict: the selected action gives up the clashing keys.
+    function keepExisting() {
+        const mine = conflicts.filter(c => c.first === selectedId || c.second === selectedId).map(c => c.first === selectedId ? c.firstKey : c.secondKey);
+        setKeys(selectedId, draft[selectedId].filter(k => !mine.includes(k)));
+    }
+
     function canTakeKeys() {
         return conflicts.some(c => (c.first === selectedId && c.second in draft) || (c.second === selectedId && c.first in draft));
     }
@@ -352,6 +358,12 @@ Window {
                         icon.name: "edit-cut"
                         visible: dialog.canTakeKeys()
                         onTriggered: dialog.takeKeys()
+                    },
+                    Kirigami.Action {
+                        text: qsTr("Keep Existing")
+                        icon.name: "edit-undo"
+                        tooltip: qsTr("Remove the clashing key from this action")
+                        onTriggered: dialog.keepExisting()
                     }
                 ]
             }
