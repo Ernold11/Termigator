@@ -469,6 +469,7 @@ QQC2.ApplicationWindow {
 
         tableJson: appController.actionsJson
         keyMap: root.shortcuts.keys
+        menuWindows: Qt.platform.pluginName !== "wayland" || appController.waylandMenusFlip()
     }
 
     // Mouse gestures bound to actions (Ctrl+wheel zooms, as in Konsole).

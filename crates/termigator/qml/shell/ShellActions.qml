@@ -33,6 +33,8 @@ Item {
     property var menus: ({})
     property var fillers: ({})
     property var keyMap: ({})
+    // False where submenu windows would slide over their parent (Wayland before Qt 6.11.1).
+    property bool menuWindows: true
 
     onKeyMapChanged: {
         if (!built)
@@ -135,7 +137,8 @@ Item {
                 addSub(more, plain(t));
         }
         top.addMenu(more);
-        asWindows(top);
+        if (menuWindows)
+            asWindows(top);
         return top;
     }
 

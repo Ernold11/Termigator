@@ -271,3 +271,12 @@ fn shortcuts_json_splits_keys_and_gestures() {
         "{names:?}"
     );
 }
+
+#[test]
+fn qt_at_least_compares_numerically() {
+    assert!(qt_at_least("6.12.1", [6, 11, 1]));
+    assert!(qt_at_least("6.11.1", [6, 11, 1]));
+    assert!(!qt_at_least("6.11.0", [6, 11, 1]));
+    assert!(!qt_at_least("6.10.2", [6, 11, 1]));
+    assert!(qt_at_least("6.100", [6, 11, 1]));
+}

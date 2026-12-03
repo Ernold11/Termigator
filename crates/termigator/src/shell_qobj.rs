@@ -121,6 +121,11 @@ pub mod qobject {
         #[qinvokable]
         fn follow_poll_ms(self: &AppController) -> i32;
 
+        /// Qt hands the Wayland compositor what a menu window opens beside, so a submenu flips to
+        /// the other side at the screen's edge (Qt 6.11.1+); older Qt slides it over its parent.
+        #[qinvokable]
+        fn wayland_menus_flip(self: &AppController) -> bool;
+
         /// One poll of follow mode (the timer's tick): looks the terminal window up on a worker
         /// thread (xdotool may block) and emits `followMove`; `frame_width` is this window's
         /// width. A tick while the previous lookup still runs is skipped.
@@ -478,6 +483,10 @@ impl cxx_qt::Initialize for qobject::AppController {
 }
 
 impl qobject::AppController {
+    fn wayland_menus_flip(&self) -> bool {
+        qt_at_least(&qobject::qt_version().to_string(), [6, 11, 1])
+    }
+
     fn follow_enabled(&self) -> bool {
         let found = which("xdotool", std::env::var("PATH").ok().as_deref()).is_some();
         with_app(|app| follow_wanted(&app.cfg, found))
@@ -990,6 +999,15 @@ pub fn first_run_message(paths: &Paths) -> Option<String> {
          ~/.ssh/config).",
         paths.config_dir.display(),
     ))
+}
+
+/// Whether a "6.10.2"-style version is at least `want` (missing parts count as 0).
+fn qt_at_least(version: &str, want: [u32; 3]) -> bool {
+    let mut have = [0; 3];
+    for (slot, part) in have.iter_mut().zip(version.split('.')) {
+        *slot = part.parse().unwrap_or(0);
+    }
+    have >= want
 }
 
 /// Help → About Termigator (the toolkit line names what Rust uses).
