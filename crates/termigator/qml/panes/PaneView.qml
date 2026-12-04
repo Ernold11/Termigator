@@ -75,6 +75,12 @@ FocusScope {
             forceActiveFocus();
     }
 
+    // Later: closing destroys this view (and the clicked button).
+    function closeThisPane() {
+        area.setActive(paneId);
+        Qt.callLater(area.closePane);
+    }
+
     function rename(tab) {
         paneRenameDialog.tab = tab;
         paneRenameField.text = tab.text;
@@ -379,11 +385,18 @@ FocusScope {
     }
 
     ColumnLayout {
+        id: placeholder
+
+        // A fixed budget for the hint: its wrapped height depends on its own width.
+        readonly property real hintRoom: 5 * Kirigami.Units.gridUnit
+
         anchors.centerIn: parent
         width: Math.min(implicitWidth, parent.width)
         visible: view.tabIds.length === 0
 
+        // A short pane drops the logo, then the hint, so its buttons stay inside it (issue #7).
         Image {
+            visible: view.height >= 96 + placeholder.hintRoom + buttons.implicitHeight + 3 * placeholder.spacing
             source: "qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg"
             sourceSize.width: 96
             sourceSize.height: 96
@@ -394,21 +407,44 @@ FocusScope {
             Layout.preferredHeight: 96
         }
         QQC2.Label {
+            id: hint
+
+            visible: view.height >= placeholder.hintRoom + buttons.implicitHeight + 2 * placeholder.spacing
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             text: KeyNames.text(qsTr("No terminal open\n\nDouble-click a host, or press Ctrl+Shift+T for a local shell."))
         }
-        // Same as the tab bar's "+": the default shell in *this* pane.
-        QQC2.Button {
-            visible: view.paneId >= 0
+        // Side by side when they fit across the pane, else stacked.
+        GridLayout {
+            id: buttons
+
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.smallSpacing
-            icon.name: view.area.shell.controller.themeIconName("utilities-terminal")
-            text: qsTr("New local shell")
-            onClicked: {
-                view.area.setActive(view.paneId);
-                view.area.newLocalShell("");
+            columns: view.width >= newShellButton.implicitWidth + closePaneButton.implicitWidth + 4 * columnSpacing ? 2 : 1
+
+            // Same as the tab bar's "+": the default shell in *this* pane.
+            QQC2.Button {
+                id: newShellButton
+
+                visible: view.paneId >= 0
+                Layout.alignment: Qt.AlignHCenter
+                icon.name: view.area.shell.controller.themeIconName("utilities-terminal")
+                text: qsTr("New local shell")
+                onClicked: {
+                    view.area.setActive(view.paneId);
+                    view.area.newLocalShell("");
+                }
+            }
+            QQC2.Button {
+                id: closePaneButton
+
+                objectName: "closeEmptyPane"
+                visible: view.paneId >= 0 && view.area.paneCount > 1
+                Layout.alignment: Qt.AlignHCenter
+                icon.name: "view-close"
+                text: qsTr("Close pane")
+                onClicked: view.closeThisPane()
             }
         }
     }

@@ -104,6 +104,14 @@ Item {
             pane = area.itemRect(v);
         if (!target && v && v.tabIds.length > 0 && inRect(v.tabBarRect(), p)) {
             target = barTarget(v, p);
+        } else if (!target && v && v.tabIds.length === 0) {
+            // An empty pane takes the tab whole: a side zone would only split it again (issue #7).
+            target = {
+                "view": v,
+                "dock": "center",
+                "at": -1,
+                "rect": pane
+            };
         } else if (!target && v) {
             const dock = area.controller.hitZone(pane.width, pane.height, p.x - pane.x, p.y - pane.y, area.dockGuide);
             // Its own pane's centre changes nothing.

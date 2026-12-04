@@ -23,6 +23,9 @@ Item {
     property bool failed: false
     property int closings: 0
     property int reopened: 0
+    property string savedShape: ""
+    property int savedCurrent: 0
+    property int savedActive: 0
     readonly property string longTitle: "beta and a title longer than thirty-two characters"
 
     function fail(reason) {
@@ -100,6 +103,17 @@ Item {
 
     // Drags `tab`'s button to (dx, dy) relative to `item`'s centre, both in `window`
     // (default the main one).
+    function findNamed(item, name) {
+        if (item.objectName === name)
+            return item;
+        for (const c of item.children) {
+            const f = findNamed(c, name);
+            if (f)
+                return f;
+        }
+        return null;
+    }
+
     function dragTab(tab, item, dx, dy, window) {
         const btn = tabButton(area.viewOf(tab), tab);
         const a = btn.mapToItem(null, btn.width / 3, btn.height / 2);
@@ -532,6 +546,42 @@ Item {
             expect(area.tabDrag === null, "Esc did not cancel");
             area.finishTabDrag();
             expect(area.controller.tree() === before, "a cancelled drag changed the tree");
+        },
+        // Issue #7: an empty pane (split of a one-tab pane) takes a tab dropped on its top sector
+        // whole, instead of splitting again.
+        () => {
+            const [left, right] = panes();
+            check.savedShape = area.shape(tree().root);
+            check.savedCurrent = left.current;
+            check.savedActive = area.activePane;
+            area.setActive(right.paneId);
+            area.split(true);
+            expect(area.paneCount === 3 && panes()[2].tabIds.length === 0, "empty pane below the right one");
+        },
+        () => {
+            const p = panes();
+            dragTab(area.tabList.find(t => t.title === "web"), p[2], 0, -p[2].height * 0.4);
+        },
+        () => {
+            const p = panes();
+            expect(p.length === 3 && titles(p[0]) === "Local shell|gamma" && titles(p[2]) === "web", "empty pane drop: " + p.map(titles).join(" / "));
+            dragTab(area.tabList.find(t => t.title === "web"), p[0], 0, 0);
+        },
+        // The empty pane's own Close pane button.
+        () => {
+            const [left, right] = panes();
+            expect(area.paneCount === 2 && titles(left) === "Local shell|gamma|web", "web back: " + panes().map(titles).join(" / "));
+            area.select(left, check.savedCurrent);
+            area.setActive(right.paneId);
+            area.split(true);
+            const btn = findNamed(panes()[2], "closeEmptyPane");
+            expect(btn && btn.visible, "no Close pane button in the empty pane");
+            const c = btn.mapToItem(null, btn.width / 2, btn.height / 2);
+            Probe.click(shell, c.x, c.y, Qt.LeftButton, 1, 0);
+        },
+        () => {
+            expect(area.paneCount === 2 && area.shape(tree().root) === check.savedShape, "Close pane button: " + area.shape(tree().root));
+            area.setActive(check.savedActive);
         },
     ]
 

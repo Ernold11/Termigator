@@ -14,6 +14,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Split panes: a tab dropped anywhere on an empty pane now fills it (it used to split the empty pane
+  again unless dropped in its middle), and an empty pane has a Close pane button next to New local shell.
 - The distribution badge in the host list shows the white logo again on every colour, as in 0.6.1 (0.7.0
   turned it black on Ubuntu, Arch, Red Hat and the light greens).
 - The bottom edge of a field's frame is no longer cut off in dialogs (Move to folder, New folder, the
