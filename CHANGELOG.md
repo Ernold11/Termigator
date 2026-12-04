@@ -5,8 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Added
 
+- **Connection picker**: File → Connect to… (Ctrl+Shift+P) opens a box over the terminals where you type a
+  saved name or `user@host[:port]`; Up/Down pick from the saved entries and the quick-connect history, Enter
+  connects, the first row is the local shell. On Windows New tab (Ctrl+Shift+T) opens it too, so a new tab
+  asks where to go; Settings → Application → "New tab asks where to connect" turns that on or off on any
+  system (`window.new_tab_picker`). ([#6](https://github.com/Ernold11/Termigator/issues/6))
+- **SSH to Windows hosts** (Windows OpenSSH server): the Files panel lists, uploads, downloads, creates,
+  renames and deletes there too (through PowerShell; paths look like `/C:/Users/me`, `/` lists the drives).
+  With cmd as the server's SSH shell the terminal reports its folder, so Files follows `cd`. Changing
+  permissions and folder sync are not available for Windows hosts.
 - Settings → Appearance → Hosts / Files panel: the side panel can sit left or right of the terminals. The
   switch applies at once (open sessions and the panel's width stay) and is remembered.
 - Distribution badges for KDE neon, Zorin OS, Proxmox VE, EndeavourOS, CachyOS, Garuda Linux, NixOS and FreeBSD.
@@ -14,8 +25,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- SSH tabs to a Windows host ended at once with "'sh' is not recognized as an internal or external command".
+  A host whose SSH shell cannot run the folder-tracking start (PowerShell, an unusual shell) now gets a plain
+  SSH session automatically, also when the password is typed in the terminal.
 - Split panes: a tab dropped anywhere on an empty pane now fills it (it used to split the empty pane
   again unless dropped in its middle), and an empty pane has a Close pane button next to New local shell.
+  ([#7](https://github.com/Ernold11/Termigator/issues/7))
 - The distribution badge in the host list shows the white logo again on every colour, as in 0.6.1 (0.7.0
   turned it black on Ubuntu, Arch, Red Hat and the light greens).
 - The bottom edge of a field's frame is no longer cut off in dialogs (Move to folder, New folder, the
