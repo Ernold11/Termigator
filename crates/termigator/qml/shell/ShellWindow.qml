@@ -108,6 +108,9 @@ QQC2.ApplicationWindow {
     // menu open, as Windows applications do; the bar hides again once its menus are closed.
     property bool menubarPeek: false
     property bool sidebarVisible: true
+    // window.sidebar_side: the side dock right of the terminals, re-read after every save.
+    property bool sidebarRight: appController.sidebarOnRight()
+    onSidebarRightChanged: split.placeSide()
     // termigator_core::terminal_background, re-read after every save. While the terminals are
     // see-through the window is transparent: everything else paints its own background.
     property var terminalBackground: JSON.parse(appController.terminalBackgroundJson())
@@ -491,6 +494,16 @@ QQC2.ApplicationWindow {
 
         handle: SplitGrip {}
 
+        // Reorders the two items in place: the dock and the terminals keep their content and the
+        // dock its dragged width (no reload, no second layout system).
+        function placeSide() {
+            const at = root.sidebarRight ? 0 : 1;
+            if (itemAt(at) === side)
+                moveItem(at, 1 - at);
+        }
+
+        Component.onCompleted: placeSide()
+
         // Hosts (session tree) and Files (remote browser of the active SSH tab).
         // Its own background: the window is transparent while the terminals are see-through.
         Rectangle {
@@ -869,6 +882,7 @@ QQC2.ApplicationWindow {
                     root.show(); // changing the flags hides a window
                 }
                 tray.visible = root.controller.windowBool("tray_icon", true) && tray.available;
+                root.sidebarRight = root.controller.sidebarOnRight();
                 root.controller.persist();
             }
         }

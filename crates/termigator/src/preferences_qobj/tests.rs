@@ -334,3 +334,25 @@ fn accent_follows_the_desktop_until_one_is_chosen() {
         ""
     );
 }
+
+#[test]
+fn sidebar_side_defaults_left_and_is_stored_only_when_changed() {
+    assert_eq!(sidebar_side(&cfg("window: {}")), "left");
+    assert_eq!(
+        sidebar_side(&cfg("window: {sidebar_side: ' Right '}")),
+        "right"
+    );
+    assert_eq!(sidebar_side(&cfg("window: {sidebar_side: top}")), "left");
+    let mut c = cfg("{}");
+    let shown = page_values(&c);
+    assert_eq!(shown["sidebar_side"], "left");
+    apply_values(&mut c, &shown);
+    assert_eq!(section(&c, "window").get("sidebar_side"), None);
+    let mut draft = page_values(&c);
+    draft["sidebar_side"] = json!("bottom"); // not a side: nothing stored
+    apply_values(&mut c, &draft);
+    assert_eq!(section(&c, "window").get("sidebar_side"), None);
+    draft["sidebar_side"] = json!("right");
+    apply_values(&mut c, &draft);
+    assert_eq!(sidebar_side(&c), "right");
+}

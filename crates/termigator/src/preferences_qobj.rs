@@ -227,6 +227,19 @@ fn text_of(sec: &Value, name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// `window.sidebar_side`: "right" puts the Hosts / Files dock right of the terminals; anything
+/// else (missing, older configs) is the default "left".
+pub fn sidebar_side(cfg: &Value) -> &'static str {
+    if text_of(section(cfg, "window"), "sidebar_side")
+        .trim()
+        .eq_ignore_ascii_case("right")
+    {
+        "right"
+    } else {
+        "left"
+    }
+}
+
 /// `launch.rdp_resolution`: "screen" until chosen; "" is a choice too (the client's own default).
 fn rdp_resolution_of(sec: &Value) -> String {
     match sec.get("rdp_resolution") {
@@ -271,6 +284,7 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         json!(flag_of(l, "blinking_cursor", false)),
     );
     put("quick_style", json!(configured_style(cfg)));
+    put("sidebar_side", json!(sidebar_side(cfg)));
     put("ui_theme", json!(configured_ui_theme(cfg)));
     put("accent_color", json!(configured_accent(cfg)));
     put(
@@ -466,6 +480,10 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     let ui_theme = stripped("ui_theme");
     if !ui_theme.is_empty() && ui_theme != configured_ui_theme(cfg) {
         store(cfg, "window", "ui_theme", Value::Str(ui_theme));
+    }
+    let side = stripped("sidebar_side");
+    if matches!(side.as_str(), "left" | "right") && side != sidebar_side(cfg) {
+        store(cfg, "window", "sidebar_side", Value::Str(side));
     }
     // "" (the desktop's accent) is a choice too; a malformed colour changes nothing.
     let typed = stripped("accent_color");

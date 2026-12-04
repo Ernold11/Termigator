@@ -12,6 +12,8 @@ window:
   # Qt Quick Controls style, also set in Settings > Configure Termigator > Appearance.
   # Empty/absent = org.kde.desktop. Applies after a restart.
   # quick_style: org.kde.desktop
+  # The Hosts / Files panel left or right of the terminals (Settings > Appearance).
+  # sidebar_side: left
   # Also pop up a window when an embedded session ends on its own (dropped link, remote
   # logout, failed connect). Off by default: the dead tab itself shows a
   # "Session stopped" prompt (R = restart, Enter = close tab, S = save output).

@@ -96,6 +96,21 @@ PrefPage {
         Kirigami.FormData.isSection: true
         Kirigami.FormData.label: qsTr("Window")
     }
+    // window.sidebar_side: the Hosts / Files dock left or right of the terminals.
+    PrefCombo {
+        key: "sidebar_side"
+        model: [
+            {
+                "text": qsTr("Left of the terminals (default)"),
+                "value": "left"
+            },
+            {
+                "text": qsTr("Right of the terminals"),
+                "value": "right"
+            }
+        ]
+        Kirigami.FormData.label: qsTr("Hosts / Files panel:")
+    }
     PrefCombo {
         key: "quick_style"
         // The configured style stays listed even if it is not installed (it then falls back).

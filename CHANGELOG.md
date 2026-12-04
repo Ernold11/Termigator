@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Settings → Appearance → Hosts / Files panel: the side panel can sit left or right of the terminals. The
+  switch applies at once (open sessions and the panel's width stay) and is remembered.
 - Distribution badges for KDE neon, Zorin OS, Proxmox VE, EndeavourOS, CachyOS, Garuda Linux, NixOS and FreeBSD.
   Oracle Linux, Amazon Linux and Garuda Linux show Tux (no logo under a free licence).
 

@@ -52,6 +52,7 @@ const QML_FILES: &[&str] = &[
     "qml/shell/LookCheck.qml",
     "qml/shell/ShowcaseCheck.qml",
     "qml/shell/ThemeSwitchCheck.qml",
+    "qml/shell/SidebarSideCheck.qml",
     "qml/shell/MenuIconsCheck.qml",
     "qml/preferences/PrefWindow.qml",
     "qml/preferences/PreferencesDialog.qml",

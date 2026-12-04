@@ -140,6 +140,10 @@ pub mod qobject {
         #[qinvokable]
         fn window_int(self: &AppController, key: &QString, fallback: i32) -> i32;
 
+        /// `window.sidebar_side` is "right" (`preferences_qobj::sidebar_side`).
+        #[qinvokable]
+        fn sidebar_on_right(self: &AppController) -> bool;
+
         /// The terminal background for the windows: `{"opacity": 0.3..1, "blur": bool}`
         /// (`termigator_core::terminal_background`).
         #[qinvokable]
@@ -520,6 +524,10 @@ impl qobject::AppController {
     fn window_int(&self, key: &QString, fallback: i32) -> i32 {
         let v = with_app(|app| window_int(&app.cfg, &key.to_string(), i64::from(fallback)));
         i32::try_from(v).unwrap_or(fallback)
+    }
+
+    fn sidebar_on_right(&self) -> bool {
+        with_app(|app| crate::preferences_qobj::sidebar_side(&app.cfg) == "right")
     }
 
     fn terminal_background_json(&self) -> QString {
