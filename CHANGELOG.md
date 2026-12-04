@@ -14,6 +14,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - The distribution badge in the host list shows the white logo again on every colour, as in 0.6.1 (0.7.0
   turned it black on Ubuntu, Arch, Red Hat and the light greens).
+- The bottom edge of a field's frame is no longer cut off in dialogs (Move to folder, New folder, the
+  editors), seen when a dialog sits on a half pixel or on a screen with fractional scaling.
 
 ## [0.7.0] - 2026-12-03
 

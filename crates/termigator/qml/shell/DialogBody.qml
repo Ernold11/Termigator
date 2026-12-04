@@ -16,6 +16,9 @@ QQC2.ScrollView {
     id: scroll
 
     property Window window: null
+    // Room above and below the content: the clip of the scroll area would cut a field's frame that
+    // touches it when the dialog sits on a half pixel (a centred popup, a fractional scale).
+    readonly property int edge: 2
     default property alias content: inner.data
     readonly property alias column: inner
     // The tallest a dialog window gets; the frames cap their height binding with it.
@@ -31,7 +34,7 @@ QQC2.ScrollView {
     // Grow the window by what the content misses, not past the screen: when it opens (also at a
     // restored, smaller size) and when content grows on its own (a message, a longer list).
     function fit() {
-        const missing = Math.ceil(inner.implicitHeight - availableHeight);
+        const missing = Math.ceil(inner.implicitHeight + 2 * edge - availableHeight);
         if (missing <= 0 || !window || !window.visible)
             return;
         const want = Math.min(window.height + missing, Math.max(screenHeight, window.minimumHeight));
@@ -46,20 +49,21 @@ QQC2.ScrollView {
     // Explicit sizes: the implicit ones of ScrollView follow contentWidth, which follows the width.
     Layout.preferredWidth: inner.implicitWidth + leftPadding + rightPadding
     Layout.minimumWidth: inner.Layout.minimumWidth + leftPadding + rightPadding
-    Layout.preferredHeight: inner.implicitHeight
+    Layout.preferredHeight: inner.implicitHeight + 2 * edge
     // Small enough that a short screen still shows the footer; a short form never scrolls.
-    Layout.minimumHeight: Math.min(inner.implicitHeight, Kirigami.Units.gridUnit * 8)
+    Layout.minimumHeight: Math.min(inner.implicitHeight + 2 * edge, Kirigami.Units.gridUnit * 8)
     implicitWidth: inner.implicitWidth + leftPadding + rightPadding
-    implicitHeight: inner.implicitHeight + topPadding + bottomPadding
+    implicitHeight: inner.implicitHeight + 2 * edge + topPadding + bottomPadding
     contentWidth: availableWidth
-    contentHeight: inner.height
+    contentHeight: inner.height + 2 * edge
     QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
 
     ColumnLayout {
         id: inner
 
+        y: scroll.edge
         width: scroll.availableWidth
-        height: Math.max(implicitHeight, scroll.availableHeight)
+        height: Math.max(implicitHeight, scroll.availableHeight - 2 * scroll.edge)
         spacing: Kirigami.Units.largeSpacing
 
         // Growing that follows the user's resize (wrapping, or a form switching to labels above the
