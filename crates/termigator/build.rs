@@ -10,6 +10,7 @@ const QML_FILES: &[&str] = &[
     "qml/panes/DetachedWindow.qml",
     "qml/panes/DockOverlay.qml",
     "qml/panes/TabDrag.qml",
+    "qml/panes/ConnectionPicker.qml",
     "qml/panes/PanesSmoke.qml",
     "qml/shell/FollowSmoke.qml",
     "qml/shell/QuickConnectSmoke.qml",

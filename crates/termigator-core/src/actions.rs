@@ -154,7 +154,15 @@ pub const ACTIONS: &[Action] = &[
         "tab-new",
         &["Ctrl+Shift+T"],
     )
-    .tip("Local shell in a new tab of the active pane"),
+    .tip("Local shell in a new tab of the active pane, or a pick of hosts first (Settings → Application)"),
+    act(
+        "file.connect_to",
+        "File",
+        "&Connect to…",
+        "go-jump",
+        &["Ctrl+Shift+P"],
+    )
+    .tip("Pick a saved host, a recent target or the local shell"),
     act(
         "file.quick_connect",
         "File",

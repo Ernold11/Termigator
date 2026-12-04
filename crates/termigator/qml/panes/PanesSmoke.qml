@@ -337,6 +337,34 @@ Item {
             const q = area.activeTab;
             expect(q.title === "SSH u@quick" && q.conn.host === "quick" && q.inner.indexOf("u@quick") >= 0, "quick tab " + q.title);
             area.closeTab(q);
+            // window.new_tab_picker (issue #6): New tab asks; Enter on the empty field opens the shell.
+            const pick = area.picker;
+            const newTab = shell.shellActions.actions["file.new_tab"];
+            area.newTabPicker = true;
+            newTab.trigger();
+            expect(pick.visible && pick.rows[0].local && pick.list.currentIndex === 0, "picker opened");
+            pick.accept();
+            expect(!pick.opened && area.activeTab.title === "Local shell", "picker: local shell");
+            area.closeTab(area.activeTab, false, true);
+            // A filter picks the first row (history u@quick); a typed user@host that is no row
+            // as it stands connects as typed.
+            for (const [typed, title] of [["quick", "SSH u@quick"], ["u@qu", "SSH u@qu"]]) {
+                area.newTabPicker = true; // a saved config reads window.new_tab_picker again
+                newTab.trigger();
+                pick.text = typed;
+                pick.pickDefault();
+                pick.accept();
+                expect(!pick.opened && area.activeTab.title === title, "picker " + typed + ": " + area.activeTab.title);
+                area.closeTab(area.activeTab, false, true);
+            }
+            area.newTabPicker = false;
+            newTab.trigger();
+            expect(!pick.opened && area.activeTab.title === "Local shell", "picker off: the shell");
+            area.closeTab(area.activeTab, false, true);
+            // File → Connect to… asks whatever the setting; centred over the panes, not the window.
+            shell.shellActions.actions["file.connect_to"].trigger();
+            expect(pick.visible && pick.parent === area, "connect to: picker over the panes");
+            pick.close();
             shell.openConnection(JSON.stringify({
                 "label": "fav",
                 "command": " top ",

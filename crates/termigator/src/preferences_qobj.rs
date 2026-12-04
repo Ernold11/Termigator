@@ -249,6 +249,14 @@ fn rdp_resolution_of(sec: &Value) -> String {
 }
 
 /// The truthiness of `sec[name]`, `default` when the key is missing.
+/// `window.new_tab_picker`: File → New tab asks where to connect (issue #6). The QML side
+/// (`PanesArea.readNewTabPicker`) has the same default: on Windows only.
+const NEW_TAB_PICKER_KEY: &str = "new_tab_picker";
+
+fn new_tab_picker(cfg: &Value) -> bool {
+    flag_of(section(cfg, "window"), NEW_TAB_PICKER_KEY, cfg!(windows))
+}
+
 fn flag_of(sec: &Value, name: &str, default: bool) -> bool {
     sec.get(name).map_or(default, truthy)
 }
@@ -382,6 +390,7 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         hosttree::REMEMBER_FOLDERS_KEY,
         json!(hosttree::remembers_folders(cfg)),
     );
+    put(NEW_TAB_PICKER_KEY, json!(new_tab_picker(cfg)));
     put(quick_history::LIMIT_KEY, json!(quick_history::limit(cfg)));
     put(
         "host_list_detailed",
@@ -490,6 +499,15 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     let accent = accent_color(&typed);
     if (typed.is_empty() || !accent.is_empty()) && accent != configured_accent(cfg) {
         store(cfg, "window", "accent_color", Value::Str(accent));
+    }
+    // Not in the defaults table (its default depends on the OS): stored only when changed.
+    if flag(NEW_TAB_PICKER_KEY) != new_tab_picker(cfg) {
+        store(
+            cfg,
+            "window",
+            NEW_TAB_PICKER_KEY,
+            Value::Bool(flag(NEW_TAB_PICKER_KEY)),
+        );
     }
     // Not in the defaults table: stored only when changed, like the style.
     let history_limit = num(quick_history::LIMIT_KEY, 0, quick_history::MAX_LIMIT as i64);

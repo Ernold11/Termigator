@@ -12,7 +12,17 @@
         "Ctrl+Shift+T"
        ],
        "checkable": false,
-       "tip": "Local shell in a new tab of the active pane",
+       "tip": "Local shell in a new tab of the active pane, or a pick of hosts first (Settings → Application)",
+       "display_only": false,
+       "kind": "action"
+      },
+      {
+       "text": "&Connect to…",
+       "keys": [
+        "Ctrl+Shift+P"
+       ],
+       "checkable": false,
+       "tip": "Pick a saved host, a recent target or the local shell",
        "display_only": false,
        "kind": "action"
       },
@@ -792,6 +802,11 @@
      "File",
      "New tab",
      "Ctrl+Shift+T"
+    ],
+    [
+     "File",
+     "Connect to",
+     "Ctrl+Shift+P"
     ],
     [
      "File",

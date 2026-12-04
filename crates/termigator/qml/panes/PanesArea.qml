@@ -57,6 +57,9 @@ FocusScope {
     property var paneViews: ({})
     property var windows: ({})
     property var tabLoc: ({}) // tab id -> {pane, index} or {window, index}
+    // window.new_tab_picker (Settings → Application; default on Windows only, issue #6): File →
+    // New tab asks where to connect instead of opening the local shell.
+    property bool newTabPicker: readNewTabPicker()
     property int activePane: 0
     property int paneCount: 1
     property var activeTab: null
@@ -64,6 +67,7 @@ FocusScope {
     property var rootSplit: null
     property string shapeKey: ""
     property size pendingWindowSize: Qt.size(0, 0)
+    readonly property alias picker: picker
     property alias tabDrag: tabDragger.tabDrag // see TabDrag.qml
     readonly property string tabMime: "application/x-termigator-tab"
     readonly property real dockGuide: 40 // the side of a dock cross square (hitZone's `guide`)
@@ -85,6 +89,10 @@ FocusScope {
         if (!l)
             return null;
         return l.window !== undefined ? windows[l.window].view : paneViews[l.pane];
+    }
+
+    function readNewTabPicker() {
+        return shell.controller.windowBool("new_tab_picker", Qt.platform.os === "windows");
     }
 
     function message(text) {
@@ -998,6 +1006,14 @@ FocusScope {
         }
     }
 
+    ConnectionPicker {
+        id: picker
+
+        controller: area.shell.controller
+        connect: text => area.quickConnect(text)
+        localShell: () => area.newLocalShell("")
+    }
+
     MessageBox {
         id: messageBox
 
@@ -1017,6 +1033,14 @@ FocusScope {
             yes = null;
             if (button === MessageDialog.Yes && fn)
                 fn();
+        }
+    }
+
+    Connections {
+        target: area.shell.controller
+
+        function onConfigChanged() {
+            area.newTabPicker = area.readNewTabPicker();
         }
     }
 
@@ -1057,7 +1081,8 @@ FocusScope {
             return t !== "" ? t + " — Termigator" : "Termigator";
         });
         const a = shell.shellActions;
-        a.handle("file.new_tab", () => area.newLocalShell(""));
+        a.handle("file.new_tab", () => area.newTabPicker ? picker.start() : area.newLocalShell(""));
+        a.handle("file.connect_to", () => picker.start());
         a.handle("view.split_right", () => area.split(false));
         a.handle("view.split_down", () => area.split(true));
         a.handle("view.close_pane", () => area.closePane());

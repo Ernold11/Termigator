@@ -40,6 +40,11 @@ PrefPage {
         }
     }
     PrefCheck {
+        key: "new_tab_picker"
+        text: qsTr("New tab asks where to connect")
+        tip: qsTr("File → New tab shows saved hosts and recent targets to pick from; Enter on the\nempty field opens the local shell. Off: New tab opens the local shell right away.")
+    }
+    PrefCheck {
         key: "confirm_close"
         text: qsTr("Confirm closing the window while sessions are running")
     }

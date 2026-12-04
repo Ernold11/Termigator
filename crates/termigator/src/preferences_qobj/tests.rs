@@ -356,3 +356,17 @@ fn sidebar_side_defaults_left_and_is_stored_only_when_changed() {
     apply_values(&mut c, &draft);
     assert_eq!(sidebar_side(&c), "right");
 }
+
+#[test]
+fn new_tab_picker_defaults_to_windows_only_and_is_stored_only_when_changed() {
+    let mut c = cfg("{}");
+    let shown = page_values(&c);
+    assert_eq!(shown["new_tab_picker"], cfg!(windows));
+    apply_values(&mut c, &shown);
+    assert_eq!(section(&c, "window").get("new_tab_picker"), None);
+    let mut draft = page_values(&c);
+    draft["new_tab_picker"] = json!(!cfg!(windows));
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["new_tab_picker"], !cfg!(windows));
+    assert!(section(&c, "window").get("new_tab_picker").is_some());
+}
