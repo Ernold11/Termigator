@@ -42,6 +42,8 @@ use crate::config::model::{truthy, value_int, value_str};
 use crate::proto::ssh::{Env, build_ssh_command_with, quote_repr};
 use crate::shell::split;
 
+use super::windows;
+
 /// Everything before this line is login-shell noise (an `echo` in `.bashrc`).
 pub const LS_MARKER: &str = "@@TERMIGATOR-LS@@";
 
@@ -220,7 +222,32 @@ pub struct RemoteOps<'a> {
     pub env: &'a Env,
 }
 
+/// `remote_os` in the panel's connection: set once the host turned out to be Windows
+/// (`PanelState::mark_windows`); the commands then come from [`super::windows`].
+pub const REMOTE_OS_KEY: &str = "remote_os";
+
+/// `conn` with the [`REMOTE_OS_KEY`] mark of a Windows host.
+pub fn marked_windows(conn: &Value) -> Value {
+    let mut out = match conn {
+        Value::Map(m) => m.clone(),
+        _ => Vec::new(),
+    };
+    out.retain(|(k, _)| !matches!(k, Value::Str(k) if k == REMOTE_OS_KEY));
+    out.push((
+        Value::Str(REMOTE_OS_KEY.to_owned()),
+        Value::Str("windows".to_owned()),
+    ));
+    Value::Map(out)
+}
+
 impl RemoteOps<'_> {
+    /// The host is Windows ([`REMOTE_OS_KEY`]).
+    pub fn windows(&self) -> bool {
+        self.conn
+            .get(REMOTE_OS_KEY)
+            .is_some_and(|v| value_str(v) == "windows")
+    }
+
     /// argv running `remote_cmd` on the connection's host, sharing the session's ControlMaster
     /// socket. The command is one argument; the remote shell does the word splitting, so paths
     /// must go through [`quote_bytes`].
@@ -256,6 +283,9 @@ impl RemoteOps<'_> {
     /// marker, the resolved `pwd`, a format tag and the entries; it runs under `sh` so a
     /// csh/fish login shell does not matter, and unsets `TIME_STYLE` for the `ls` fallback.
     pub fn list_dir_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return self.exec_argv(&windows::list_dir(path));
+        }
         let script = [
             b"cd -- ".as_slice(),
             &cd_target(path),
@@ -277,15 +307,24 @@ impl RemoteOps<'_> {
     /// `<size> <mtime seconds>` of a remote file (GNU / BusyBox `stat`), the base an
     /// edited copy is compared with before its save goes back.
     pub fn stat_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return self.exec_argv(&windows::stat(path));
+        }
         self.exec_argv(&[b"stat -c '%s %Y' -- ".as_slice(), &quote_bytes(path)].concat())
     }
 
     pub fn mkdir_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return self.exec_argv(&windows::mkdir(path));
+        }
         self.exec_argv(&[b"mkdir -p -- ".as_slice(), &quote_bytes(path)].concat())
     }
 
     /// Never clobbers; a POSIX existence check refuses with a readable message on stderr.
     pub fn rename_argv(&self, old: &[u8], new: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return self.exec_argv(&windows::rename(old, new));
+        }
         let (o, n) = (quote_bytes(old), quote_bytes(new));
         let base = new.rsplit(|b| *b == b'/').next().unwrap_or(new);
         let msg = quote_bytes(&[b"'".as_slice(), base, b"' already exists"].concat());
@@ -322,6 +361,9 @@ impl RemoteOps<'_> {
         if paths.iter().any(placeholder) {
             return Err("Refusing to delete the root or a relative placeholder path.".to_owned());
         }
+        if self.windows() {
+            return self.exec_argv(&windows::delete_many(paths));
+        }
         self.exec_argv(&words(b"rm -rf --", paths))
     }
 
@@ -336,6 +378,9 @@ impl RemoteOps<'_> {
         }
         if !(0..=0o7777).contains(&mode) {
             return Err("Invalid mode.".to_owned());
+        }
+        if self.windows() {
+            return Err("A Windows host has no permission bits to change.".to_owned());
         }
         let head = format!("chmod {}{mode:04o} --", if recursive { "-R " } else { "" });
         self.exec_argv(&words(head.as_bytes(), paths))

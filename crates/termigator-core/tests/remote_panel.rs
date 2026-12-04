@@ -312,3 +312,37 @@ fn failed_edit_upload_is_retried_with_the_same_content() {
         "same content is sent again"
     );
 }
+
+#[test]
+fn a_windows_host_is_marked_by_a_report_a_probe_or_a_remembered_folder() {
+    let os = |p: &PanelState| {
+        p.conn()
+            .and_then(|c| c.get("remote_os"))
+            .map(termigator_core::config::model::value_str)
+    };
+    // cmd's folder report: the panel's form, and the mark on the host.
+    let mut p = listed("w", "/C:/Users", vec![]);
+    assert!(!p.is_windows() && os(&p).is_none());
+    assert_eq!(
+        p.follow_directory(b"/C:\\Users\\me\\", true),
+        Follow::Navigate(b"/C:/Users/me".to_vec())
+    );
+    assert!(p.is_windows());
+    assert_eq!(os(&p).as_deref(), Some("windows"));
+    // Kept when the same host comes back (a tab switch), gone for another host.
+    p.set_target(Some(&conn("w")), b"");
+    assert!(p.is_windows());
+    p.set_target(Some(&conn("x")), b"");
+    assert!(!p.is_windows() && os(&p).is_none());
+    // A probe that listed (files_qobj) marks it by hand.
+    p.mark_windows();
+    assert!(p.is_windows());
+    // A remembered Windows folder marks a fresh panel before any listing.
+    let mut q = PanelState::new();
+    q.set_target(Some(&conn("w")), b"/D:/data");
+    assert!(q.is_windows());
+    // A Unix report marks nothing.
+    let mut u = listed("u", "/home", vec![]);
+    u.follow_directory(b"/home/me", true);
+    assert!(!u.is_windows());
+}

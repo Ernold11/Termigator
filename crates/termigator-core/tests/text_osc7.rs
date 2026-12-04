@@ -54,13 +54,22 @@ fn handles_terminators_splits_and_escapes() {
 fn tracking_command_carries_the_bootstrap_as_base64() {
     use base64::Engine as _;
     let cmd = termigator_core::text::osc7::tracking_remote_command();
-    assert!(cmd.starts_with("sh -c '") && cmd.ends_with("-l'"), "{cmd}");
-    // Nothing a fish or csh single-quoted string would treat specially, and one line.
-    assert!(!cmd.contains('\\') && !cmd.contains('\n'), "{cmd}");
+    let (unix, windows) = cmd.split_once(" || ").unwrap();
+    assert!(
+        unix.starts_with("sh -c '(") && unix.ends_with("-l); exit 0'"),
+        "{unix}"
+    );
+    // Nothing a fish single-quoted string would treat specially, and one line.
+    assert!(!unix.contains('\\') && !cmd.contains('\n'), "{unix}");
     assert_eq!(
-        cmd.matches('\'').count(),
+        unix.matches('\'').count(),
         2,
-        "only the two outer quotes: {cmd}"
+        "only the two outer quotes: {unix}"
+    );
+    // cmd.exe: an interactive shell whose prompt reports the folder (OSC 7, ended by ESC \).
+    assert_eq!(
+        windows,
+        "cmd /k \"cls&prompt $E]7;file://%COMPUTERNAME%/$P$E\\$P$G\""
     );
     let b64 = cmd
         .split("echo ")

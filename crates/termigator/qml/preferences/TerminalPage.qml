@@ -75,7 +75,7 @@ PrefPage {
     PrefCheck {
         key: "track_remote_folder"
         text: qsTr("Track the folder of SSH sessions (for the Files panel)")
-        tip: qsTr("Starts the remote shell through a small bootstrap that reports its folder (bash, zsh, fish, sh), so the Files panel follows cd. Nothing is typed into the terminal. Not used for entries with their own remote command. The MOTD and the Last login line are printed by the bootstrap.")
+        tip: qsTr("Starts the remote shell through a small bootstrap that reports its folder (bash, zsh, fish, sh; cmd on a Windows host), so the Files panel follows cd. A host that cannot start it gets its plain shell. Nothing is typed into the terminal. Not used for entries with their own remote command. The MOTD and the Last login line are printed by the bootstrap.")
     }
     Kirigami.Separator {
         Kirigami.FormData.isSection: true

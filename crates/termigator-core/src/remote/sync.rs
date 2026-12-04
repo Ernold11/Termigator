@@ -130,6 +130,9 @@ pub type Tree = BTreeMap<Vec<u8>, Node>;
 /// Every file and folder under `root`: `type NUL size NUL mtime NUL relpath NUL`, after a marker
 /// line and a GNU `find` check (BusyBox / BSD hosts exit 3 with a clear message).
 pub fn remote_tree_argv(ops: &RemoteOps<'_>, root: &[u8]) -> Result<Argv, String> {
+    if ops.windows() {
+        return Err("Folder sync is not available for Windows hosts yet.".to_owned());
+    }
     let script = [
         b"cd -- ".as_slice(),
         &quote_bytes(root),

@@ -50,6 +50,17 @@ fn exit(s: &mut Session, now: Duration, notify: bool) -> Vec<Effect> {
         now,
         Event::Exited {
             notify_on_disconnect: notify,
+            code: Some(1),
+        },
+    )
+}
+
+fn exit_code(s: &mut Session, now: Duration, code: Option<i32>) -> Vec<Effect> {
+    s.handle(
+        now,
+        Event::Exited {
+            notify_on_disconnect: false,
+            code,
         },
     )
 }
@@ -758,4 +769,73 @@ fn delays() {
     assert_eq!(got, [3, 6, 12, 24, 30, 30, 30, 30]);
     assert_eq!(reconnect_delay(200), secs(30));
     assert_eq!(retry_title("x", 7), "x · retry in 7s");
+}
+
+#[test]
+fn a_failed_folder_tracking_start_retries_with_the_plain_line() {
+    let tracked = || {
+        spawned(SessionSpec {
+            plain_inner: Some("ssh -t u@h".into()),
+            log_path: Some("/tmp/log".into()),
+            ..spec()
+        })
+    };
+    // cmd.exe or PowerShell could not run the bootstrap: gone at once with a code of its own.
+    let mut s = tracked();
+    assert_eq!(
+        exit_code(&mut s, secs(2), Some(1)),
+        [Effect::RetryPlain {
+            inner: "ssh -t u@h".into(),
+            log: Some("/tmp/log".into()),
+        }]
+    );
+    assert!(s.is_gone());
+    // Windows PowerShell 5 ends its parse error with 0.
+    let mut s = tracked();
+    assert!(matches!(
+        exit_code(&mut s, secs(1), Some(0))[..],
+        [Effect::RetryPlain { .. }]
+    ));
+    // A password typed in the terminal: the grace counts from the answer, not the spawn.
+    let mut s = tracked();
+    s.handle(secs(1), Event::Output(b"u@h's password: "));
+    s.handle(secs(20), Event::Output(b"\r\n"));
+    assert!(matches!(
+        exit_code(&mut s, secs(22), Some(1))[..],
+        [Effect::RetryPlain { .. }]
+    ));
+    // A prompt still waiting (the user gave up, ssh timed out) is no failed start.
+    let mut s = tracked();
+    s.handle(secs(1), Event::Output(b"u@h's password: "));
+    assert!(
+        exit_code(&mut s, secs(22), Some(1))
+            .iter()
+            .any(|e| matches!(e, Effect::ShowStoppedOverlay { .. }))
+    );
+    // ssh's own failure (255), a signal, a session that lived or one that reported its folder
+    // (the bootstrap worked): stopped as always.
+    for (at, code, folder) in [
+        (secs(2), Some(255), false),
+        (secs(2), None, false),
+        (secs(6), Some(1), false),
+        (secs(2), Some(0), true),
+    ] {
+        let mut s = tracked();
+        if folder {
+            s.handle(ms(500), Event::Output(b"$ \x1b]7;file://h/home/u\x07"));
+        }
+        let fx = exit_code(&mut s, at, code);
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, Effect::ShowStoppedOverlay { .. })),
+            "{at:?} {code:?} {folder}: {fx:?}"
+        );
+    }
+    // Without a bootstrap there is nothing to retry.
+    let mut s = spawned(spec());
+    assert!(
+        !exit_code(&mut s, secs(1), Some(1))
+            .iter()
+            .any(|e| matches!(e, Effect::RetryPlain { .. }))
+    );
 }

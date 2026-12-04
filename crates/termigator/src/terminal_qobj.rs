@@ -36,6 +36,7 @@ use termigator_core::konsole::{
 use termigator_core::proc::pty::{
     Pty, SessionSink, SessionSpec as PtySpec, ShellCommand, SinkEvent, Size, save_output,
 };
+use termigator_core::proto::ssh::without_tracking;
 use termigator_core::session_state::{Effect, Event, Session, SessionSpec, StopKey};
 use termigator_core::text::osc7::OSC7_SHELL_SNIPPET;
 use termigator_core::text::session_log::{DEFAULT_TEMPLATE, LocalTime, render_log_path};
@@ -290,6 +291,16 @@ impl Default for TerminalCoreRust {
     }
 }
 
+/// SSH tab lines (with the folder-tracking bootstrap) whose host could not start it: later tabs
+/// of this run start them plainly at once ([`Effect::RetryPlain`]).
+static PLAIN_SHELL_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn needs_plain_shell(inner: &str) -> bool {
+    PLAIN_SHELL_LINES
+        .lock()
+        .is_ok_and(|l| l.iter().any(|i| i == inner))
+}
+
 /// The JSON of one [`Effect`] for `TabSession.qml`.
 pub fn effect_json(e: &Effect) -> J {
     match e {
@@ -306,6 +317,9 @@ pub fn effect_json(e: &Effect) -> J {
         Effect::Restart { log } => json!({"k": "restart", "log": log}),
         Effect::Reconnect { attempt, log } => {
             json!({"k": "reconnect", "attempt": attempt, "log": log})
+        }
+        Effect::RetryPlain { inner, log } => {
+            json!({"k": "retry_plain", "inner": inner, "log": log})
         }
         Effect::CloseTab => json!({"k": "close"}),
         Effect::SaveOutput => json!({"k": "save"}),
@@ -488,6 +502,13 @@ impl qobject::TerminalCore {
             };
             (state.handle(now, event), state.next_deadline(), now)
         };
+        if effects
+            .iter()
+            .any(|e| matches!(e, Effect::RetryPlain { .. }))
+            && let Ok(mut lines) = PLAIN_SHELL_LINES.lock()
+        {
+            lines.push(self.inner.clone());
+        }
         if !effects.is_empty() {
             let list: Vec<J> = effects.iter().map(effect_json).collect();
             let text = J::Array(list).to_string();
@@ -580,8 +601,15 @@ impl qobject::TerminalCore {
             cols: dim(&req, "cols", 80),
             rows: dim(&req, "rows", 24),
         };
+        let inner = str_of(&req, "inner");
+        // A host the folder-tracking start already failed on in this run starts plainly.
+        let plain_inner = without_tracking(inner);
+        let run = match &plain_inner {
+            Some(plain) if needs_plain_shell(inner) => plain.as_str(),
+            _ => inner,
+        };
         let spec = PtySpec {
-            command: ShellCommand::from_command_line(str_of(&req, "inner"), &default_shell),
+            command: ShellCommand::from_command_line(run, &default_shell),
             extra_env,
             term: Some(term),
             size,
@@ -614,6 +642,7 @@ impl qobject::TerminalCore {
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
             log_path: None,
+            plain_inner: plain_inner.filter(|_| !needs_plain_shell(inner)),
         };
         // Routes first: the bridge may deliver the first bytes right after attach_pty().
         let handle = self.qt_thread();
@@ -673,11 +702,15 @@ impl qobject::TerminalCore {
             }
             let Some(pty) = r.pty.as_mut() else { return };
             // A child we cannot ask about is as dead as one that exited.
-            !matches!(pty.try_wait(), Ok(None))
+            match pty.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(status.code()),
+                Err(_) => Some(None),
+            }
         };
-        if !exited {
+        let Some(code) = exited else {
             return;
-        }
+        };
         let id = self.as_mut().rust_mut().id;
         if platform::feeds() {
             // ConPTY keeps its pipe open after the child exits, so the reader thread never reaches
@@ -696,6 +729,7 @@ impl qobject::TerminalCore {
         self.as_mut().dispatch(
             Event::Exited {
                 notify_on_disconnect: notify,
+                code,
             },
             false,
         );

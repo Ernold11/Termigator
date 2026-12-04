@@ -25,6 +25,12 @@ pub const STARTUP_TAIL_CHARS: usize = 512;
 pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 /// A session that lived longer than this restarts the reconnect backoff.
 pub const HEALTHY_SESSION: Duration = Duration::from_secs(60);
+/// An SSH tab whose folder-tracking start failed within this connects again without it
+/// ([`SessionSpec::plain_inner`]).
+pub const BOOTSTRAP_GRACE: Duration = Duration::from_secs(5);
+
+/// How much of the output's end is kept to see a password / host-key prompt.
+const PROMPT_TAIL_CHARS: usize = 256;
 
 /// Tab tooltip of a dead session.
 pub const STOPPED_TOOLTIP: &str =
@@ -115,6 +121,8 @@ pub enum Event<'a> {
     Exited {
         /// `window.notify_on_disconnect` at the time of the exit.
         notify_on_disconnect: bool,
+        /// The exit code (`None`: killed by a signal, or not known).
+        code: Option<i32>,
     },
     /// The user closed the tab (the GUI closes it itself).
     UserClosed,
@@ -188,6 +196,14 @@ pub enum Effect {
         /// Running session log to keep appending to (no new automatic log then).
         log: Option<String>,
     },
+    /// Replace the tab by a fresh session running `inner` (the folder-tracking start failed on
+    /// this host: the same connection with its plain shell).
+    RetryPlain {
+        /// The new command line ([`SessionSpec::plain_inner`]).
+        inner: String,
+        /// Running session log to keep appending to.
+        log: Option<String>,
+    },
     /// Close the tab.
     CloseTab,
     /// Ask where to save the terminal output and write it.
@@ -221,6 +237,11 @@ pub struct SessionSpec {
     pub reconnect_attempt: u32,
     /// Session log carried over from the replaced tab.
     pub log_path: Option<String>,
+    /// An SSH tab started through the folder-tracking bootstrap: the same line without it, for a
+    /// host the bootstrap cannot start on: it ends within [`BOOTSTRAP_GRACE`] (of the spawn, or of
+    /// the answer to a password prompt), without a folder
+    /// report (OSC 7) and not with ssh's own 255 (Windows PowerShell 5 even exits with 0).
+    pub plain_inner: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,6 +286,14 @@ pub struct Session {
     /// clearing a mark brings back instead of the log tooltip.
     stopped_tip: Option<&'static str>,
     delay: Duration,
+    /// An OSC 7 folder report went by: the folder-tracking start worked.
+    saw_folder: bool,
+    /// While a folder-tracking start may still fail: the output's end (Latin-1), whether it asks
+    /// for input (a password, a host key), and the first output after the answer, from which
+    /// [`BOOTSTRAP_GRACE`] counts instead of the spawn (typing a password takes longer).
+    prompt_tail: String,
+    asked_input: bool,
+    answered_at: Option<Duration>,
 }
 
 impl Session {
@@ -279,6 +308,10 @@ impl Session {
             attention: None,
             stopped_tip: None,
             delay: Duration::ZERO,
+            saw_folder: false,
+            prompt_tail: String::new(),
+            asked_input: false,
+            answered_at: None,
         }
     }
 
@@ -319,7 +352,8 @@ impl Session {
             Event::Tick => self.tick(now),
             Event::Exited {
                 notify_on_disconnect,
-            } => self.exited(now, notify_on_disconnect),
+                code,
+            } => self.exited(now, notify_on_disconnect, code),
             Event::UserClosed => {
                 self.gone();
                 Vec::new()
@@ -385,6 +419,29 @@ impl Session {
     }
 
     fn output(&mut self, now: Duration, data: &[u8]) -> Vec<Effect> {
+        // shortcut: a report split across two chunks is missed, which only matters for a session
+        // that also ends within BOOTSTRAP_GRACE.
+        self.saw_folder |= data.windows(4).any(|w| w == b"\x1b]7;");
+        if self.spec.plain_inner.is_some() && !self.saw_folder {
+            if self.asked_input {
+                self.answered_at = Some(now);
+            }
+            self.prompt_tail.extend(data.iter().map(|&b| char::from(b)));
+            let extra = self
+                .prompt_tail
+                .chars()
+                .count()
+                .saturating_sub(PROMPT_TAIL_CHARS);
+            if extra > 0 {
+                let cut = self
+                    .prompt_tail
+                    .char_indices()
+                    .nth(extra)
+                    .map_or(0, |(i, _)| i);
+                self.prompt_tail.drain(..cut);
+            }
+            self.asked_input = waiting_for_user_input(&self.prompt_tail);
+        }
         if let Some(s) = self.startup.as_mut() {
             // The output is kept Latin-1-decoded: one char per byte.
             s.tail.extend(data.iter().map(|&b| char::from(b)));
@@ -446,9 +503,24 @@ impl Session {
         out
     }
 
-    fn exited(&mut self, now: Duration, notify: bool) -> Vec<Effect> {
+    fn exited(&mut self, now: Duration, notify: bool, code: Option<i32>) -> Vec<Effect> {
         if self.phase != Phase::Running {
             return Vec::new();
+        }
+        let lived = self
+            .spawned_at
+            .map_or(Duration::ZERO, |t| now.saturating_sub(t));
+        let since_login = self.answered_at.map_or(lived, |t| now.saturating_sub(t));
+        if let Some(inner) = self.spec.plain_inner.take()
+            && since_login < BOOTSTRAP_GRACE
+            && !self.saw_folder
+            && code.is_some_and(|c| c != 255)
+        {
+            self.gone();
+            return vec![Effect::RetryPlain {
+                inner,
+                log: self.spec.log_path.clone(),
+            }];
         }
         self.startup = None;
         self.icon = TabIcon::Disconnected;
@@ -460,9 +532,6 @@ impl Session {
             Effect::SetIcon(TabIcon::Disconnected),
             Effect::SetTooltip(STOPPED_TOOLTIP.to_owned()),
         ];
-        let lived = self
-            .spawned_at
-            .map_or(Duration::ZERO, |t| now.saturating_sub(t));
         let headline = if self.spec.auto_reconnect {
             let attempts = if lived > HEALTHY_SESSION {
                 0

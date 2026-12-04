@@ -143,6 +143,21 @@ impl qobject::FilesCore {
         };
         match pending {
             Pending::List(path) => self.as_mut().listing_done(&ticket, &path, rc, &out, &err),
+            Pending::WinProbe {
+                path,
+                rc: first_rc,
+                err: first_err,
+            } => {
+                if rc == 0 && parse_ls_output(&out).is_ok() {
+                    self.as_mut().rust_mut().panel.mark_windows();
+                    self.as_mut().listing_done(&ticket, &path, rc, &out, &err);
+                } else {
+                    self.as_mut().say(&format!(
+                        "Listing failed: {}",
+                        err_text(&first_err, first_rc)
+                    ));
+                }
+            }
             Pending::UploadCheck { dir, paths } => {
                 self.as_mut().upload_check_done(&dir, paths, rc, &out, &err);
             }
@@ -182,6 +197,10 @@ impl qobject::FilesCore {
                 // Typed in the terminal, not saved: Files cannot log in by itself (yet).
                 self.as_mut().set_auth_required(true);
                 self.say("Authentication required — Files has no password for this host.");
+            } else if !self.panel.is_windows() && self.panel.cwd().is_empty() {
+                // Nothing listed yet: `sh` may be missing because the host is Windows (cmd or
+                // PowerShell as the SSH shell); try its listing before giving up.
+                self.probe_windows(path.to_vec(), rc, err.to_vec());
             } else {
                 self.say(&format!("Listing failed: {}", err_text(err, rc)));
             }
@@ -203,6 +222,20 @@ impl qobject::FilesCore {
                     }
                 }
             }
+        }
+    }
+
+    fn probe_windows(self: Pin<&mut Self>, path: Vec<u8>, rc: i32, err: Vec<u8>) {
+        let Some(conn) = self
+            .panel
+            .conn()
+            .map(termigator_core::remote::listing::marked_windows)
+        else {
+            return;
+        };
+        match build(&conn, |o| o.list_dir_argv(&path)) {
+            Ok(argv) => self.run(argv, Pending::WinProbe { path, rc, err }),
+            Err(_) => self.say(&format!("Listing failed: {}", err_text(&err, rc))),
         }
     }
 

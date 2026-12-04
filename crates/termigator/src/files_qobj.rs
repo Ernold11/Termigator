@@ -334,6 +334,12 @@ enum Pending {
     Op(&'static str),
     /// The listing of `dir` before `paths` are uploaded into it.
     UploadCheck { dir: Vec<u8>, paths: Vec<String> },
+    /// The first listing of `path` failed (`rc`, `err`): the same listing for a Windows host.
+    WinProbe {
+        path: Vec<u8>,
+        rc: i32,
+        err: Vec<u8>,
+    },
 }
 
 /// What a remote `stat` of an edited file is for.

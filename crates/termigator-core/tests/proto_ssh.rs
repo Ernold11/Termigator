@@ -15,7 +15,8 @@ use termigator_core::proto::ssh::{
     build_ssh_command_with, classify_key_file, clipboard_ssh_command, default_interactive_shell,
     format_proxy_jump_for_ui, forward_specs_from_yaml, identity_flags, identity_warning,
     keepalive_ssh_opts, parse_openssh_version, parse_quick_ssh_target, ssh_control_opts,
-    ssh_password_env, ssh_session_env, terminal_password_env, x11_display_warning,
+    ssh_password_env, ssh_session_env, terminal_password_env, without_tracking,
+    x11_display_warning,
 };
 
 fn fix_dir() -> String {
@@ -666,6 +667,10 @@ fn folder_tracking_replaces_only_a_missing_remote_command() {
         tracked.contains(" -t ") && tracked.contains("base64 -d"),
         "{tracked}"
     );
+    // The retry for a host the bootstrap cannot start on: the same line, a plain shell.
+    let retry = without_tracking(&tracked).unwrap();
+    assert_eq!(retry.replace(" -t ", " "), plain, "{retry}");
+    assert_eq!(without_tracking(&plain), None);
     // The entry's own remote command wins.
     let mut own = host.to_vec();
     own.push(("remote_command", s("tmux a")));

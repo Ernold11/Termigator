@@ -1018,6 +1018,16 @@ fn askpass_env(password: &Secret, conn: &Value) -> Result<Vec<(String, Secret)>,
         .collect())
 }
 
+/// The SSH tab line without the folder-tracking bootstrap ([`tracking_remote_command`]): the
+/// same connection, the host's own shell started plainly (`None`: the line has no bootstrap).
+/// For hosts the bootstrap cannot start on (`session_state` retries with this).
+pub fn without_tracking(inner: &str) -> Option<String> {
+    let bootstrap = format!(" {}", quote(&tracking_remote_command()));
+    inner
+        .contains(&bootstrap)
+        .then(|| inner.replacen(&bootstrap, "", 1))
+}
+
 /// Non-secret per-entry environment: `remote_locale` as `LANG` / `LC_ALL`.
 pub fn ssh_session_env(conn: &Value) -> Vec<(String, String)> {
     let loc = stripped(conn.get("remote_locale"));

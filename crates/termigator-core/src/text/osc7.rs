@@ -23,11 +23,21 @@ pub const OSC7_SHELL_SNIPPET: &str = concat!(
 /// single quotes hold no quoting of their own) runs [`osc7_bootstrap.sh`](osc7_bootstrap.sh), and
 /// falls back to a plain login shell when the host cannot decode it. `ssh` runs a command without
 /// the MOTD and the "Last login" line, which only an interactive login prints.
+///
+/// A Windows host (OpenSSH's default shell is cmd.exe) has no `sh`: cmd skips the single quotes'
+/// meaning, fails on `sh` and runs the part after `||` — an interactive cmd whose prompt reports
+/// the folder (`cls` wipes the "'sh' is not recognized" line). The subshell plus `exit 0` keep
+/// that part from ever running under a Unix shell, whatever the login shell exits with. Hosts
+/// this does not reach (Windows PowerShell 5 as the SSH shell, csh) fail fast, and the tab
+/// connects again without it (`session_state`, [`crate::proto::ssh::without_tracking`]).
 pub fn tracking_remote_command() -> String {
     use base64::Engine as _;
     let script =
         base64::engine::general_purpose::STANDARD.encode(include_str!("osc7_bootstrap.sh"));
-    format!("sh -c 'eval \"$(echo {script} | base64 -d 2>/dev/null)\"; exec \"${{SHELL:-sh}}\" -l'")
+    format!(
+        "sh -c '(eval \"$(echo {script} | base64 -d 2>/dev/null)\"; exec \"${{SHELL:-sh}}\" -l); exit 0' \
+         || cmd /k \"cls&prompt $E]7;file://%COMPUTERNAME%/$P$E\\$P$G\""
+    )
 }
 
 /// [`tracking_remote_command`] for a local Linux shell (WSL): `sh -c <script>` as argv, without the

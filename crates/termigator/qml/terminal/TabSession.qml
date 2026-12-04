@@ -169,6 +169,11 @@ Item {
         case "reconnect":
             replace(e.log, e.attempt);
             break;
+        case "retry_plain":
+            // The host could not start the folder-tracking shell (Windows PowerShell, csh, ...).
+            tab.inner = e.inner;
+            replace(e.log, 0);
+            break;
         case "close":
             area.closeTab(tab);
             break;

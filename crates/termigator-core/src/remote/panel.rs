@@ -29,7 +29,8 @@ use serde_json::{Value as J, json};
 use sha1::{Digest, Sha1};
 
 use crate::config::doc::Value;
-use crate::remote::listing::{RemoteEntry, browse_conn, display_name, host_key};
+use crate::remote::listing::{RemoteEntry, browse_conn, display_name, host_key, marked_windows};
+use crate::remote::windows::{is_windows_path, panel_path};
 
 /// Shown when a DnD payload or a result no longer matches the host/folder on screen.
 pub const DROP_STALE_MSG: &str = "The remote folder changed while dragging — drag again.";
@@ -84,6 +85,8 @@ pub enum Row {
 struct Target {
     key: String,
     browse: Value,
+    /// The host is Windows: the panel's conn carries the mark ([`PanelState::mark_windows`]).
+    windows: bool,
 }
 
 /// The host a dialog (sync, compare) was opened for; independent of later panel switches.
@@ -174,7 +177,14 @@ impl PanelState {
         };
         let browse = browse_conn(conn);
         let same = self.target.as_ref().is_some_and(|t| t.browse == browse);
-        self.conn = Some(conn.clone());
+        // Kept across tab switches; a remembered Windows folder says so before any listing.
+        let windows = (same && self.target.as_ref().is_some_and(|t| t.windows))
+            || is_windows_path(last_folder);
+        self.conn = Some(if windows {
+            marked_windows(conn)
+        } else {
+            conn.clone()
+        });
         if same && !self.cwd.is_empty() {
             return false;
         }
@@ -184,6 +194,7 @@ impl PanelState {
         self.target = Some(Target {
             key: host_key(conn),
             browse,
+            windows,
         });
         self.start_dir = last_folder.to_vec();
         self.cwd.clear();
@@ -286,8 +297,33 @@ impl PanelState {
         None
     }
 
-    /// The active session reported a new directory (OSC 7).
+    /// The host turned out to be Windows: from now on its commands come from
+    /// [`crate::remote::windows`].
+    pub fn mark_windows(&mut self) {
+        if let Some(t) = self.target.as_mut() {
+            t.windows = true;
+        }
+        if let Some(c) = self.conn.as_mut() {
+            *c = marked_windows(c);
+        }
+    }
+
+    /// [`Self::mark_windows`] happened (or a Windows folder was remembered) for this host.
+    pub fn is_windows(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| t.windows)
+    }
+
+    /// The active session reported a new directory (OSC 7). A Windows report (`/C:\Users\me`,
+    /// from cmd) marks the host and becomes the panel's `/C:/Users/me`.
     pub fn follow_directory(&mut self, path: &[u8], follow_enabled: bool) -> Follow {
+        let windows_path;
+        let path = if is_windows_path(path) && self.target.is_some() {
+            self.mark_windows();
+            windows_path = panel_path(path);
+            windows_path.as_slice()
+        } else {
+            path
+        };
         if !follow_enabled || self.target.is_none() || path.is_empty() || path == self.cwd {
             return Follow::Ignore;
         }
