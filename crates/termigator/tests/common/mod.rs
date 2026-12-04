@@ -79,11 +79,23 @@ pub fn launch(name: &str, config_yaml: &str, args: &[&str]) -> Launched {
 
 /// [`launch`] with extra environment variables for the process (e.g. a stub `ssh` first in `PATH`).
 pub fn launch_env(name: &str, config_yaml: &str, args: &[&str], env: &[(&str, &str)]) -> Launched {
+    launch_files(name, &[("config.yaml", config_yaml)], args, env)
+}
+
+/// [`launch_env`] with any files in the config dir (`config.yaml`, `session.yaml`, …).
+pub fn launch_files(
+    name: &str,
+    files: &[(&str, &str)],
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Launched {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("termigator-{name}"));
     let _ = fs::remove_dir_all(&dir);
     let config = dir.join("config");
     fs::create_dir_all(&config).expect("config dir");
-    fs::write(config.join("config.yaml"), config_yaml).expect("config.yaml");
+    for (file, text) in files {
+        fs::write(config.join(file), text).expect("config file");
+    }
     // A Unix socket path must fit in sun_path (108 bytes); the target dir may be deeper.
     let socket =
         std::env::temp_dir().join(format!("termigator-{name}-{}.sock", std::process::id()));

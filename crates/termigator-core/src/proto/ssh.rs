@@ -86,7 +86,13 @@ impl Env {
     /// The real machine: `$PATH`, [`private_runtime_dir`], `$HOME`.
     pub fn system() -> Env {
         Env {
-            which: Box::new(|name| which(name, std::env::var("PATH").ok().as_deref())),
+            // A plain name through the remembered lookup: the host list asks for every entry.
+            which: Box::new(|name| match std::env::var("PATH") {
+                Ok(_) if !name.contains('/') => {
+                    crate::platform::find_in_path(name).map(|p| p.to_string_lossy().into_owned())
+                }
+                path => which(name, path.ok().as_deref()),
+            }),
             // Win32-OpenSSH has no ControlMaster.
             control_dir: if cfg!(windows) {
                 None

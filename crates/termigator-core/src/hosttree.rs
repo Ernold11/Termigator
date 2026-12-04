@@ -910,8 +910,15 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     let favs = list(cfg, "favorites");
     let mut stash: Vec<Entry> = Vec::new();
 
+    // A launch line can be slow to build (a client looked up on PATH), so without a search the
+    // error is asked only for the rows shown, below; a search matches the error text too.
+    let searching = !needle.is_empty();
     for (i, c) in conns.iter().enumerate().filter(|(_, c)| is_dict(c)) {
-        let err = hooks.build_error(c);
+        let err = if searching {
+            hooks.build_error(c)
+        } else {
+            None
+        };
         let env = effective_environment(cfg, c);
         if !connection_matches(&needle, c, &entry_label(c), err.as_deref(), &env) {
             continue;
@@ -1026,6 +1033,21 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     };
     ctx.emit("", 0, &mut rows);
     ctx.push_entries("", 0, &mut rows);
+    if !searching {
+        for r in rows
+            .iter_mut()
+            .filter(|r| r.kind == RowKind::Connection && !r.in_recent)
+        {
+            let c = &conns[r.index];
+            if let Some(err) = hooks.build_error(c) {
+                *r = Row {
+                    depth: r.depth,
+                    folder: std::mem::take(&mut r.folder),
+                    ..connection_row(cfg, c, r.index, Some(&err), hooks)
+                };
+            }
+        }
+    }
 
     let any_raw = !conns.is_empty() || !favs.is_empty();
     let hint = if entry_count > 0 {

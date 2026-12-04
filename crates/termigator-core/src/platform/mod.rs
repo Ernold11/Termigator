@@ -59,6 +59,139 @@ pub fn path_with_homebrew(path: Option<&std::ffi::OsStr>) -> Option<std::ffi::Os
         .flatten()
 }
 
+/// The first program `name` on `PATH` (with the `PATHEXT` extensions on Windows), remembered:
+/// the host list builds the launch line of every entry it shows, and a miss reads every `PATH`
+/// directory (times each extension on Windows, ~16 ms per RDP entry there). An answer is kept
+/// while `PATH`, `PATHEXT` and every `PATH` directory's modification time stay the same (checked
+/// at most once a second), so a client installed or removed meanwhile is seen.
+pub fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
+    use std::sync::{Mutex, PoisonError};
+    static CACHE: Mutex<Option<PathCache>> = Mutex::new(None);
+    let key = (
+        std::env::var_os("PATH").unwrap_or_default(),
+        std::env::var("PATHEXT").unwrap_or_default(),
+    );
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cached_lookup(&mut cache, key, std::time::Instant::now(), name, |n| {
+        PATH_SEARCHES.with(|c| c.set(c.get() + 1));
+        search_path(n)
+    })
+}
+
+thread_local! {
+    static PATH_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`find_in_path`] read the `PATH` directories (a miss of its memory) on this
+/// thread: the tests check the host list does not search once per entry (seconds on Windows).
+pub fn path_searches() -> usize {
+    PATH_SEARCHES.with(std::cell::Cell::get)
+}
+
+/// Answers of [`find_in_path`] for one `PATH` and `PATHEXT`, with what they depend on.
+struct PathCache {
+    key: (std::ffi::OsString, String),
+    stamp: Vec<Option<std::time::SystemTime>>,
+    checked: std::time::Instant,
+    found: std::collections::HashMap<String, Option<std::path::PathBuf>>,
+}
+
+/// The modification time of each `PATH` directory.
+fn path_stamp(path: &std::ffi::OsStr) -> Vec<Option<std::time::SystemTime>> {
+    std::env::split_paths(path)
+        .map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok())
+        .collect()
+}
+
+// shortcut: a program made executable in place (chmod +x) changes no directory, so a miss stays
+// until PATH changes or a file is added or removed there; upgrade if that ever matters.
+fn cached_lookup(
+    cache: &mut Option<PathCache>,
+    key: (std::ffi::OsString, String),
+    now: std::time::Instant,
+    name: &str,
+    search: impl Fn(&str) -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    match cache {
+        Some(c) if c.key == key => {
+            if now.saturating_duration_since(c.checked) >= std::time::Duration::from_secs(1) {
+                let stamp = path_stamp(&key.0);
+                if stamp != c.stamp {
+                    c.found.clear();
+                    c.stamp = stamp;
+                }
+                c.checked = now;
+            }
+        }
+        _ => {
+            *cache = Some(PathCache {
+                stamp: path_stamp(&key.0),
+                key,
+                checked: now,
+                found: Default::default(),
+            });
+        }
+    }
+    let c = cache.as_mut()?;
+    if let Some(hit) = c.found.get(name) {
+        return hit.clone();
+    }
+    let hit = search(name);
+    c.found.insert(name.to_owned(), hit.clone());
+    hit
+}
+
+#[cfg(test)]
+mod path_cache_tests {
+    use super::cached_lookup;
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn lookups_are_remembered_until_a_path_directory_changes() {
+        let dir = std::env::temp_dir().join(format!("tg-path-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let key = (dir.as_os_str().to_owned(), String::new());
+        let asked = Cell::new(0);
+        let search = |n: &str| {
+            asked.set(asked.get() + 1);
+            let p = dir.join(n);
+            p.exists().then_some(p)
+        };
+        let mut cache = None;
+        let t0 = Instant::now();
+        assert_eq!(
+            cached_lookup(&mut cache, key.clone(), t0, "tool", search),
+            None
+        );
+        assert_eq!(
+            cached_lookup(&mut cache, key.clone(), t0, "tool", search),
+            None
+        );
+        assert_eq!(asked.get(), 1, "the second miss is remembered");
+
+        std::thread::sleep(Duration::from_millis(20)); // a later modification time
+        std::fs::write(dir.join("tool"), "").expect("write");
+        // Within the second the directory is not looked at again.
+        assert_eq!(
+            cached_lookup(&mut cache, key.clone(), t0, "tool", search),
+            None
+        );
+        let later = t0 + Duration::from_secs(2);
+        assert_eq!(
+            cached_lookup(&mut cache, key.clone(), later, "tool", search),
+            Some(dir.join("tool"))
+        );
+        assert_eq!(asked.get(), 2);
+
+        // Another PATH starts afresh.
+        let other = (std::ffi::OsString::from("elsewhere"), String::new());
+        cached_lookup(&mut cache, other, later, "tool", search);
+        assert_eq!(asked.get(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(all(test, unix))] // `:`-separated, as on macOS
 mod tests {
     use super::path_with_homebrew;

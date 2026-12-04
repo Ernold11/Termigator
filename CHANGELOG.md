@@ -19,6 +19,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 - The RDP and VNC editors open at once with thousands of SSH entries (they took about 10 seconds on Windows
   with 1900 hosts): the SSH gateway is a field with suggestions instead of a list of every SSH entry. Type
   to filter, or click / press Down to list them; empty means direct.
+- Expanding and collapsing folders in a large host list is instant again on Windows (about 0.6 s each with
+  1900 hosts): the launch line is checked only for the entries shown, and where a client program lives
+  (FreeRDP, telnet, a VNC viewer) is remembered until a folder on PATH changes, instead of searched for
+  every RDP / telnet / VNC entry on every change.
 
 ## [0.7.0] - 2026-12-03
 

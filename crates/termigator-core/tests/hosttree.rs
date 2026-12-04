@@ -834,3 +834,51 @@ fn folder_environment_is_inherited_and_follows_the_folder() {
     delete_group(&mut c, &mut st, "Live");
     assert!(c.get("group_environments").is_none());
 }
+
+/// Counts the launch builders the tree asks for, failing the entries labelled "bad…".
+struct CountingHooks(std::cell::Cell<usize>);
+
+impl Hooks for CountingHooks {
+    fn build_error(&self, conn: &Value) -> Option<String> {
+        self.0.set(self.0.get() + 1);
+        GoldenHooks.build_error(conn)
+    }
+}
+
+/// Building a launch line can be slow (a client looked up on PATH: ~16 ms per RDP entry on
+/// Windows), so without a search only the shown entries are asked; a search asks every entry,
+/// as it matches the error text too.
+#[test]
+fn only_shown_entries_are_asked_for_their_error() {
+    let c = cfg(r#"
+connections:
+  - {label: bad-shut, host: h, user: u, group: shut}
+  - {label: ok-shut, host: h, user: u, group: shut}
+  - {label: bad-open, host: h, user: u, group: open}
+  - {label: ok-top, host: h, user: u}
+"#);
+    let open = TreeState {
+        expanded_groups: ["open".to_owned()].into_iter().collect(),
+        recent_expanded: true,
+    };
+    let hooks = CountingHooks(std::cell::Cell::new(0));
+    let t = build(&c, &open, "", &hooks);
+    assert_eq!(hooks.0.get(), 2, "bad-open and ok-top only");
+    let bad = t
+        .rows
+        .iter()
+        .find(|r| r.label == "bad-open")
+        .expect("shown");
+    assert_eq!(
+        (bad.icon.clone(), bad.error, bad.depth, bad.folder.as_str()),
+        (Icon::ConnectionError, true, 1, "open")
+    );
+    // The same rows as asking every entry up front.
+    let eager = build(&c, &open, "", &GoldenHooks);
+    assert_eq!(t.rows, eager.rows);
+
+    let hooks = CountingHooks(std::cell::Cell::new(0));
+    let found = build(&c, &open, "boom bad-shut", &hooks);
+    assert_eq!(hooks.0.get(), 4);
+    assert!(found.rows.iter().any(|r| r.label == "bad-shut" && r.error));
+}

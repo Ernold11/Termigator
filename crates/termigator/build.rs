@@ -91,6 +91,7 @@ const QML_FILES: &[&str] = &[
     "qml/editors/QuickSshDialog.qml",
     "qml/editors/TestConnectionDialog.qml",
     "qml/editors/EditorsSmoke.qml",
+    "qml/editors/EditorsLargeCheck.qml",
     "qml/sidebar/HostsPanel.qml",
     "qml/sidebar/HostRow.qml",
     "qml/sidebar/PromptDialog.qml",

@@ -530,3 +530,38 @@ fn tree_rows_check_vnc_entries_without_resolving_the_viewer() {
     assert!(!check.contains("-FullScreen"), "{check}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 1908 hosts (`termigator-core/tests/fixtures/yaml/session_large.yaml`): the host list with every
+/// folder open and with a search (which asks every entry for its error). A launch line can look
+/// for its client on PATH — ~16 ms per RDP entry on Windows — so that search must be remembered,
+/// not repeated per entry; the time budget is a coarse tripwire (×10 and more), not a benchmark.
+#[test]
+fn large_host_list_searches_path_once_per_program() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../termigator-core/tests/fixtures/yaml/session_large.yaml"
+    );
+    let entries = std::fs::read_to_string(fixture).expect("fixture");
+    let c = cfg(&format!("connections:\n{entries}"));
+    assert_eq!(seq(&c, "connections").len(), 1908);
+    let all = TreeState {
+        expanded_groups: hosttree::all_group_names(&c).into_iter().collect(),
+        recent_expanded: true,
+    };
+    let none = BTreeSet::new();
+    let searches = termigator_core::platform::path_searches();
+    let started = std::time::Instant::now();
+    for filter in ["", "1", ""] {
+        let (rows, _, _) = rows::build_views(&c, &all, filter, &none);
+        assert!(rows.len() > 1900, "{filter:?}: {} rows", rows.len());
+    }
+    let took = started.elapsed();
+    let searched = termigator_core::platform::path_searches() - searches;
+    eprintln!("1908 hosts ×3: {took:?}, {searched} PATH searches");
+    // One per program asked for (ssh, sshpass, FreeRDP, telnet, a VNC viewer… and their aliases).
+    assert!(searched <= 40, "{searched} PATH searches for 3 builds");
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "3 builds took {took:?}"
+    );
+}

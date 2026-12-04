@@ -29,3 +29,26 @@ fn connection_editors_work_offscreen() {
         "stderr:\n{log}"
     );
 }
+
+/// 1908 hosts (`termigator-core/tests/fixtures/yaml/session_large.yaml`): no editor holds a combo
+/// box of every entry, and the RDP / VNC gateway list creates only the rows it shows.
+#[test]
+fn editors_open_with_a_large_host_list() {
+    let session = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../termigator-core/tests/fixtures/yaml/session_large.yaml"
+    ))
+    .expect("fixture");
+    let mut run = common::launch_files(
+        "editors-large",
+        &[("config.yaml", "window: {}\n"), ("session.yaml", &session)],
+        &["--smoke-check=editors/EditorsLargeCheck.qml"],
+        &[],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(
+        status.success() && log.contains("termigator smoke: large editors ok"),
+        "exit {status}, stderr:\n{log}"
+    );
+}

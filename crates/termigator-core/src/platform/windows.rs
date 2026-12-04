@@ -23,7 +23,7 @@ pub fn is_executable(p: &Path) -> bool {
 }
 
 /// First `dir\name` on `PATH` that exists, trying the `PATHEXT` extensions (`.EXE` ...).
-pub fn find_in_path(name: &str) -> Option<PathBuf> {
+pub(super) fn search_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
     let names = super::pathext_names(name, &pathext);
@@ -168,7 +168,7 @@ fn keygen_says_too_open(p: &Path) -> bool {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
     static N: AtomicU32 = AtomicU32::new(0);
-    let Some(keygen) = find_in_path("ssh-keygen") else {
+    let Some(keygen) = super::find_in_path("ssh-keygen") else {
         return false;
     };
     // stderr into a file, not a pipe: with "bad permissions" Win32-OpenSSH's ssh-keygen never
