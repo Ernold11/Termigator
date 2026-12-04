@@ -5,7 +5,7 @@
 | Termigator's own code (`crates/termigator`, `crates/termigator-core`, `crates/termigator-term-bridge`) | MIT | `MIT.txt` (also `../LICENSE`) |
 | `ghostty-vt` / `ghostty-vt-sys` crates (Rust wrapper, `crates/termigator-term-bridge`) | Apache-2.0 | in the crate (`LICENSE`); copied into `THIRD-PARTY-RUST.txt` of every package |
 | libghostty-vt 1.0.1 (the terminal engine inside those crates) and the code it vendors (simdutf, highway, …) | MIT © Mitchell Hashimoto, Ghostty contributors; vendored parts MIT / Apache-2.0 / BSD-3-Clause | `LICENSE-GHOSTTY` in the crate and the release's licence files, in `THIRD-PARTY-RUST.txt` |
-| Distribution logos (`assets/distros/*.svg`, the badge of a detected Linux distribution) | CC0-1.0 | from [Simple Icons](https://simpleicons.org) (unmodified); see the trademark note below |
+| Distribution logos (`assets/distros/*.svg`, the badge of a detected Linux distribution) | CC0-1.0, except `nixos.svg`: CC-BY-4.0 | from [Simple Icons](https://simpleicons.org) (unmodified); see the trademark note below. `nixos.svg`: the NixOS snowflake by Tim Cuthbertson, © NixOS Foundation, [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (https://github.com/NixOS/nixos-artwork). A distribution whose logo is under a stricter licence (Garuda Linux: GPL-3.0) or not in Simple Icons (Oracle Linux, Amazon Linux) shows Tux (`linux.svg`, CC0-1.0) |
 | Termigator logo and icons (`assets/termigator-*`, `assets/termigator.ico`, `assets/icons/`) | MIT | made for this project with ChatGPT (OpenAI) image generation; released with the code under `MIT.txt` to the extent they are protected (AI-generated images may not be copyrightable in some jurisdictions) |
 | Microsoft Visual C++ runtime (`msvcp*`, `vcruntime*`, `vccorlib*`, `concrt*`, `vcomp*` DLLs; Windows installer only) | Microsoft software licence terms | unmodified files from Visual Studio's `VC\Redist` folder, redistributed as Distributable Code; they remain under Microsoft's terms, not MIT |
 | Built-in colour schemes (`crates/termigator-term-bridge/color-schemes`) | MIT | our own files, `MIT.txt`; each names the palette it reproduces: Dracula, Nord, Gruvbox, Catppuccin, One Dark (MIT projects), Tokyo Night (Apache-2.0 project), Tango (public domain), the default colours of xterm, PuTTY and MobaXterm. Only the colour values are taken (no file copied); the names identify the palettes and imply no endorsement |
@@ -14,8 +14,8 @@
 | AppImage runtime ([type2-runtime](https://github.com/AppImage/type2-runtime), pinned release in `scripts/make-deb.sh`; only in the AppImage) | MIT; statically links libfuse (LGPL-2.1), squashfuse (BSD-2-Clause), zstd, zlib, musl | `third-party/appimage-type2-runtime.txt`; copied into the image with a pointer to the release's source (`usr/share/licenses/appimage-runtime/`) and listed in `SOURCES.txt` |
 
 The logos in `assets/distros/` are trademarks of their owners (Canonical, Debian, Red Hat, SUSE, the Raspberry Pi
-Foundation and the other projects named there). Termigator shows them only to identify the system a session runs
-on; this implies no endorsement or affiliation. Simple Icons releases the SVG files under CC0-1.0, which does not
+Foundation, Proxmox Server Solutions, the NixOS Foundation, the FreeBSD Foundation, KDE e.V. and the other projects named there). Termigator shows them only to identify the system a session runs
+on; this implies no endorsement or affiliation. Simple Icons releases the SVG files under CC0-1.0 (the NixOS logo under CC-BY-4.0), which does not
 cover the trademarks.
 
 Termigator's own code is MIT (ARCHITECTURE.md, ADR-14); terminal emulation runs on Ghostty's engine

@@ -35,7 +35,14 @@ fn every_distro_with_a_logo_gets_a_readable_file_url() {
         };
         assert!(std::path::Path::new(path).is_file(), "{id}: {url}");
     }
-    assert!(DISTRO_LOGOS.len() >= 17);
+    assert!(DISTRO_LOGOS.len() >= 24);
+    // A known distro without a logo of its own gets Tux; an unknown one none (grey initial).
+    let tux = distro_logo_url("oracle");
+    assert!(tux.ends_with(&format!("/{}.svg", GENERIC_LOGO.0)), "{tux}");
+    for id in ["amazon", "garuda"] {
+        assert_eq!(distro_logo_url(id), tux, "{id}");
+    }
+    assert!(distro_logo_url("zorin").ends_with("/zorin.svg"));
     assert_eq!(distro_logo_url("no-such-distro"), "");
     assert_eq!(distro_logo_url(""), "");
 }
@@ -73,10 +80,11 @@ fn menu_icons_take_the_longest_prefix() {
 #[test]
 fn distro_badges_and_labels() {
     assert_eq!(distro_badge("ubuntu"), ("#E95420".into(), "U".into()));
-    assert_eq!(distro_badge("nixos"), ("#6E7681".into(), "N".into()));
+    assert_eq!(distro_badge("haiku"), ("#6E7681".into(), "H".into()));
     assert_eq!(distro_badge(""), ("#6E7681".into(), "?".into()));
     assert_eq!(distro_label("pop"), "Pop!_OS");
-    assert_eq!(distro_label("nixos"), "nixos");
+    assert_eq!(distro_label("haiku"), "haiku");
+    assert_eq!(distro_label("neon"), "KDE neon");
     assert_eq!(distro_label(""), "Linux");
     assert!(distro_logo_url("../etc").is_empty());
 }

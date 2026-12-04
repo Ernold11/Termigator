@@ -281,7 +281,7 @@ Rust crates (MIT, Apache-2.0, BSD, ISC, Zlib, one MPL-2.0) — every package car
 them (AppImage, the Mint package, the Windows installer, which also carries Microsoft's Visual C++ runtime)
 include their licences, and their sources are published with each release (`SOURCES.txt`). The logo was
 made for this project with an image generator (ChatGPT). Distribution logos come from Simple Icons
-(CC0-1.0). See `LICENSES/README.md` and `ARCHITECTURE.md` (ADR-14).
+(CC0-1.0; the NixOS logo CC-BY-4.0). See `LICENSES/README.md` and `ARCHITECTURE.md` (ADR-14).
 
 MobaXterm, PuTTY, SuperPuTTY, Remmina, Konsole and the distribution names and logos are trademarks or
 names of their respective owners. Termigator is not affiliated with or endorsed by them; it names them

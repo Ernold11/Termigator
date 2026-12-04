@@ -207,14 +207,6 @@ Item {
         visible: row.distroColor !== ""
         color: row.distroColor || "transparent"
 
-        // White or black, whichever stands out more on the distribution's colour (WCAG 1.4.11:
-        // white on the light greens and orange is under 3:1).
-        readonly property color ink: {
-            const f = v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-            const l = 0.2126 * f(color.r) + 0.7152 * f(color.g) + 0.0722 * f(color.b);
-            return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? "#ffffff" : "#000000";
-        }
-
         Kirigami.Icon {
             anchors.centerIn: parent
             width: row.iconSize * 0.6
@@ -222,14 +214,14 @@ Item {
             visible: row.distroLogo !== ""
             source: row.distroLogo
             isMask: true
-            color: parent.ink
+            color: "#ffffff"
         }
 
         Text {
             anchors.centerIn: parent
             visible: row.distroLogo === ""
             text: row.distroGlyph
-            color: parent.ink
+            color: "#ffffff"
             font.bold: true
             font.pixelSize: Math.round(row.iconSize * 0.54)
         }

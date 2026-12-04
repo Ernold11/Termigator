@@ -3,7 +3,7 @@
 use super::*;
 
 /// Distro styles: (id, badge colour, glyph, name).
-const DISTRO_STYLE: [(&str, &str, &str, &str); 19] = [
+const DISTRO_STYLE: [(&str, &str, &str, &str); 27] = [
     ("ubuntu", "#E95420", "U", "Ubuntu"),
     ("debian", "#A81D33", "D", "Debian"),
     ("fedora", "#3C6EB4", "f", "Fedora"),
@@ -23,6 +23,14 @@ const DISTRO_STYLE: [(&str, &str, &str, &str); 19] = [
     ("pop", "#48B9C7", "P", "Pop!_OS"),
     ("amazon", "#FF9900", "A", "Amazon Linux"),
     ("oracle", "#C74634", "O", "Oracle Linux"),
+    ("neon", "#3DC08D", "N", "KDE neon"),
+    ("zorin", "#15A6F0", "Z", "Zorin OS"),
+    ("proxmox", "#E57000", "P", "Proxmox VE"),
+    ("endeavouros", "#7F7FFF", "E", "EndeavourOS"),
+    ("cachyos", "#00AA88", "C", "CachyOS"),
+    ("garuda", "#8839EF", "G", "Garuda Linux"),
+    ("nixos", "#5277C3", "N", "NixOS"),
+    ("freebsd", "#AB2B28", "F", "FreeBSD"),
 ];
 
 /// `(colour, glyph)` of a distro badge; unknown ids get grey and their initial.
@@ -48,6 +56,7 @@ pub fn distro_label(id: &str) -> String {
 }
 
 /// The distro logos (white on the badge), embedded so an installed binary needs no source tree.
+/// A known distro without one here (no logo under a free licence) gets [`GENERIC_LOGO`].
 pub(super) const DISTRO_LOGOS: &[(&str, &str)] = &[
     (
         "almalinux",
@@ -59,6 +68,10 @@ pub(super) const DISTRO_LOGOS: &[(&str, &str)] = &[
     ),
     ("arch", include_str!("../../../../assets/distros/arch.svg")),
     (
+        "cachyos",
+        include_str!("../../../../assets/distros/cachyos.svg"),
+    ),
+    (
         "centos",
         include_str!("../../../../assets/distros/centos.svg"),
     ),
@@ -67,8 +80,16 @@ pub(super) const DISTRO_LOGOS: &[(&str, &str)] = &[
         include_str!("../../../../assets/distros/debian.svg"),
     ),
     (
+        "endeavouros",
+        include_str!("../../../../assets/distros/endeavouros.svg"),
+    ),
+    (
         "fedora",
         include_str!("../../../../assets/distros/fedora.svg"),
+    ),
+    (
+        "freebsd",
+        include_str!("../../../../assets/distros/freebsd.svg"),
     ),
     (
         "gentoo",
@@ -80,11 +101,20 @@ pub(super) const DISTRO_LOGOS: &[(&str, &str)] = &[
         include_str!("../../../../assets/distros/manjaro.svg"),
     ),
     ("mint", include_str!("../../../../assets/distros/mint.svg")),
+    ("neon", include_str!("../../../../assets/distros/neon.svg")),
+    (
+        "nixos",
+        include_str!("../../../../assets/distros/nixos.svg"),
+    ),
     (
         "opensuse",
         include_str!("../../../../assets/distros/opensuse.svg"),
     ),
     ("pop", include_str!("../../../../assets/distros/pop.svg")),
+    (
+        "proxmox",
+        include_str!("../../../../assets/distros/proxmox.svg"),
+    ),
     (
         "raspbian",
         include_str!("../../../../assets/distros/raspbian.svg"),
@@ -99,12 +129,32 @@ pub(super) const DISTRO_LOGOS: &[(&str, &str)] = &[
         include_str!("../../../../assets/distros/ubuntu.svg"),
     ),
     ("void", include_str!("../../../../assets/distros/void.svg")),
+    (
+        "zorin",
+        include_str!("../../../../assets/distros/zorin.svg"),
+    ),
 ];
 
-/// The bundled logo of a distro (drawn white on its badge) as a file URL, or "". Qt needs a file,
-/// so the embedded SVG is written once to `$XDG_CACHE_HOME/termigator/distros/<id>.svg`.
+/// Tux: the logo of a known distro that has none of its own in [`DISTRO_LOGOS`].
+pub(super) const GENERIC_LOGO: (&str, &str) = (
+    "linux",
+    include_str!("../../../../assets/distros/linux.svg"),
+);
+
+/// The bundled logo of a distro (drawn white on its badge) as a file URL, or "" for an unknown
+/// one. Qt needs a file, so the embedded SVG is written once to
+/// `$XDG_CACHE_HOME/termigator/distros/<logo>.svg`.
 pub(super) fn distro_logo_url(id: &str) -> String {
-    let Some((_, svg)) = DISTRO_LOGOS.iter().find(|(name, _)| *name == id) else {
+    let logo = DISTRO_LOGOS
+        .iter()
+        .find(|(name, _)| *name == id)
+        .or_else(|| {
+            DISTRO_STYLE
+                .iter()
+                .any(|s| s.0 == id)
+                .then_some(&GENERIC_LOGO)
+        });
+    let Some((id, svg)) = logo else {
         return String::new();
     };
     let base = std::env::var_os("XDG_CACHE_HOME")

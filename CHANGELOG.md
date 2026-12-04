@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Distribution badges for KDE neon, Zorin OS, Proxmox VE, EndeavourOS, CachyOS, Garuda Linux, NixOS and FreeBSD.
+  Oracle Linux, Amazon Linux and Garuda Linux show Tux (no logo under a free licence).
+
+### Fixed
+
+- The distribution badge in the host list shows the white logo again on every colour, as in 0.6.1 (0.7.0
+  turned it black on Ubuntu, Arch, Red Hat and the light greens).
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

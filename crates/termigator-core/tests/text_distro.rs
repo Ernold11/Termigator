@@ -27,3 +27,40 @@ fn os_release_id_wins_over_names() {
     assert_eq!(detect_distro("ID=weird\nWelcome to Debian"), Some("debian"));
     assert_eq!(detect_distro(""), None);
 }
+
+#[test]
+fn derivatives_win_over_their_base() {
+    let cases = [
+        (
+            "Welcome to KDE neon User Edition (GNU/Linux 6.8.0-49-generic x86_64)\n * Ubuntu Pro",
+            "neon",
+        ),
+        (
+            "Welcome to Zorin OS 17.2 (GNU/Linux 6.8.0-52-generic x86_64)",
+            "zorin",
+        ),
+        (
+            "Linux pve 6.8.12-4-pve #1 SMP PREEMPT_DYNAMIC PMX 6.8.12-4\n\
+             The programs included with the Debian GNU/Linux system are free software;",
+            "proxmox",
+        ),
+        ("OS: EndeavourOS Linux x86_64", "endeavouros"),
+        ("OS: CachyOS x86_64\nArch Linux", "cachyos"),
+        ("OS: Garuda Linux x86_64", "garuda"),
+        (
+            "FreeBSD 14.1-RELEASE (GENERIC) releng/14.1-n267679-10e31f0946d8",
+            "freebsd",
+        ),
+        ("ID=nixos\nWelcome to Debian", "nixos"),
+        ("ID=neon", "neon"),
+        ("ID=cachyos", "cachyos"),
+    ];
+    for (text, id) in cases {
+        assert_eq!(detect_distro(text), Some(id), "{text}");
+    }
+    // A Debian host named "pve" without the Proxmox kernel stays Debian.
+    assert_eq!(
+        detect_distro("Linux pve 6.1.0-28-amd64\nDebian GNU/Linux"),
+        Some("debian")
+    );
+}

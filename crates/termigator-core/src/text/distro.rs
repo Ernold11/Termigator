@@ -1,6 +1,6 @@
 //! Linux distribution detection from login output (the Qt badge painting is UI and lives elsewhere).
 //!
-//! An `ID=` line (as printed by `/etc/os-release`) wins; otherwise the ordered list of 19 name
+//! An `ID=` line (as printed by `/etc/os-release`) wins; otherwise the ordered list of 27 name
 //! patterns (most specific first) is tried against the text.
 //!
 //! Golden: `compat/golden/text_distro.json`, tests in `tests/text_distro.rs`.
@@ -10,9 +10,14 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 /// Ordered name patterns matched against the session output.
-const NAME_PATTERNS: [(&str, &str); 19] = [
+const NAME_PATTERNS: [(&str, &str); 27] = [
     (r"(?i)raspberry pi os|raspbian", "raspbian"),
     (r"(?i)linux mint", "mint"),
+    // Ubuntu-based: their own name in the "Welcome to …" line.
+    (r"(?i)kde neon", "neon"),
+    (r"(?i)zorin os", "zorin"),
+    // Proxmox VE greets as Debian; its kernel (`6.8.12-4-pve` in the uname line) tells it apart.
+    (r"(?i)proxmox|\d-pve\b", "proxmox"),
     (r"(?i)pop!_os|pop os", "pop"),
     (r"(?i)amazon linux", "amazon"),
     (r"(?i)oracle linux", "oracle"),
@@ -24,16 +29,21 @@ const NAME_PATTERNS: [(&str, &str); 19] = [
     (r"(?i)\bcentos\b", "centos"),
     (r"(?i)\bfedora\b", "fedora"),
     (r"(?i)\bmanjaro\b", "manjaro"),
+    (r"(?i)\bendeavouros\b", "endeavouros"),
+    (r"(?i)\bcachyos\b", "cachyos"),
+    (r"(?i)garuda linux", "garuda"),
     (r"(?i)arch\s*linux", "arch"),
     (r"(?i)\bkali\b", "kali"),
     (r"(?i)opensuse|suse linux", "opensuse"),
     (r"(?i)\bgentoo\b", "gentoo"),
     (r"(?i)void linux", "void"),
     (r"(?i)\balpine\b", "alpine"),
+    (r"(?i)\bnixos\b", "nixos"),
+    (r"(?i)\bfreebsd\b", "freebsd"),
 ];
 
 /// os-release `ID=` value -> canonical id.
-const ID_MAP: [(&str, &str); 22] = [
+const ID_MAP: [(&str, &str); 29] = [
     ("ubuntu", "ubuntu"),
     ("debian", "debian"),
     ("raspbian", "raspbian"),
@@ -56,6 +66,13 @@ const ID_MAP: [(&str, &str); 22] = [
     ("alpine", "alpine"),
     ("amzn", "amazon"),
     ("ol", "oracle"),
+    ("neon", "neon"),
+    ("zorin", "zorin"),
+    ("endeavouros", "endeavouros"),
+    ("cachyos", "cachyos"),
+    ("garuda", "garuda"),
+    ("nixos", "nixos"),
+    ("freebsd", "freebsd"),
 ];
 
 // `[\s\x1c-\x1f]` is Unicode `\s` (it also counts the four information separators).
