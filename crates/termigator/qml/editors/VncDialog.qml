@@ -121,7 +121,7 @@ EditorDialog {
             QQC2.ToolTip.text: qsTr("Raw TCP port (5900 + display number).")
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
-        GatewayCombo {
+        GatewayField {
             id: sshGateway
 
             Kirigami.FormData.label: qsTr("SSH gateway:")

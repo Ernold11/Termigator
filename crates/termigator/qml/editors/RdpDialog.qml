@@ -177,7 +177,7 @@ EditorDialog {
                 Kirigami.FormData.label: qsTr("Port:")
                 value: 3389
             }
-            GatewayCombo {
+            GatewayField {
                 id: sshGateway
 
                 Kirigami.FormData.label: qsTr("SSH gateway:")

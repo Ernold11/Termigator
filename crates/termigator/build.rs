@@ -78,7 +78,7 @@ const QML_FILES: &[&str] = &[
     "qml/editors/DataCombo.qml",
     "qml/editors/TerminalCombo.qml",
     "qml/editors/EnvironmentCombo.qml",
-    "qml/editors/GatewayCombo.qml",
+    "qml/editors/GatewayField.qml",
     "qml/editors/PortSpin.qml",
     "qml/editors/KeyPathField.qml",
     "qml/editors/CredentialSync.qml",

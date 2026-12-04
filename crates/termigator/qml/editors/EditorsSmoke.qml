@@ -324,8 +324,17 @@ Item {
                 "password": "stray",
                 "ssh_gateway": "bastion"
             }), "");
-            const gw = combos(dlg).find(c => c.model[1] && c.model[1].value === "bastion");
-            expect(gw && gw.currentValue === "bastion", "VNC gateway");
+            const gw = all(dlg.contentItem, i => i.objectName === "sshGateway")[0];
+            expect(gw && gw.currentValue === "bastion" && !gw.missing, "VNC gateway");
+            gw.text = "gone";
+            expect(gw.missing, "a gateway that is no SSH entry is marked");
+            gw.text = "BAS";
+            same(gw.matches, ["bastion"], "gateway filter");
+            gw.text = "";
+            gw.showList();
+            expect(gw.popup.visible && gw.list.count === 1, "gateway list");
+            gw.choose(0);
+            expect(gw.currentValue === "bastion" && !gw.popup.visible, "gateway picked");
             testButton("VNC");
             dlg.accept();
         },

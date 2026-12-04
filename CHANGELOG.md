@@ -16,6 +16,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   turned it black on Ubuntu, Arch, Red Hat and the light greens).
 - The bottom edge of a field's frame is no longer cut off in dialogs (Move to folder, New folder, the
   editors), seen when a dialog sits on a half pixel or on a screen with fractional scaling.
+- The RDP and VNC editors open at once with thousands of SSH entries (they took about 10 seconds on Windows
+  with 1900 hosts): the SSH gateway is a field with suggestions instead of a list of every SSH entry. Type
+  to filter, or click / press Down to list them; empty means direct.
 
 ## [0.7.0] - 2026-12-03
 
