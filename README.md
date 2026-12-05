@@ -38,6 +38,9 @@ macOS runners, not yet tested by people on a Mac).
 - **Files panel:** SFTP-style sidebar that follows the active SSH tab and reuses its connection
   (OpenSSH ControlMaster, so no second login), two-pane local / remote view, drag & drop transfers,
   folder synchronisation with a plan you review first, and both panes work from the keyboard.
+  After `sudo su` / `su -` in the SSH tab it says which user the terminal runs as and can follow that
+  shell's folder again; experimentally, a connection's switch command (e.g. `sudo su - func`) lets Files
+  browse and edit as that user (password asked in the panel, never saved).
 - **SSH features:** jump hosts, local / remote / dynamic forwards, agent and X11 forwarding, key
   manager (generate, copy, add to agent, install on a host), a separate private key per tunnel and
   for the jump host, connection test without logging in,
@@ -249,6 +252,11 @@ agent (`ssh-add`).
   `fuse2` on Arch) or use the bundled `.deb`.
 - **The Files panel cannot synchronise a folder.** Folder sync needs GNU `find` on the server (BusyBox
   `find` lacks `-printf`).
+- **Files still shows the login user's files after `sudo su` in the terminal.** SFTP cannot switch users,
+  so Files keeps the login user's rights; the banner's **Follow its folder** only makes it follow the new
+  shell's `cd`. To browse as that user, set the connection's switch command (editor → Session →
+  Experimental) and use **Browse as another user**. The notice needs OpenSSH ControlMaster, so on Windows
+  it does not appear.
 - **The global show / hide shortcut does nothing.** Bind `termigator --toggle` in System Settings →
   Shortcuts; on Wayland only the desktop can grab global keys.
 - **Anything else.** Start it from a terminal (`termigator`, or `./run-termigator.sh` in a checkout, which
@@ -263,6 +271,8 @@ agent (`ssh-add`).
   (Konsole is Linux-only).
 - macOS (experimental): no external-terminal mode and no global "Show / hide" shortcut; RDP and VNC need
   a client on `PATH` (FreeRDP, TigerVNC); saved SSH passwords go through the built-in askpass helper.
+- Files as another user is experimental: no recursive folder transfers, sync or resuming in that mode, the
+  hidden shell lives until **Stop** or exit, and on Windows uploads run at about 17 kB/s.
 - Linux desktops other than KDE Plasma work with the KDE frameworks installed but get less testing.
 - Only x86-64 packages are built for Linux and Windows, and only Apple Silicon (arm64) for macOS.
 

@@ -25,8 +25,8 @@ window:
   # button exits. Older configs' close_to_tray: true still means tray.
   # Also in Settings > Configure Termigator > Application > Close behavior.
   # close_action: ask
-  # Once a day at startup ask GitHub for the latest release and show a banner when it is newer
-  # (nothing is downloaded). Also in Settings > Configure Termigator > Application.
+  # At startup and every 3 hours ask GitHub for the latest release and show a banner when it is
+  # newer (nothing is downloaded). Also in Settings > Configure Termigator > Application.
   check_updates: true
   # Starting Termigator again brings the running window forward (also from the tray) instead of
   # opening a second one. Off: independent instances. Also in Settings > Application.
@@ -50,6 +50,10 @@ launch:
   # OpenSSH connection sharing (ControlMaster): the terminal session authenticates once
   # and the Files panel / scp reuse that connection — no re-logins.
   ssh_control_master: true
+  # After sudo su / su - in an SSH tab the Files panel notices the new user (ps over the
+  # ControlMaster connection): ask (offer to follow its folder), always, off. Also in
+  # Settings > Configure Termigator > Terminal > User switch.
+  # files_user_switch: ask
   # External terminal only (Konsole, etc.):
   template: konsole -e bash -lc {cmd_quoted}
   # Seconds "Test connection" waits for DNS / ping / the TCP connect.

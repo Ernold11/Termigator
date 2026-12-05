@@ -5,6 +5,32 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Files notices a user switch in an SSH tab.** After `sudo su func`, `sudo -i` or `su - user` the Files
+  panel says the terminal now runs as another user while Files still works as the login user (SFTP cannot
+  switch users), and which folder the login user cannot open. **Follow its folder** types a one-line prompt
+  hook into that shell (bash / zsh) so Files follows its `cd` again. Preferences → Terminal → *User switch*:
+  ask (default), always follow, or do nothing. The check lists the host's processes over the tab's shared
+  connection, so it needs OpenSSH ControlMaster (not on Windows) and never logs in again.
+- **Files as another user (experimental).** An SSH connection can have a switch command (editor → Session →
+  Experimental → *Files as another user*, e.g. `sudo su - func`). Files then offers **Browse as another
+  user**: the command runs in a hidden shell of its own, a password question from the server is shown in
+  the panel and the answer is sent once (never saved), and listing, new folder, rename, delete, permissions,
+  single-file upload / download and Edit run as that user until **Stop**. Works on Linux and Windows,
+  with classic sudo and sudo-rs. Recursive folder transfers, sync and resuming are not available in this
+  mode yet; on Windows uploads are slow (about 17 kB/s).
+
+### Changed
+
+- The logo in an empty pane chomps once at startup and again on hover or click (not with animations off).
+
+### Fixed
+
+- In a narrow pane the last tab ran under the edge with its close button; tabs now share the tab bar,
+  elide long titles and every tab keeps its close button.
+- In the narrow side dock the Files panel's banners wrap their buttons instead of cutting them off.
+
 ## [0.8.1] - 2026-12-05
 
 ### Added

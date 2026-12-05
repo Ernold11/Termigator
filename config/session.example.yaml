@@ -29,6 +29,7 @@
   # dynamic_forward: 1080        # int → 127.0.0.1:1080, or string e.g. "127.0.0.1:1080"
   # remote_command: "uptime"     # non-interactive remote argv (quoted in the shell when needed)
   # strict_host_key_checking: accept-new   # or: yes, no, ask, off — adds -o StrictHostKeyChecking=…
+  # files_switch_command: "sudo su - func"  # experimental: Files can browse as the user this switches to
 
 # --- RDP connection (FreeRDP / xfreerdp) ---
 # Set protocol: rdp to launch xfreerdp instead of ssh. Requires an installed FreeRDP client

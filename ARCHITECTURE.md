@@ -36,7 +36,9 @@ crates/
       connectivity.rs         endpoint_for, first_hop, DNS/ping/TCP/banner probe
       text/                   session_log, asciicast, osc7, distro, snippets
       remote/                 listing.rs (argv + byte-level ls/find parsers), transfers.rs (meter, queue),
-                              sync.rs (planner + guards), panel.rs (generations, tabs, edit watcher)
+                              sync.rs (planner + guards), panel.rs (generations, tabs, edit watcher),
+                              terminal_user.rs (who runs the SSH terminal: ps over the ControlMaster),
+                              as_user.rs (experimental: Files requests through a switch-command shell)
       import/                 moba, putty, remmina, ssh_config
       export.rs, bulk.rs
       konsole.rs              Konsole profile reader (konsolerc -> profile -> colour scheme/font), font fallback
