@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-05
+
 ### Added
 
 - **Files notices a user switch in an SSH tab.** After `sudo su func`, `sudo -i` or `su - user` the Files
