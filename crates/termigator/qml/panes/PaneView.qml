@@ -401,16 +401,75 @@ FocusScope {
         visible: view.tabIds.length === 0
 
         // A short pane drops the logo, then the hint, so its buttons stay inside it (issue #7).
-        Image {
+        // The logo plays its chomp GIF once at start (main pane) and on hover or click, then rests as the SVG.
+        Item {
+            id: logo
+
             visible: view.height >= 96 + placeholder.hintRoom + buttons.implicitHeight + 3 * placeholder.spacing
-            source: "qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg"
-            sourceSize.width: 96
-            sourceSize.height: 96
-            fillMode: Image.PreserveAspectFit
-            smooth: true
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 96
             Layout.preferredHeight: 96
+
+            function chomp() {
+                if (Kirigami.Units.longDuration <= 0 || chompGif.playing)
+                    return; // reduced motion, or already chomping
+                chompGif.lastShown = 0;
+                chompGif.currentFrame = 0;
+                chompGif.playing = true;
+            }
+
+            // After the window's first frame and its open effect: on load it would finish unseen.
+            Component.onCompleted: {
+                const win = view.Window.window;
+                if (!view.main || !win)
+                    return;
+                const once = () => {
+                    win.frameSwapped.disconnect(once);
+                    startChomp.start();
+                };
+                win.frameSwapped.connect(once);
+            }
+
+            Timer {
+                id: startChomp
+
+                interval: 300
+                onTriggered: if (placeholder.visible) logo.chomp()
+            }
+            Image {
+                anchors.fill: parent
+                visible: !chompGif.playing
+                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg"
+                sourceSize.width: 96
+                sourceSize.height: 96
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+            }
+            AnimatedImage {
+                id: chompGif
+
+                property int lastShown: 0
+
+                anchors.fill: parent
+                visible: playing
+                playing: false
+                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-chomp-icon-192.gif"
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+                // The GIF loops: stop when it wraps to frame 0, so the last frame keeps its delay.
+                onCurrentFrameChanged: {
+                    if (currentFrame < lastShown)
+                        playing = false;
+                    lastShown = currentFrame;
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                onEntered: logo.chomp()
+                onClicked: logo.chomp()
+            }
         }
         QQC2.Label {
             id: hint

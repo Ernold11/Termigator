@@ -187,10 +187,18 @@ fn main() {
         .qrc_resources(
             QResources::new().resource(
                 [16, 24, 32, 48, 64, 128, 256, 512].into_iter().fold(
-                    QResource::new().prefix("/qt/qml/Termigator").file(
-                        QResourceFile::new("../../assets/termigator-icon.svg")
-                            .alias("qml/assets/termigator-icon.svg"),
-                    ),
+                    QResource::new()
+                        .prefix("/qt/qml/Termigator")
+                        .file(
+                            QResourceFile::new("../../assets/termigator-icon.svg")
+                                .alias("qml/assets/termigator-icon.svg"),
+                        )
+                        // The placeholder's chomp: assets/termigator-chomp-icon.gif at 192 px with
+                        // transparent corners, frames 10-17 then 0-9 (the looped GIF's quick pair).
+                        .file(
+                            QResourceFile::new("../../assets/termigator-chomp-icon-192.gif")
+                                .alias("qml/assets/termigator-chomp-icon-192.gif"),
+                        ),
                     // The window icon of an installed build without the hicolor theme icon
                     // (Windows): setAppIcon reads qml/assets/icons from here.
                     |r, size| {
