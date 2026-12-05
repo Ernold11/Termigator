@@ -9,8 +9,10 @@
 //! which reads as "unknown", never as a switch.
 
 /// The listing: pid, ppid, state (`+` = foreground process group), owner, command name. The
-/// procps width keeps long user names whole; BusyBox knows neither `-A` nor widths.
+/// procps width keeps long user names whole; BSD / macOS `ps` knows `-A` but not widths;
+/// BusyBox knows neither.
 pub const PROBE_SCRIPT: &[u8] = b"LC_ALL=C ps -A -o pid=,ppid=,stat=,user:64=,comm= 2>/dev/null \
+|| LC_ALL=C ps -A -o pid=,ppid=,stat=,user=,comm= 2>/dev/null \
 || LC_ALL=C ps -o pid=,ppid=,stat=,user=,comm=";
 
 /// The terminal's foreground process as [`parse_probe`] found it.

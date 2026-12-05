@@ -300,12 +300,12 @@ fn old_directories_are_cleaned_up() {
     );
     fs::create_dir_all(&old).unwrap();
     fs::create_dir_all(&fresh).unwrap();
-    let aged = std::process::Command::new("touch")
-        .args(["-d", "3 hours ago"])
-        .arg(&old)
-        .status()
+    // Not `touch -d`: BSD touch (macOS) has no relative dates.
+    let three_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
+    fs::File::open(&old)
+        .unwrap()
+        .set_modified(three_hours_ago)
         .unwrap();
-    assert!(aged.success());
     let env: BTreeMap<OsString, OsString> = [
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("HOME".into(), h.as_os_str().to_owned()),
