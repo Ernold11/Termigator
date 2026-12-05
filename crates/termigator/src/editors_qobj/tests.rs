@@ -157,7 +157,7 @@ fn ssh_session_tab_round_trip() {
         "label": "x", "host": "h", "user": "u", "x11_forwarding": true, "x11_trusted": true,
         "compression": true, "request_tty": true, "ssh_keepalive": false, "remote_locale": "en_US.UTF-8",
         "font_family": "Hack", "font_size": 13, "color_scheme": "DarkPastels",
-        "startup_commands": "sudo -i\ncd /srv",
+        "startup_commands": "sudo -i\ncd /srv", "files_switch_command": "sudo su - func",
     });
     assert_has_all(&save(Kind::Ssh, &initial, |_| {}), &initial);
     let plain = save(
@@ -176,6 +176,7 @@ fn ssh_session_tab_round_trip() {
         "font_size",
         "color_scheme",
         "startup_commands",
+        "files_switch_command",
     ] {
         assert!(plain.get(k).is_none(), "{k}");
     }

@@ -71,6 +71,17 @@ impl qobject::FilesCore {
         self.as_mut().set_busy(true);
         let token = self.next_token + 1;
         self.as_mut().rust_mut().next_token = token;
+        if let Some(shell) = self.as_mut().as_user_shell() {
+            let cancel = CancelHandle::default();
+            self.as_mut()
+                .rust_mut()
+                .pending
+                .insert(token, (pending, ticket, cancel));
+            self.as_user_exec(shell, &argv, move |c, rc, o, e| {
+                c.command_done(token, rc, o, e)
+            });
+            return;
+        }
         let mut cmd = Command::new(
             argv.iter()
                 .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
@@ -234,7 +245,14 @@ impl qobject::FilesCore {
                         .apply_listing(ticket, cwd.clone(), entries);
                 if applied {
                     self.as_mut().repopulate();
-                    if let Some(key) = self.panel.host_key().map(str::to_owned) {
+                    // The other user's folders mean nothing to the login user's next visit.
+                    let as_other = self.as_user.to_string().contains("\"state\":\"ready\"");
+                    if let Some(key) = self
+                        .panel
+                        .host_key()
+                        .map(str::to_owned)
+                        .filter(|_| !as_other)
+                    {
                         with_store(|s| panel::remember_last(s, &key, &cwd));
                     }
                 }
@@ -426,7 +444,24 @@ impl qobject::FilesCore {
     ) {
         let token = self.next_token + 1;
         self.as_mut().rust_mut().next_token = token;
+        // The terminal-user probe asks as the login user over the terminal's own connection.
+        let shell = if matches!(what, SideStat::UserProbe { .. }) {
+            None
+        } else {
+            self.as_mut().as_user_shell()
+        };
         self.as_mut().rust_mut().side_pending.insert(token, what);
+        if let Some(shell) = shell {
+            match build(&conn, build_argv) {
+                Ok(argv) => {
+                    self.as_user_exec(shell, &argv, move |c, rc, o, _| {
+                        c.side_stat_done(token, rc, o);
+                    });
+                }
+                Err(_) => self.side_stat_done(token, 1, Vec::new()),
+            }
+            return;
+        }
         let started = command_env(&conn, &self.host_label())
             .and_then(|env| Ok((env, build(&conn, build_argv)?)))
             .and_then(|(env, argv)| {

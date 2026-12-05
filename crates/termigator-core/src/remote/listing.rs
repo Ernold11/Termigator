@@ -311,6 +311,21 @@ impl RemoteOps<'_> {
         Ok(argv)
     }
 
+    /// argv of the experimental Files shell ([`crate::remote::as_user`]): `switch` (e.g.
+    /// `sudo su - func`) run with a forced terminal, sudo needs one and asks there.
+    pub fn as_user_argv(&self, switch: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return Err("Files as another user needs a Unix host.".to_owned());
+        }
+        let mut argv = self.exec_argv(switch)?;
+        let i = argv
+            .iter()
+            .position(|a| a == b"ssh")
+            .ok_or("Unexpected ssh command shape.")?;
+        argv.insert(i + 1, b"-tt".to_vec());
+        Ok(argv)
+    }
+
     fn exec_sh(&self, script: &[u8]) -> Result<Argv, String> {
         self.exec_argv(&[b"exec sh -c ".as_slice(), &quote_bytes(script)].concat())
     }

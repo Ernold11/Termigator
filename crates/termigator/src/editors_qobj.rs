@@ -542,6 +542,7 @@ pub fn prepare(
                     "locale": sx(e, "remote_locale"), "fontFamily": sx(e, "font_family"),
                     "fontSize": font_size_of(e), "colorScheme": sx(e, "color_scheme"),
                     "startup": sx(e, "startup_commands"),
+                    "filesSwitch": sx(e, termigator_core::remote::as_user::FIELD),
                 }),
             );
             f
@@ -1084,6 +1085,7 @@ fn build_ssh(out: &mut Dict, initial: Option<&Value>, form: &J) {
         ("font_family", "fontFamily"),
         ("color_scheme", "colorScheme"),
         ("startup_commands", "startup"),
+        (termigator_core::remote::as_user::FIELD, "filesSwitch"),
     ] {
         let v = ft(form, field);
         if !v.is_empty() {

@@ -57,6 +57,8 @@ FocusScope {
     readonly property var local: localPaneLoader.item
     // The status line: the remote side's, or for a local shell this machine's folder (the remote
     // side then only has its "open an SSH session" hint).
+    // Files as another user (experimental): files.asUser parsed, null without a switch command.
+    readonly property var asUser: files.asUser ? JSON.parse(files.asUser) : null
     readonly property string statusText: localMode && local ? qsTr("This computer · %1 — %2 shown").arg(local.path).arg(local.model.count) : files.status
     readonly property alias toolbar: toolbarFlow
 
@@ -420,7 +422,7 @@ FocusScope {
             // One icon's width is measured once and kept: a hidden Files tab reports no width.
             property real toolWidth: 0
             property var tools: []
-            readonly property var activeTools: tools.filter(t => !(t.remoteOnly && filesRoot.localMode))
+            readonly property var activeTools: tools.filter(t => !(t.remoteOnly && filesRoot.localMode) && !(t.asUserOnly && (filesRoot.asUser === null || filesRoot.localMode)))
             readonly property real firstWidth: children.length > 0 ? children[0].implicitWidth : 0
             readonly property int shown: {
                 const n = activeTools.length;
@@ -448,6 +450,8 @@ FocusScope {
                 property string tip
                 // Hidden for a local shell's files.
                 property bool remoteOnly: false
+                // Only for a connection with an experimental switch command.
+                property bool asUserOnly: false
 
                 display: QQC2.AbstractButton.IconOnly
                 Accessible.name: tip
@@ -536,6 +540,14 @@ FocusScope {
                 onCheckedChanged: filesRoot.setTwoPane(checked)
             }
             Tool {
+                objectName: "toolAsUser"
+                asUserOnly: true
+                icon.name: "system-switch-user"
+                checked: filesRoot.asUser !== null && filesRoot.asUser.state !== "off" && filesRoot.asUser.state !== "failed"
+                tip: filesRoot.asUser === null ? "" : checked ? qsTr("Stop browsing as another user") : qsTr("Browse as another user (experimental): %1").arg(filesRoot.asUser.command)
+                onClicked: checked ? filesRoot.files.stopAsUser() : filesRoot.files.startAsUser()
+            }
+            Tool {
                 id: moreButton
 
                 objectName: "toolMore"
@@ -578,7 +590,7 @@ FocusScope {
             objectName: "filesUserSwitch"
             Layout.fillWidth: true
             implicitHeight: userSwitchBox.implicitHeight + 12
-            visible: u !== null && !filesRoot.localMode && filesRoot.files.terminalUser !== filesRoot.dismissedUserSwitch
+            visible: u !== null && !filesRoot.localMode && filesRoot.files.terminalUser !== filesRoot.dismissedUserSwitch && !(filesRoot.asUser !== null && filesRoot.asUser.state === "ready" && filesRoot.asUser.user === u.user)
             color: Kirigami.Theme.neutralBackgroundColor
             border.color: Kirigami.Theme.neutralTextColor
             border.width: 1
@@ -654,8 +666,131 @@ FocusScope {
                         onClicked: filesRoot.shellTrackingRequested()
                     }
                     QQC2.Button {
+                        objectName: "filesUserSwitchBrowse"
+                        visible: filesRoot.asUser !== null && (filesRoot.asUser.state === "off" || filesRoot.asUser.state === "failed")
+                        text: qsTr("Browse as another user")
+                        icon.name: "system-switch-user"
+                        QQC2.ToolTip.text: filesRoot.asUser === null ? "" : qsTr("Experimental: runs %1 in a hidden terminal of its own").arg(filesRoot.asUser.command)
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        onClicked: filesRoot.files.startAsUser()
+                    }
+                    QQC2.Button {
                         text: qsTr("Dismiss")
                         onClicked: filesRoot.dismissedUserSwitch = filesRoot.files.terminalUser
+                    }
+                }
+            }
+        }
+
+        // Files as another user (experimental): starting, the server's password question, on.
+        Rectangle {
+            id: asUserFrame
+
+            readonly property var a: filesRoot.asUser
+            readonly property string state_: a === null ? "off" : a.state
+
+            objectName: "filesAsUser"
+            Layout.fillWidth: true
+            implicitHeight: asUserBox.implicitHeight + 12
+            visible: state_ !== "off" && !filesRoot.localMode
+            color: state_ === "failed" ? Kirigami.Theme.negativeBackgroundColor : Kirigami.Theme.neutralBackgroundColor
+            border.color: state_ === "failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
+            border.width: 1
+            radius: 3
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: asUserText.text
+
+            ColumnLayout {
+                id: asUserBox
+
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Kirigami.Icon {
+                        source: asUserFrame.state_ === "failed" ? "dialog-error" : asUserFrame.state_ === "password" ? "dialog-password" : "system-switch-user"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        Layout.alignment: Qt.AlignTop
+                    }
+                    QQC2.Label {
+                        id: asUserText
+
+                        objectName: "filesAsUserText"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: {
+                            const a = asUserFrame.a;
+                            if (a === null)
+                                return "";
+                            switch (a.state) {
+                            case "starting":
+                                return qsTr("Switching user (experimental): %1 …").arg(a.command);
+                            case "password":
+                                return qsTr("The server asks (sent once, never saved):");
+                            case "ready":
+                                return qsTr("Files works as %1 (experimental).").arg(a.user);
+                            case "failed":
+                                return qsTr("Could not browse as another user: %1").arg(a.error);
+                            }
+                            return "";
+                        }
+                    }
+                }
+                QQC2.Label {
+                    objectName: "filesAsUserPrompt"
+                    Layout.fillWidth: true
+                    visible: asUserFrame.state_ === "password"
+                    wrapMode: Text.Wrap
+                    font.family: "monospace"
+                    text: asUserFrame.a !== null && asUserFrame.a.prompt ? asUserFrame.a.prompt : ""
+                }
+                QQC2.TextField {
+                    id: asUserPassword
+
+                    objectName: "filesAsUserPassword"
+                    Layout.fillWidth: true
+                    visible: asUserFrame.state_ === "password"
+                    echoMode: TextInput.Password
+                    Accessible.name: qsTr("Answer for the server")
+                    onVisibleChanged: if (visible)
+                        forceActiveFocus()
+                    onAccepted: asUserSend.clicked()
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 2
+
+                    QQC2.Button {
+                        id: asUserSend
+
+                        objectName: "filesAsUserSend"
+                        visible: asUserFrame.state_ === "password"
+                        text: qsTr("Send")
+                        onClicked: {
+                            const typed = asUserPassword.text;
+                            asUserPassword.text = "";
+                            filesRoot.files.answerAsUser(typed);
+                        }
+                    }
+                    QQC2.Button {
+                        objectName: "filesAsUserRetry"
+                        visible: asUserFrame.state_ === "failed"
+                        text: qsTr("Try again")
+                        onClicked: filesRoot.files.startAsUser()
+                    }
+                    QQC2.Button {
+                        objectName: "filesAsUserStop"
+                        text: asUserFrame.state_ === "ready" ? qsTr("Stop") : asUserFrame.state_ === "failed" ? qsTr("Close") : qsTr("Cancel")
+                        onClicked: {
+                            asUserPassword.text = "";
+                            filesRoot.files.stopAsUser();
+                        }
                     }
                 }
             }

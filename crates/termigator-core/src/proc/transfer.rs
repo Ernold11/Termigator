@@ -134,6 +134,37 @@ where
     spawn_worker(job, Some(Box::new(build)))
 }
 
+/// Runs `work` on a worker thread instead of a process (the experimental Files shell as another
+/// user, [`crate::remote::as_user::transfer`]): it reports with the callback and polls the
+/// cancel check. The final event follows the same rules as [`start`]: cancelled wins.
+pub fn start_in_process<F>(work: F) -> TransferHandle
+where
+    F: FnOnce(&dyn Fn() -> bool, &mut dyn FnMut(Event)) -> Result<(), String> + Send + 'static,
+{
+    let shared = Arc::new(Mutex::new(State::default()));
+    let (tx, rx) = mpsc::channel();
+    let flag = Arc::clone(&shared);
+    let spawned = thread::Builder::new()
+        .name("transfer-as-user".to_owned())
+        .spawn(move || {
+            let cancelled = || lock(&flag).cancelled;
+            let result = work(&cancelled, &mut |e| {
+                let _ = tx.send(e);
+            });
+            let _ = tx.send(match result {
+                _ if cancelled() => Event::Cancelled,
+                Ok(()) => Event::Done,
+                Err(message) => Event::Failed { message },
+            });
+        });
+    if let Err(e) = spawned {
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(failed(e.to_string()));
+        return TransferHandle { shared, events: rx };
+    }
+    TransferHandle { shared, events: rx }
+}
+
 type Build = Box<dyn FnOnce(&str) -> Result<ResumePlan, String> + Send>;
 
 fn spawn_worker(job: TransferJob, build: Option<Build>) -> TransferHandle {

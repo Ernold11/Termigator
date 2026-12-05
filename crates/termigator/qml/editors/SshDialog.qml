@@ -51,6 +51,7 @@ EditorDialog {
         fontSize.value = f.fontSize;
         colorScheme.text = f.colorScheme;
         startup.text = f.startup;
+        filesSwitch.text = f.filesSwitch || "";
         picker.reload(ctx.credentials, f.credential);
         picker.remember();
         ready = true;
@@ -91,7 +92,8 @@ EditorDialog {
             "fontFamily": fontFamily.text,
             "fontSize": fontSize.value,
             "colorScheme": colorScheme.text,
-            "startup": startup.text
+            "startup": startup.text,
+            "filesSwitch": filesSwitch.text.trim()
         };
     }
 
@@ -518,6 +520,18 @@ EditorDialog {
                     lines: 4
                     placeholderText: qsTr("Typed after login, one command per line, e.g.\nsudo -i\ncd /srv/app")
                     tip: qsTr("Sent once the session is quiet after login — never into a password /\npassphrase / host-key prompt. Unlike Remote command, the shell stays interactive.")
+                }
+                Kirigami.Separator {
+                    Kirigami.FormData.isSection: true
+                    Kirigami.FormData.label: qsTr("Experimental")
+                }
+                EdField {
+                    id: filesSwitch
+
+                    objectName: "sshFilesSwitch"
+                    Kirigami.FormData.label: qsTr("Files as another user:")
+                    placeholderText: qsTr("e.g. sudo su - func (empty: off)")
+                    tip: qsTr("Experimental. Files offers to browse as the user this command switches to: it runs in a hidden terminal\nof its own, any password is asked in Files and sent once, never saved. For accounts nobody logs in to.")
                 }
             }
         }

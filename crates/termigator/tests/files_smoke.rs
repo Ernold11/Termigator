@@ -95,6 +95,7 @@ fn files_panel_runs_offscreen_against_a_local_host() {
         &bin.join("ssh"),
         &format!(
             "#!/bin/sh\nsub=\nfor a in \"$@\"; do last=\"$a\"; [ \"$a\" = -s ] && sub=1; done\n\
+             case \"$*\" in *u@asu*) [ -n \"$sub\" ] && {{ echo 'asu: subsystem request failed' >&2; exit 1; }};; esac\n\
              case \"$*\" in *u@locked*) [ \"$SSHPASS\" = open-sesame ] || {{ echo 'u@locked: Permission denied (publickey,password).' >&2; exit 255; }};; esac\n\
              if [ -n \"$sub\" ]; then\n  [ -e '{stem}remote/SLOW' ] && sleep 3\n  exec {sftp_server}\nfi\n\
              exec sh -c \"$last\"\n"

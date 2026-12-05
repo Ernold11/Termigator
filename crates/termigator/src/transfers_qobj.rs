@@ -453,8 +453,23 @@ impl qobject::TransfersCore {
         job.state = JobState::Running;
         let job = job.clone();
         let meta = self.meta.get(&id).cloned();
-        let handle = match meta {
-            Some(m) if m.resume => {
+        // Files as another user (experimental): through its shell while one runs for the host.
+        let shell = meta
+            .as_ref()
+            .and_then(|m| termigator_core::remote::as_user::active(&m.conn));
+        let handle = match (meta, shell) {
+            (Some(m), Some(shell)) => transfer::start_in_process(move |cancelled, report| {
+                termigator_core::remote::as_user::transfer(
+                    &shell,
+                    job.upload,
+                    m.recursive,
+                    &job.local,
+                    &job.remote,
+                    cancelled,
+                    report,
+                )
+            }),
+            (Some(m), None) if m.resume => {
                 let launch = with_app(|app| section(&app.cfg, "launch").clone());
                 let (local, remote) = (job.local.clone(), job.remote.clone());
                 transfer::start_resume(job, move |batch| {

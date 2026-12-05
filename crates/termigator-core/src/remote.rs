@@ -1,5 +1,6 @@
 //! Files panel: remote listing, transfers, folder sync, panel state.
 
+pub mod as_user;
 pub mod listing;
 pub mod local_ops;
 pub mod panel;

@@ -1578,6 +1578,85 @@ Item {
                 expect(!files.authRequired, "asked for the password again");
             }
         },
+        // Files as another user (experimental): the switch command (a stand-in for sudo here)
+        // asks, a wrong answer fails with sudo's words, the right one lists as the new user.
+        {
+            "name": "as user offered",
+            "fn": () => {
+                if (files.busy)
+                    return false;
+                held.asUser = JSON.stringify({
+                    "label": "asu",
+                    "host": "asu",
+                    "user": "u",
+                    "files_switch_command": "printf '[sudo] password for u: '; read p; [ \"$p\" = pw ] || { echo 'sudo: 1 incorrect password attempt'; exit 1; }; printf 'func$ '; export HOME='" + remote + "/lfolder'; exec sh"
+                });
+                panel.localMode = false; // the front tab may be a local shell's by now
+                files.setTarget(held.asUser, "asu");
+                expect(panel.asUser !== null && panel.asUser.state === "off" && panel.asUser.command.startsWith("printf"), "as user " + files.asUser);
+                expect(panel.toolbar.activeTools.some(t => t.objectName === "toolAsUser"), "no as-user tool: " + panel.toolbar.activeTools.map(t => t.objectName));
+                expect(!find("filesAsUser", panel).visible, "frame shown while off");
+                files.startAsUser();
+            }
+        },
+        {
+            "name": "as user asks",
+            "fn": () => {
+                if (panel.asUser.state !== "password")
+                    return false;
+                expect(panel.asUser.prompt === "[sudo] password for u:", "prompt " + panel.asUser.prompt);
+                const field = find("filesAsUserPassword", panel);
+                expect(find("filesAsUser", panel).visible && field.visible, "no password field");
+                field.text = "nope";
+                find("filesAsUserSend", panel).clicked();
+                expect(field.text === "", "the typed answer stayed in the field");
+            }
+        },
+        {
+            "name": "as user refused",
+            "fn": () => {
+                if (panel.asUser.state !== "failed")
+                    return false;
+                expect(panel.asUser.error.endsWith("sudo: 1 incorrect password attempt"), "error " + panel.asUser.error);
+                files.startAsUser();
+            }
+        },
+        {
+            "name": "as user asks again",
+            "fn": () => {
+                if (panel.asUser.state !== "password")
+                    return false;
+                find("filesAsUserPassword", panel).text = "pw";
+                find("filesAsUserSend", panel).clicked();
+            }
+        },
+        {
+            "name": "as user lists",
+            "fn": () => {
+                if (panel.asUser.state !== "ready" || !inDir(remote + "/lfolder"))
+                    return false;
+                expect(panel.asUser.user !== "" && find("filesAsUserText", panel).text.indexOf("Files works as " + panel.asUser.user) === 0, "frame " + find("filesAsUserText", panel).text);
+                expect(names().indexOf("f1.txt") >= 0, "listing " + names());
+                // The stand-in ssh refuses SFTP to this host: the upload has to go through the shell.
+                panel.uploadPaths([local + "/up1.txt"], -1);
+            }
+        },
+        {
+            "name": "as user uploaded",
+            "fn": () => {
+                if (files.busy || names().indexOf("up1.txt") < 0)
+                    return false;
+                files.stopAsUser();
+            }
+        },
+        {
+            "name": "as user stopped",
+            "fn": () => {
+                if (files.busy || files.cwd === "" || files.cwd === remote + "/lfolder")
+                    return false;
+                expect(panel.asUser.state === "off" && !find("filesAsUser", panel).visible, "still on " + files.asUser);
+            }
+        },
         {
             "name": "settings",
             "fn": () => {

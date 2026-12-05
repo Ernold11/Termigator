@@ -83,6 +83,9 @@ pub mod qobject {
         /// The last listing failed while the terminal runs as another user: a sentence for the
         /// user-switch banner (the status bar sits far from it in the side dock); "" otherwise.
         #[qproperty(QString, listing_error)]
+        /// Files as another user (experimental): "" when the connection has no switch command,
+        /// else `{"state": off|starting|password|ready|failed, "command", "user", "prompt", "error"}`.
+        #[qproperty(QString, as_user)]
         type FilesCore = super::FilesCoreRust;
     }
 
@@ -323,6 +326,19 @@ pub mod qobject {
         #[qinvokable]
         fn user_switch_mode(self: &FilesCore) -> QString;
 
+        /// Files as another user (experimental): runs the connection's switch command in a
+        /// shell of its own; `asUser` follows (a password question, then ready or failed).
+        #[qinvokable]
+        fn start_as_user(self: Pin<&mut FilesCore>);
+
+        /// Sends the typed answer to the open question once (never kept).
+        #[qinvokable]
+        fn answer_as_user(self: Pin<&mut FilesCore>, password: &QString);
+
+        /// Cancels the start or ends the shell; Files works as the login user again.
+        #[qinvokable]
+        fn stop_as_user(self: Pin<&mut FilesCore>);
+
         #[qinvokable]
         fn local_dir(self: &FilesCore) -> QString;
 
@@ -341,6 +357,7 @@ pub mod qobject {
     impl cxx_qt::Threading for FilesCore {}
 }
 
+mod as_user;
 mod commands;
 mod helpers;
 
@@ -379,6 +396,11 @@ pub struct FilesCoreRust {
     cwd: QString,
     terminal_user: QString,
     listing_error: QString,
+    as_user: QString,
+    /// Bumped on every start / stop / retarget: a late answer of an older start is dropped.
+    as_user_gen: u64,
+    /// The shell waiting for a password.
+    as_user_pending: Option<std::sync::Arc<termigator_core::remote::as_user::Shell>>,
     status: QString,
     busy: bool,
     has_target: bool,
@@ -435,6 +457,9 @@ impl Default for FilesCoreRust {
             transfers_id: QString::default(),
             terminal_user: QString::default(),
             listing_error: QString::default(),
+            as_user: QString::default(),
+            as_user_gen: 0,
+            as_user_pending: None,
             panel: PanelState::new(),
             rows: Vec::new(),
             active: false,
@@ -540,6 +565,7 @@ impl qobject::FilesCore {
             .filter(|v| matches!(v, Value::Map(_)));
         let Some(entry) = parsed else {
             self.as_mut().rust_mut().panel.set_target(None, b"");
+            self.as_mut().as_user_retarget();
             self.as_mut().rust_mut().refresh_after = false;
             self.as_mut().set_has_target(false);
             self.as_mut().set_label(QString::default());
@@ -570,6 +596,9 @@ impl qobject::FilesCore {
             .set_target(Some(&conn), &last);
         self.as_mut().set_has_target(true);
         self.as_mut().set_label(label.clone());
+        if reset {
+            self.as_mut().as_user_retarget();
+        }
         if !reset {
             return; // same host — keep the directory the user navigated to
         }
