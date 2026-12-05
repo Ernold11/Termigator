@@ -274,19 +274,19 @@ fn backup_zip_contents_and_mode() {
     let names = build_backup_zip(
         &z,
         &[
-            ("config.yaml", a.as_path()),
-            ("session.yaml", &dir.join("missing.yaml")),
+            ("config.yaml", fs::read(&a).expect("read")),
+            ("session.yaml", b"[]\n".to_vec()),
         ],
         "hi",
     )
     .expect("zip");
-    assert_eq!(names, ["config.yaml", "README.txt"]);
+    assert_eq!(names, ["config.yaml", "session.yaml", "README.txt"]);
     assert_eq!(
         fs::metadata(&z).expect("meta").permissions().mode() & 0o777,
         0o600
     );
     let mut zf = zip::ZipArchive::new(fs::File::open(&z).expect("open")).expect("archive");
-    assert_eq!(zf.len(), 2);
+    assert_eq!(zf.len(), 3);
     let mut read = |n: &str| {
         let mut s = String::new();
         let mut e = zf.by_name(n).expect("entry");
@@ -295,9 +295,10 @@ fn backup_zip_contents_and_mode() {
         s
     };
     assert_eq!(read("config.yaml"), "window: {}\n");
+    assert_eq!(read("session.yaml"), "[]\n");
     assert_eq!(read("README.txt"), "hi");
     // No note: no README.
-    let names = build_backup_zip(&z, &[("config.yaml", a.as_path())], "").expect("zip");
+    let names = build_backup_zip(&z, &[("config.yaml", b"x".to_vec())], "").expect("zip");
     assert_eq!(names, ["config.yaml"]);
 }
 

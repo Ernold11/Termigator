@@ -16,6 +16,7 @@ Item {
     property int waits: 0
     property bool failed: false
     property int saved: 0
+    property var yesSeen: null
 
     function fail(reason) {
         failed = true;
@@ -84,6 +85,20 @@ Item {
             const q = shell.vaultHost.messageWindow;
             expect(q !== null && q.question && q.text.startsWith("1 saved password(s) are stored in plain text"), "backup question");
             q.reject();
+        },
+        // Yes runs from the event loop once the question is closed, not inside its button handler:
+        // the backup's FileDialog (KFileWidget) spins a nested loop that destroyed the window mid-handler.
+        () => {
+            const vault = shell.vaultHost;
+            vault.ask("t", "q", shell, () => check.yesSeen = {
+                    "visible": q.visible
+                });
+            const q = vault.messageWindow;
+            q.accept();
+            expect(check.yesSeen === null, "yes ran inside accept()");
+        },
+        () => {
+            expect(check.yesSeen !== null && !check.yesSeen.visible, "yes after the close " + JSON.stringify(check.yesSeen));
         },
         () => {
             const res = host.writeBackup(dir + "/backup.zip");

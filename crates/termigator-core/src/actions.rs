@@ -274,7 +274,7 @@ pub const ACTIONS: &[Action] = &[
     act(
         "file.export.backup",
         "File/Export",
-        "&Back up settings (zip)…",
+        "&Back up settings and connections (zip)…",
         "archive-insert",
         &[],
     )

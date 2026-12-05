@@ -108,7 +108,7 @@ Item {
             pickerSet.backup.open();
             return;
         }
-        vault.ask(qsTr("Back up settings"), qsTr("%1 saved password(s) are stored in plain text and would be in the zip as they are.\nSet a master password first (Tools → Master password…) to have them encrypted.\n\nCreate the backup anyway?").arg(plain), shell, () => {
+        vault.ask(qsTr("Back up settings and connections"), qsTr("%1 saved password(s) are stored in plain text and would be in the zip as they are.\nSet a master password first (Tools → Master password…) to have them encrypted.\n\nCreate the backup anyway?").arg(plain), shell, () => {
             pickerSet.backup.currentFile = fileUrl(importBackend.defaultBackupPath());
             pickerSet.backup.open();
         });
@@ -172,7 +172,7 @@ Item {
             onAccepted: host.finish(importBackend.exportSshConfig(host.localPath(selectedFile)))
         }
         readonly property FileDialog backup: FileDialog {
-            title: qsTr("Back up settings")
+            title: qsTr("Back up settings and connections")
             fileMode: FileDialog.SaveFile
             nameFilters: [qsTr("Zip (*.zip)")]
             defaultSuffix: "zip"

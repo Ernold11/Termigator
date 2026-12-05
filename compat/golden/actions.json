@@ -177,7 +177,7 @@
          "kind": "action"
         },
         {
-         "text": "&Back up settings (zip)…",
+         "text": "&Back up settings and connections (zip)…",
          "keys": [],
          "checkable": false,
          "tip": "config.yaml + session.yaml in one zip, to move Termigator to another machine",

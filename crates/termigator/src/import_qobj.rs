@@ -9,13 +9,14 @@
 //! host list), `warn` picks a warning box over an information box.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use cxx_qt_lib::{QDateTime, QString};
 use serde_json::json;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::default_terminal_from_cfg;
+use termigator_core::config::save::SESSION_HEADER;
 use termigator_core::export::{Stamp, build_backup_zip, export_ssh_config};
 use termigator_core::import::moba::{
     decode_moba_bytes, local_user, merge_moba_connections, parse_moba_export,
@@ -587,10 +588,29 @@ pub fn backup_zip(paths: &Paths, target: &Path) -> Outcome {
          password.\n",
         paths.config_dir.display()
     );
-    let files = [
-        ("config.yaml", paths.config_path.as_path()),
-        ("session.yaml", paths.session_path.as_path()),
-    ];
+    let config = match fs::read(&paths.config_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return Outcome::warning(format!(
+                "Could not write the backup:\n{}: {e}",
+                paths.config_path.display()
+            ));
+        }
+    };
+    // No session.yaml = no connections yet: an empty list, so a restore does not keep the old ones.
+    let session = match fs::read(&paths.session_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            format!("{SESSION_HEADER}[]\n").into_bytes()
+        }
+        Err(e) => {
+            return Outcome::warning(format!(
+                "Could not write the backup:\n{}: {e}",
+                paths.session_path.display()
+            ));
+        }
+    };
+    let files = [("config.yaml", config), ("session.yaml", session)];
     match build_backup_zip(target, &files, &note) {
         Ok(names) => Outcome::info(format!(
             "Backup saved: {} → {}",

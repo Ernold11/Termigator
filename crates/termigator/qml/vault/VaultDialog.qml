@@ -35,8 +35,19 @@ Window {
             return;
         accepting = true;
         close();
+    }
+
+    // From the event loop, after the closing handlers returned: a handler that opens a FileDialog
+    // spins KFileWidget's nested event loop, which must not see this window destroyed mid-handler.
+    function finish() {
+        const ok = accepting;
         accepting = false;
-        accepted();
+        if (ok)
+            accepted();
+        else
+            rejected();
+        if (!keepAlive)
+            dlg.destroy();
     }
 
     function reject() {
@@ -51,12 +62,8 @@ Window {
     color: Kirigami.Theme.backgroundColor
 
     onVisibleChanged: {
-        if (visible)
-            return;
-        if (!accepting)
-            rejected();
-        if (!keepAlive)
-            Qt.callLater(dlg.destroy);
+        if (!visible)
+            Qt.callLater(dlg.finish);
     }
 
     Component {

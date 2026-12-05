@@ -202,14 +202,23 @@ fn backup_has_both_files_readme_and_mode_0600() {
     fs::write(&paths.config_path, "window: {}\n").expect("write");
     let target = dir.join("termigator-settings-x.zip");
     let out = backup_zip(&paths, &target);
-    // session.yaml is absent: skipped, the README is still there.
+    // session.yaml is absent (no connections yet): an empty list goes into the zip.
     assert_eq!(
         out.text,
         format!(
-            "Backup saved: config.yaml, README.txt → {}",
+            "Backup saved: config.yaml, session.yaml, README.txt → {}",
             target.display()
         )
     );
+    // A missing config.yaml is an error, not a smaller zip.
+    fs::remove_file(&paths.config_path).expect("rm");
+    let none = backup_zip(&paths, &target);
+    assert!(
+        none.warn && none.text.contains("config.yaml"),
+        "{}",
+        none.text
+    );
+    fs::write(&paths.config_path, "window: {}\n").expect("write");
     assert_eq!(
         fs::metadata(&target).expect("meta").permissions().mode() & 0o777,
         0o600
@@ -218,6 +227,7 @@ fn backup_has_both_files_readme_and_mode_0600() {
     let raw = fs::read(&target).expect("read zip");
     assert!(raw.starts_with(b"PK"));
     assert!(raw.windows(10).any(|w| w == b"README.txt"));
+    assert!(raw.windows(12).any(|w| w == b"session.yaml"));
     let bad = backup_zip(&paths, &dir.join("no/such/dir/x.zip"));
     assert!(bad.warn && bad.text.starts_with("Could not write the backup:"));
 }

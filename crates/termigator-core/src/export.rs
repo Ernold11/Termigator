@@ -11,7 +11,7 @@
 
 use crate::platform;
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -373,11 +373,11 @@ pub fn export_ssh_config(conns: &[Value], now: Stamp) -> SshExport {
     }
 }
 
-/// Zip `files` (`name in the zip → path on disk`; missing ones are skipped) into `target`
-/// (created with mode 0600). Returns the names written.
+/// Zip `files` (`name in the zip → content`) into `target` (created with mode 0600).
+/// Returns the names written.
 pub fn build_backup_zip(
     target: &Path,
-    files: &[(&str, &Path)],
+    files: &[(&str, Vec<u8>)],
     note: &str,
 ) -> io::Result<Vec<String>> {
     let file = platform::private_file(OpenOptions::new().write(true).create(true).truncate(true))
@@ -387,12 +387,10 @@ pub fn build_backup_zip(
     let mut zw = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut written = Vec::new();
-    for (name, path) in files {
-        if path.is_file() {
-            zw.start_file(*name, opts)?;
-            zw.write_all(&fs::read(path)?)?;
-            written.push((*name).to_owned());
-        }
+    for (name, data) in files {
+        zw.start_file(*name, opts)?;
+        zw.write_all(data)?;
+        written.push((*name).to_owned());
     }
     if !note.is_empty() {
         zw.start_file("README.txt", opts)?;
