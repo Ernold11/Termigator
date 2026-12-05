@@ -59,7 +59,7 @@ PrefPage {
     }
     PrefCheck {
         key: "check_updates"
-        text: qsTr("Check for new versions on GitHub at startup (once a day)")
+        text: qsTr("Check for new versions on GitHub (at startup and every few hours)")
         tip: qsTr("Asks GitHub for the latest release; a newer one shows a banner with a link. Nothing is downloaded.")
     }
     // window.single_instance: read by each new start (src/lib.rs), so it applies from the next

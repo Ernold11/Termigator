@@ -1,7 +1,11 @@
-//! "A newer version is out": the latest GitHub release against the running version, at most once a
-//! day (`window.check_updates`). The request itself is made by the UI (Qt's network stack); this
-//! module decides when to ask, reads the answer and remembers the last check and a skipped version
-//! in `<config dir>/update-check.json`. What the update dialog shows and downloads from the answer
+//! "A newer version is out": the latest GitHub release against the running version, every
+//! [`INTERVAL_SECS`] (`window.check_updates`). The request itself is made by the UI (Qt's network
+//! stack); this module decides when to ask, reads the answer and remembers the last check, the
+//! backoff, the last answer with its ETag and a skipped version in `<config dir>/update-check.json`.
+//!
+//! The requests are unauthenticated: GitHub allows 60 an hour per IP address (shared by everything
+//! behind one NAT) and counts a `304 Not Modified` too (only authorized 304s are free). The ETag
+//! saves the download, not the quota, so the interval stays hours, not minutes. What the update dialog shows and downloads from the answer
 //! (release notes, the Windows installer and its signature) is [`offer`]; installing it is
 //! [`crate::update_install`].
 
@@ -12,7 +16,11 @@ use serde_json::{Value as J, json};
 use crate::config::save::write_atomic;
 
 /// Seconds between two checks.
-pub const INTERVAL_SECS: u64 = 24 * 60 * 60;
+pub const INTERVAL_SECS: u64 = 3 * 60 * 60;
+/// The first retry after a failed check; it doubles with each failure in a row, up to the interval.
+pub const RETRY_SECS: u64 = 10 * 60;
+/// The longest wait GitHub's rate-limit headers can ask for (a bad header or clock never stops checks).
+pub const MAX_WAIT_SECS: u64 = 24 * 60 * 60;
 /// The state file next to `config.yaml`.
 pub const STATE_FILE: &str = "update-check.json";
 
@@ -174,10 +182,18 @@ pub fn newer_release(body: &str, current: &str, skipped: &str) -> Option<Release
 pub struct State {
     /// Unix time of the last check.
     pub checked_at: u64,
+    /// When the next automatic check may start: an interval after a check, sooner after a failure
+    /// (backoff), later when GitHub's rate limit says so.
+    pub next_at: u64,
+    /// Failed checks in a row.
+    pub failures: u32,
     /// A version the user dismissed: not shown again.
     pub skipped: String,
     /// The latest release the last successful check found (the status bar shows it between checks).
     pub latest: Option<Release>,
+    /// The ETag of the last `releases/latest` answer and that answer: a 304 reuses it.
+    pub etag: String,
+    pub body: String,
 }
 
 impl State {
@@ -186,14 +202,23 @@ impl State {
         let Ok(text) = std::fs::read_to_string(dir.join(STATE_FILE)) else {
             return Self::default();
         };
-        let v: J = serde_json::from_str(&text).unwrap_or(J::Null);
+        let Ok(v) = serde_json::from_str::<J>(&text) else {
+            return Self::default();
+        };
+        let text_of = |key: &str| v.get(key).and_then(J::as_str).unwrap_or("").to_owned();
+        let checked_at = v.get("checked_at").and_then(J::as_u64).unwrap_or(0);
         Self {
-            checked_at: v.get("checked_at").and_then(J::as_u64).unwrap_or(0),
-            skipped: v
-                .get("skipped")
-                .and_then(J::as_str)
-                .unwrap_or("")
-                .to_owned(),
+            checked_at,
+            // Files from before the backoff: an interval after the last check.
+            next_at: v
+                .get("next_at")
+                .and_then(J::as_u64)
+                .unwrap_or(checked_at.saturating_add(INTERVAL_SECS)),
+            failures: v
+                .get("failures")
+                .and_then(J::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            skipped: text_of("skipped"),
             latest: v.get("latest").and_then(|l| {
                 Some(Release {
                     version: l.get("version")?.as_str()?.to_owned(),
@@ -204,6 +229,8 @@ impl State {
                         .to_owned(),
                 })
             }),
+            etag: text_of("etag"),
+            body: text_of("body"),
         }
     }
 
@@ -212,16 +239,89 @@ impl State {
             .latest
             .as_ref()
             .map(|r| json!({"version": r.version, "url": r.url}));
-        let text =
-            json!({"checked_at": self.checked_at, "skipped": self.skipped, "latest": latest})
-                .to_string();
+        let text = json!({
+            "checked_at": self.checked_at,
+            "next_at": self.next_at,
+            "failures": self.failures,
+            "skipped": self.skipped,
+            "latest": latest,
+            "etag": self.etag,
+            "body": self.body,
+        })
+        .to_string();
         write_atomic(&dir.join(STATE_FILE), &format!("{text}\n"))
     }
 
-    /// A day since the last check, or the clock went back.
+    /// Time for the next automatic check, or the clock went back.
     pub fn due(&self, now: u64) -> bool {
-        now < self.checked_at || now - self.checked_at >= INTERVAL_SECS
+        now < self.checked_at || now >= self.next_at
     }
+
+    /// A check starts now (also a manual one): the next one an interval later, unless its answer
+    /// moves it. Stored before asking, so neither a second window nor a restart asks again.
+    pub fn begin(&mut self, now: u64) {
+        self.checked_at = now;
+        self.next_at = now.saturating_add(INTERVAL_SECS);
+    }
+
+    /// The `If-None-Match` to send: only together with the answer it stands for.
+    pub fn etag(&self) -> &str {
+        if self.body.is_empty() { "" } else { &self.etag }
+    }
+
+    /// GitHub's answer to the check [`State::begin`] started (`status` 0 = no connection,
+    /// `headers` as `XMLHttpRequest.getAllResponseHeaders()` gives them): the answer to read the
+    /// release from, the stored one on a 304. `None` for no release: a 404 (none yet, or the
+    /// repository is private) waits the usual interval; anything else is a failure and retries
+    /// sooner, doubling, or when GitHub's rate limit says.
+    pub fn answer(&mut self, now: u64, status: i32, headers: &str, body: &str) -> Option<String> {
+        if status == 304 && !self.body.is_empty() {
+            self.failures = 0;
+            return Some(self.body.clone());
+        }
+        // The status is not trusted for a release (a local file answers with 0 or 200).
+        if let Some(release) = latest_release(body) {
+            self.failures = 0;
+            self.latest = Some(release);
+            self.etag = header(headers, "etag").unwrap_or("").to_owned();
+            self.body = if self.etag.is_empty() {
+                String::new()
+            } else {
+                body.to_owned()
+            };
+            return Some(body.to_owned());
+        }
+        self.etag.clear();
+        self.body.clear();
+        if status == 404 {
+            self.failures = 0;
+            return None;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let backoff = RETRY_SECS
+            .saturating_mul(1 << (self.failures - 1).min(20))
+            .min(INTERVAL_SECS);
+        let num = |name: &str| header(headers, name).and_then(|v| v.parse::<u64>().ok());
+        let told = if status == 403 || status == 429 {
+            num("retry-after").or_else(|| {
+                (num("x-ratelimit-remaining") == Some(0))
+                    .then(|| num("x-ratelimit-reset").map(|at| at.saturating_sub(now)))
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        self.next_at = now.saturating_add(told.unwrap_or(0).max(backoff).min(MAX_WAIT_SECS));
+        None
+    }
+}
+
+/// A header of `getAllResponseHeaders()` ("Name: value" lines), by name in any case.
+fn header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().find_map(|line| {
+        let (n, v) = line.split_once(':')?;
+        n.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
 }
 
 #[cfg(test)]
@@ -363,8 +463,9 @@ mod tests {
         assert_eq!(State::load(&dir), State::default());
         let mut s = State {
             checked_at: 1_000_000,
+            next_at: 1_000_000 + INTERVAL_SECS,
             skipped: "0.1.4".into(),
-            latest: None,
+            ..State::default()
         };
         s.save(&dir).expect("save");
         assert_eq!(State::load(&dir), s);
@@ -386,6 +487,166 @@ mod tests {
         assert!(s.due(999_999)); // clock went back
         std::fs::write(dir.join(STATE_FILE), "garbage").expect("write");
         assert_eq!(State::load(&dir), State::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const NOW: u64 = 1_700_000_000;
+    const BODY: &str = r#"{"tag_name": "v0.9.0", "html_url": "https://github.com/Ernold11/Termigator/releases/tag/v0.9.0"}"#;
+    const HEADERS: &str =
+        "Content-Type: application/json\r\nETag: W/\"abc\"\r\nX-RateLimit-Remaining: 57\r\n";
+
+    fn started() -> State {
+        let mut s = State::default();
+        s.begin(NOW);
+        s
+    }
+
+    #[test]
+    fn begin_blocks_a_second_check_until_the_interval() {
+        let mut s = State::default();
+        assert!(s.due(NOW), "never checked");
+        s.begin(NOW);
+        // A second window, a restart or the next timer tick asks nothing until then.
+        assert!(!s.due(NOW));
+        assert!(!s.due(NOW + INTERVAL_SECS - 1));
+        assert!(s.due(NOW + INTERVAL_SECS));
+        const { assert!(INTERVAL_SECS < 24 * 60 * 60, "more often than once a day") };
+    }
+
+    #[test]
+    fn a_release_stores_its_etag_and_a_304_reuses_it() {
+        let mut s = started();
+        assert_eq!(s.etag(), "");
+        assert_eq!(s.answer(NOW, 200, HEADERS, BODY).as_deref(), Some(BODY));
+        assert_eq!(s.etag(), r#"W/"abc""#);
+        assert_eq!(s.latest.as_ref().map(|r| r.version.as_str()), Some("0.9.0"));
+        assert_eq!(s.next_at, NOW + INTERVAL_SECS);
+        // Not modified: the stored answer, not an error and not "no release".
+        s.begin(NOW + INTERVAL_SECS);
+        assert_eq!(
+            s.answer(NOW + INTERVAL_SECS, 304, "ETag: W/\"abc\"", "")
+                .as_deref(),
+            Some(BODY)
+        );
+        assert_eq!(s.failures, 0);
+        assert_eq!(s.etag(), r#"W/"abc""#);
+        assert_eq!(newer_release(BODY, "0.8.0", ""), latest_release(BODY));
+    }
+
+    #[test]
+    fn no_etag_keeps_no_answer_and_a_304_without_one_is_a_failure() {
+        let mut s = started();
+        assert!(s.answer(NOW, 200, "", BODY).is_some());
+        assert_eq!((s.etag(), s.body.as_str()), ("", ""));
+        assert_eq!(s.answer(NOW, 304, "", ""), None);
+        assert_eq!(s.failures, 1);
+    }
+
+    #[test]
+    fn a_404_or_an_error_page_drops_the_stored_answer() {
+        let mut s = started();
+        s.answer(NOW, 200, HEADERS, BODY);
+        assert_eq!(s.answer(NOW, 404, "", r#"{"message": "Not Found"}"#), None);
+        assert_eq!(
+            (s.etag(), s.failures, s.next_at),
+            ("", 0, NOW + INTERVAL_SECS)
+        );
+        // The last release found stays for the status bar.
+        assert!(s.latest.is_some());
+    }
+
+    #[test]
+    fn network_errors_back_off_exponentially_up_to_the_interval() {
+        let mut s = started();
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            assert_eq!(s.answer(NOW, 0, "", ""), None);
+            waits.push(s.next_at - NOW);
+        }
+        assert_eq!(&waits[..5], &[600, 1200, 2400, 4800, 9600]);
+        assert!(waits[5..].iter().all(|w| *w == INTERVAL_SECS), "{waits:?}");
+        assert!(s.due(NOW + 600 * 1000) && !s.due(NOW + 599));
+        // A server error is a failure too; a good answer ends the backoff.
+        assert_eq!(s.answer(NOW, 502, "", "<html>"), None);
+        assert_eq!(s.failures, 9);
+        s.begin(NOW);
+        assert!(s.answer(NOW, 200, HEADERS, BODY).is_some());
+        assert_eq!((s.failures, s.next_at), (0, NOW + INTERVAL_SECS));
+        assert!(s.answer(NOW, 1000, "", "").is_none());
+        assert_eq!(s.next_at, NOW + RETRY_SECS);
+    }
+
+    #[test]
+    fn the_rate_limit_waits_until_github_says() {
+        let rate = |status, headers: &str| {
+            let mut s = started();
+            assert_eq!(
+                s.answer(
+                    NOW,
+                    status,
+                    headers,
+                    r#"{"message": "API rate limit exceeded"}"#
+                ),
+                None
+            );
+            s.next_at - NOW
+        };
+        let reset = format!(
+            "x-ratelimit-remaining: 0\r\nx-ratelimit-reset: {}\r\n",
+            NOW + 3000
+        );
+        assert_eq!(rate(403, &reset), 3000);
+        assert_eq!(rate(429, &reset), 3000);
+        assert_eq!(
+            rate(429, "Retry-After: 120\r\n"),
+            RETRY_SECS,
+            "never sooner than the backoff"
+        );
+        assert_eq!(rate(403, "retry-after: 7200"), 7200);
+        // Remaining > 0: not the primary limit, the plain backoff.
+        assert_eq!(rate(403, &reset.replace(": 0", ": 5")), RETRY_SECS);
+        // A reset in the past, or absurdly far (bad header or clock).
+        assert_eq!(
+            rate(
+                403,
+                &format!("x-ratelimit-remaining: 0\nx-ratelimit-reset: {}", NOW - 5)
+            ),
+            RETRY_SECS
+        );
+        assert_eq!(rate(403, "retry-after: 99999999"), MAX_WAIT_SECS);
+        assert_eq!(rate(403, "retry-after: soon"), RETRY_SECS);
+    }
+
+    #[test]
+    fn a_restart_reads_the_schedule_backoff_and_answer() {
+        let dir = std::env::temp_dir().join(format!("tg-update-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut s = started();
+        s.answer(NOW, 200, HEADERS, BODY);
+        s.begin(NOW + 10);
+        s.answer(NOW + 10, 0, "", "");
+        // A failure drops the stored answer: store one again to see it survive the restart.
+        s.etag = "\"e1\"".into();
+        s.body = BODY.into();
+        s.save(&dir).expect("save");
+        let back = State::load(&dir);
+        assert_eq!(back, s);
+        assert_eq!(
+            (back.failures, back.next_at, back.etag()),
+            (1, NOW + 10 + RETRY_SECS, "\"e1\"")
+        );
+        assert!(!back.due(NOW + 11), "a quick restart does not ask again");
+        // A file from before the backoff: an interval after its last check.
+        std::fs::write(
+            dir.join(STATE_FILE),
+            format!(r#"{{"checked_at": {NOW}, "skipped": ""}}"#),
+        )
+        .expect("write");
+        let old = State::load(&dir);
+        assert_eq!(
+            (old.next_at, old.failures, old.etag()),
+            (NOW + INTERVAL_SECS, 0, "")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

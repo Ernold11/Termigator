@@ -769,7 +769,7 @@ QQC2.ApplicationWindow {
         title: "Termigator"
         text: appController.firstRunMessage
         buttons: MessageDialog.Ok
-        checkBoxText: qsTr("Check for new versions on GitHub at startup (once a day)")
+        checkBoxText: qsTr("Check for new versions on GitHub (at startup and every few hours)")
         checked: true
         // Any way out of the welcome (OK, Esc) stores the choice; then the first check may run.
         onButtonClicked: {
@@ -781,8 +781,9 @@ QQC2.ApplicationWindow {
     }
 
     // The update check waits a little: the window and the tabs come first. Then, while the app
-    // runs, every few hours (still at most once a day: update_check::State::due). First, how an
-    // update started by the previous run ended.
+    // runs, a tick every few minutes asks when it is due (update_check::State::due: every few hours,
+    // sooner after a failure, later on GitHub's rate limit). First, how an update started by the
+    // previous run ended.
     Timer {
         id: updateTimer
 
@@ -797,7 +798,7 @@ QQC2.ApplicationWindow {
     Timer {
         id: periodicUpdateTimer
 
-        interval: 6 * 60 * 60 * 1000
+        interval: 5 * 60 * 1000
         repeat: true
         onTriggered: updateBanner.start()
     }

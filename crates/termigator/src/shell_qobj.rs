@@ -185,14 +185,26 @@ pub mod qobject {
         fn shortcuts_changed(self: Pin<&mut AppController>);
 
         /// The URL to ask for the latest release, `""` when not to check now (`window.check_updates`
-        /// off, checked less than a day ago, smoke-test mode). Handing one out counts as a check.
+        /// off, not due yet: `update_check::State::due`, smoke-test mode). Handing one out counts as
+        /// a check.
         #[qinvokable]
         fn update_check_url(self: &AppController) -> QString;
 
-        /// The answer to that request: `{"version", "url"}` of a newer, not skipped release as
-        /// JSON, else `""` (an error page or a 404 while the repository is private included).
+        /// The `If-None-Match` for that request (the stored answer's ETag), `""` for none.
         #[qinvokable]
-        fn update_check_result(self: &AppController, body: &QString) -> QString;
+        fn update_check_etag(self: &AppController) -> QString;
+
+        /// The answer to that request (`status` 0 = no connection, `headers` as
+        /// `getAllResponseHeaders()`): `{"version", "url", "body"}` of a newer, not skipped release
+        /// as JSON (`body`: the answer to read it from, the stored one on a 304), else `""` (an
+        /// error page, a rate limit or a 404 while the repository is private included).
+        #[qinvokable]
+        fn update_check_result(
+            self: &AppController,
+            status: i32,
+            headers: &QString,
+            body: &QString,
+        ) -> QString;
 
         /// "Skip this version": the banner does not come back for `version`.
         #[qinvokable]
@@ -571,7 +583,7 @@ impl qobject::AppController {
             if forced.is_none() && !state.due(now) {
                 return None;
             }
-            state.checked_at = now;
+            state.begin(now);
             if let Err(e) = state.save(dir) {
                 eprintln!(
                     "termigator: update check: cannot save {}: {e}",
@@ -583,29 +595,34 @@ impl qobject::AppController {
         QString::from(url.unwrap_or_default().as_str())
     }
 
-    fn update_check_result(&self, body: &QString) -> QString {
-        let body = body.to_string();
-        let skipped = with_app(|app| {
+    fn update_check_etag(&self) -> QString {
+        let etag = with_app(|app| {
+            update_check::State::load(&app.paths.config_dir)
+                .etag()
+                .to_owned()
+        });
+        QString::from(etag.as_str())
+    }
+
+    fn update_check_result(&self, status: i32, headers: &QString, body: &QString) -> QString {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let found = with_app(|app| {
             let dir = &app.paths.config_dir;
             let mut state = update_check::State::load(dir);
-            if let Some(latest) = update_check::latest_release(&body) {
-                state.latest = Some(latest);
-                if let Err(e) = state.save(dir) {
-                    eprintln!(
-                        "termigator: update check: cannot save {}: {e}",
-                        update_check::STATE_FILE
-                    );
-                }
+            let used = state.answer(now, status, &headers.to_string(), &body.to_string());
+            if let Err(e) = state.save(dir) {
+                eprintln!(
+                    "termigator: update check: cannot save {}: {e}",
+                    update_check::STATE_FILE
+                );
             }
-            state.skipped
+            let body = used?;
+            update_check::newer_release(&body, env!("CARGO_PKG_VERSION"), &state.skipped)
+                .map(|r| json!({"version": r.version, "url": r.url, "body": body}).to_string())
         });
-        let found = update_check::newer_release(&body, env!("CARGO_PKG_VERSION"), &skipped);
-        QString::from(
-            found
-                .map(|r| json!({"version": r.version, "url": r.url}).to_string())
-                .unwrap_or_default()
-                .as_str(),
-        )
+        QString::from(found.unwrap_or_default().as_str())
     }
 
     fn update_status(&self) -> QString {

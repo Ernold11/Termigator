@@ -52,6 +52,92 @@ fn switched_off_asks_nothing() {
     );
 }
 
+/// A "GitHub" on 127.0.0.1 for the conditional check: 200 with an ETag, 304 for a matching
+/// `If-None-Match`, then the primary rate limit (403). Hands back each request's `If-None-Match`.
+fn github_server(reset: u64) -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 8192];
+            let len = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..len]).into_owned();
+            let inm = request
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("if-none-match")
+                        .then(|| v.trim().to_owned())
+                })
+                .unwrap_or_default();
+            let answer = match n {
+                0 => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: W/\"r1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{LATEST}",
+                    LATEST.len()
+                ),
+                1 if inm == r#"W/"r1""# => {
+                    "HTTP/1.1 304 Not Modified\r\nETag: W/\"r1\"\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                }
+                _ => {
+                    let body = r#"{"message": "API rate limit exceeded"}"#;
+                    format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nx-ratelimit-limit: 60\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+            };
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = tx.send(inm);
+        }
+    });
+    (port, rx)
+}
+
+#[test]
+fn etag_304_reuses_the_answer_and_the_rate_limit_waits() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let reset = now + 2 * 60 * 60;
+    let (port, requests) = github_server(reset);
+    let url = format!("http://127.0.0.1:{port}/repos/x/y/releases/latest");
+    let mut run = common::launch_env(
+        "update-etag",
+        "window: {confirm_close: false}\n",
+        &["--smoke-check=shell/UpdateEtagCheck.qml"],
+        &[("TERMIGATOR_UPDATE_URL", &url)],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}, stderr:\n{log}");
+    assert!(log.contains("etag: ok"), "{log}");
+    let seen: Vec<String> = requests.try_iter().collect();
+    // The first request has nothing to match; the second sends the ETag; two start() calls in a
+    // row made one request; the 403 dropped the stored answer.
+    assert_eq!(
+        seen,
+        ["", r#"W/"r1""#, r#"W/"r1""#],
+        "If-None-Match per request"
+    );
+    let state: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run.config.join("update-check.json")).expect("state"),
+    )
+    .expect("json");
+    assert_eq!(state["failures"], 1, "{state}");
+    assert_eq!(state["etag"], "", "{state}");
+    let next = state["next_at"].as_u64().expect("next_at");
+    assert!(
+        next >= reset && next <= reset + 60,
+        "waits for the reset: {state}"
+    );
+    assert_eq!(state["latest"]["version"], "9.9.9", "{state}");
+}
+
 // ---- Update dialog: download, signature check, handing over to the installer ----------------
 
 use std::io::{Read, Write};

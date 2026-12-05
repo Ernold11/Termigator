@@ -39,6 +39,7 @@ const QML_FILES: &[&str] = &[
     "qml/shell/MultiExecBanner.qml",
     "qml/shell/UpdateBanner.qml",
     "qml/shell/UpdateCheck.qml",
+    "qml/shell/UpdateEtagCheck.qml",
     "qml/shell/UpdateDialog.qml",
     "qml/shell/UpdateInstallCheck.qml",
     "qml/shell/EnvMark.qml",

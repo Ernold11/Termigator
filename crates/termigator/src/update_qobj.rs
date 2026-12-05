@@ -41,7 +41,7 @@ pub mod qobject {
         #[qsignal]
         fn verified(self: Pin<&mut UpdateController>, error: QString);
 
-        /// The URL of "Help → Check for Updates": asked now, whatever the daily limit,
+        /// The URL of "Help → Check for Updates": asked now, whatever the schedule,
         /// `window.check_updates` or a skipped version; `""` in smoke tests without a test URL.
         #[qinvokable]
         fn check_url(self: &UpdateController) -> QString;
@@ -166,11 +166,11 @@ impl qobject::UpdateController {
         if forced.is_none() && std::env::var_os(SMOKE_TEST_ENV).is_some() {
             return QString::default();
         }
-        // The automatic check need not ask again today.
+        // The automatic check need not ask again for an interval.
         with_app(|app| {
             let dir = &app.paths.config_dir;
             let mut state = update_check::State::load(dir);
-            state.checked_at = now();
+            state.begin(now());
             save_state(dir, &state);
         });
         QString::from(

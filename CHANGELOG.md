@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Update check every 3 hours** instead of once a day (at startup and while running). The request asks
+  GitHub only whether the latest release changed (ETag, `If-None-Match`), so an unchanged answer is not
+  downloaded again; after a failed check it retries sooner (10 minutes, doubling), and when GitHub's rate
+  limit is reached it waits for the time GitHub gives.
+
 ## [0.8.0] - 2026-12-04
 
 ### Added
