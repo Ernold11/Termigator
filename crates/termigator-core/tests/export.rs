@@ -14,7 +14,9 @@ use std::process::Command;
 
 use serde_json::Value as J;
 use termigator_core::config::doc::{self, Value};
-use termigator_core::export::{Stamp, build_backup_zip, export_ssh_config, ssh_alias};
+use termigator_core::export::{
+    Stamp, before_restore_path, build_backup_zip, export_ssh_config, restore_backup, ssh_alias,
+};
 use termigator_core::import::ssh_config::parse_ssh_config;
 
 fn from_golden(v: &J) -> Value {
@@ -326,4 +328,84 @@ fn line_breaks_in_values_do_not_inject_directives() {
         );
     }
     assert!(out.text.contains("RemoteCommand \"ls ProxyCommand evil\""));
+}
+
+#[test]
+fn restore_puts_the_backup_back_and_keeps_the_old_files() {
+    let dir = tmp("restore");
+    let (cfg, ses) = (dir.join("config.yaml"), dir.join("session.yaml"));
+    let z = dir.join("b.zip");
+    build_backup_zip(
+        &z,
+        &[
+            ("config.yaml", b"window: {menubar: true}\n".to_vec()),
+            ("session.yaml", b"- {label: a, host: h}\n".to_vec()),
+        ],
+        "note",
+    )
+    .expect("zip");
+    fs::write(&cfg, "window: {}\n").expect("write");
+    fs::write(&ses, "[]\n").expect("write");
+    assert_eq!(restore_backup(&z, &cfg, &ses), Ok(true));
+    assert_eq!(
+        fs::read_to_string(&cfg).expect("read"),
+        "window: {menubar: true}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&ses).expect("read"),
+        "- {label: a, host: h}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(before_restore_path(&cfg)).expect("read"),
+        "window: {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(before_restore_path(&ses)).expect("read"),
+        "[]\n"
+    );
+    assert_eq!(
+        fs::metadata(&cfg).expect("meta").permissions().mode() & 0o777,
+        0o600
+    );
+
+    // An older backup without session.yaml: the connections stay as they are.
+    build_backup_zip(&z, &[("config.yaml", b"window: {}\n".to_vec())], "").expect("zip");
+    assert_eq!(restore_backup(&z, &cfg, &ses), Ok(false));
+    assert_eq!(
+        fs::read_to_string(&ses).expect("read"),
+        "- {label: a, host: h}\n"
+    );
+}
+
+#[test]
+fn restore_refuses_a_bad_zip_without_writing() {
+    let dir = tmp("restore-bad");
+    let (cfg, ses) = (dir.join("config.yaml"), dir.join("session.yaml"));
+    fs::write(&cfg, "window: {}\n").expect("write");
+    let z = dir.join("b.zip");
+    type Files<'a> = &'a [(&'a str, Vec<u8>)];
+    let cases: [(Files, &str); 3] = [
+        (&[("session.yaml", b"[]\n".to_vec())], "no config.yaml"),
+        (
+            &[("config.yaml", b"window: [\n".to_vec())],
+            "config.yaml in the zip",
+        ),
+        (
+            &[
+                ("config.yaml", b"{}\n".to_vec()),
+                ("session.yaml", b"just text\n".to_vec()),
+            ],
+            "not a list",
+        ),
+    ];
+    for (files, why) in cases {
+        build_backup_zip(&z, files, "").expect("zip");
+        let err = restore_backup(&z, &cfg, &ses).expect_err(why);
+        assert!(err.contains(why), "{err}");
+        assert_eq!(fs::read_to_string(&cfg).expect("read"), "window: {}\n");
+        assert!(!ses.exists() && !before_restore_path(&cfg).exists());
+    }
+    fs::write(&z, "not a zip").expect("write");
+    let err = restore_backup(&z, &cfg, &ses).expect_err("text file");
+    assert!(err.starts_with("not a Termigator backup"), "{err}");
 }

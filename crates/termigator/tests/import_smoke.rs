@@ -49,6 +49,19 @@ fn import_export_and_backup_offscreen() {
         "[remmina]\nname=x\nprotocol=SPICE\nserver=10.0.0.4\n",
     );
     write(dir.join("s.mxtsessions"), MOBA);
+    // Restored at the end: one SSH host instead of the imported ones.
+    termigator_core::export::build_backup_zip(
+        &dir.join("restore.zip"),
+        &[
+            ("config.yaml", b"window: {}\n".to_vec()),
+            (
+                "session.yaml",
+                b"- {label: back, host: 10.0.0.77, user: r}\n".to_vec(),
+            ),
+        ],
+        "",
+    )
+    .expect("restore.zip");
 
     let dir_s = dir.to_string_lossy().into_owned();
     let home_s = home.to_string_lossy().into_owned();
@@ -73,7 +86,14 @@ fn import_export_and_backup_offscreen() {
         assert!(!log.contains(bad), "{bad} in stderr:\n{log}");
     }
 
-    let session = fs::read_to_string(run.config.join("session.yaml")).expect("session.yaml");
+    // The restore replaced the imports; what it replaced is kept beside.
+    let restored = fs::read_to_string(run.config.join("session.yaml")).expect("session.yaml");
+    assert!(
+        restored.contains("10.0.0.77") && !restored.contains("10.0.0.2"),
+        "{restored}"
+    );
+    let session = fs::read_to_string(run.config.join("session.yaml.before-restore"))
+        .expect("session.yaml.before-restore");
     for host in ["10.0.0.2", "10.0.0.3", "10.0.0.9", "10.0.0.5"] {
         assert!(session.contains(host), "{host} missing:\n{session}");
     }

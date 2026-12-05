@@ -262,6 +262,14 @@ pub const ACTIONS: &[Action] = &[
         &[],
     )
     .tip("Every Host alias of your OpenSSH client config"),
+    act(
+        "file.import.restore",
+        "File/Import",
+        "Res&tore settings and connections (zip)…",
+        "archive-extract",
+        &[],
+    )
+    .tip("A zip made by Back up settings: replaces config.yaml and session.yaml, then restarts"),
     act("file.export", "File", "&Export", "document-export", &[]).sub(),
     act(
         "file.export.ssh_config",

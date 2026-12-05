@@ -4,7 +4,7 @@ import QtCore
 import Termigator
 
 // File → Import / Export. One instance in ShellWindow. It handles file.import.mobaxterm|putty|
-// ssh_config|remmina, file.export.ssh_config and file.export.backup; "Open config folder" is the
+// ssh_config|remmina|restore, file.export.ssh_config and file.export.backup; "Open config folder" is the
 // shell's. The parsing and merging is ImportBackend (import_qobj.rs): an action returns
 // {text, changed, warn}; when the config changed `finish` saves it, which also brings the host list
 // back (controller.configChanged), then shows the text in a message box (vault host).
@@ -128,6 +128,29 @@ Item {
         return res;
     }
 
+    // Restore: the zip, a confirmation, then the files and a restart (the open tabs come back).
+    property bool restartAfterRestore: true
+
+    function restoreSettings() {
+        pickerSet.restore.open();
+    }
+
+    function askRestore(path) {
+        vault.ask(qsTr("Restore settings and connections"), qsTr("Replace the current settings and connections with the ones in\n%1?\n\nThe current files are kept as *.before-restore in the config folder. Termigator restarts to load them.").arg(path), shell, () => restoreFrom(path));
+    }
+
+    function restoreFrom(path) {
+        const res = JSON.parse(importBackend.restore(path));
+        lastMessage = res.text;
+        if (!res.changed)
+            vault.message("Termigator", res.text, shell);
+        else if (restartAfterRestore)
+            shell.restart();
+        else
+            shell.notify(res.text);
+        return res;
+    }
+
     ImportBackend {
         id: importBackend
     }
@@ -171,6 +194,12 @@ Item {
             nameFilters: [qsTr("ssh config (*.conf)"), qsTr("All files (*)")]
             onAccepted: host.finish(importBackend.exportSshConfig(host.localPath(selectedFile)))
         }
+        readonly property FileDialog restore: FileDialog {
+            title: qsTr("Restore settings and connections")
+            currentFolder: StandardPaths.writableLocation(StandardPaths.HomeLocation)
+            nameFilters: [qsTr("Zip (*.zip)"), qsTr("All files (*)")]
+            onAccepted: host.askRestore(host.localPath(selectedFile))
+        }
         readonly property FileDialog backup: FileDialog {
             title: qsTr("Back up settings and connections")
             fileMode: FileDialog.SaveFile
@@ -195,5 +224,6 @@ Item {
         }
         a.handle("file.export.ssh_config", () => exportSshConfig());
         a.handle("file.export.backup", () => backupSettings());
+        a.handle("file.import.restore", () => restoreSettings());
     }
 }

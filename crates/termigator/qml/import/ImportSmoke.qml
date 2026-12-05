@@ -3,7 +3,7 @@ import QtQuick
 // Offscreen check (tests/import_smoke.rs): the File → Import / Export actions are live; the
 // ssh_config, Remmina, PuTTY (Yes on the question) and MobaXterm imports merge, save and say what
 // they skipped; a repeat adds nothing; the ssh_config export and the backup (question about plain
-// text passwords, then the zip) write their files. HOME and XDG_DATA_HOME point into the
+// text passwords, then the zip) write their files; the restore refuses a non-zip and puts a zip back. HOME and XDG_DATA_HOME point into the
 // fixture folder given as --u10-dir=<dir> (the Rust side writes the inputs and reads the outputs).
 // The file pickers are not opened here (native dialogs); the functions behind them are driven.
 Item {
@@ -106,6 +106,24 @@ Item {
             expect(shell.statusMessage.startsWith("Backup saved: config.yaml, session.yaml, README.txt → "), "status " + shell.statusMessage);
             const bad = host.writeBackup(dir + "/no/such/dir/b.zip");
             expect(bad.warn && bad.text.startsWith("Could not write the backup:"), "bad backup " + bad.text);
+        },
+        // Restore: a file that is no backup is refused; a backup is asked about, then put back and
+        // loaded into memory (no restart here).
+        () => {
+            host.restartAfterRestore = false;
+            const bad = host.restoreFrom(dir + "/out.conf");
+            expect(bad.warn && !bad.changed && bad.text.startsWith("Could not restore the backup:\nnot a Termigator backup"), "bad restore " + bad.text);
+            shell.vaultHost.messageWindow.close();
+        },
+        () => {
+            host.askRestore(dir + "/restore.zip");
+            const q = shell.vaultHost.messageWindow;
+            expect(q !== null && q.question && q.text.startsWith("Replace the current settings and connections"), "restore question");
+            q.accept();
+        },
+        () => {
+            starts(host.lastMessage, "Restored config.yaml and session.yaml from " + dir + "/restore.zip", "restore");
+            expect(host.backend.sshExportCount() === 1, "reloaded: " + host.backend.sshExportCount());
         },
         () => {
             const grabbed = shell.contentArea.grabToImage(result => {

@@ -157,6 +157,14 @@
          "tip": "Every Host alias of your OpenSSH client config",
          "display_only": false,
          "kind": "action"
+        },
+        {
+         "text": "Res&tore settings and connections (zip)…",
+         "keys": [],
+         "checkable": false,
+         "tip": "A zip made by Back up settings: replaces config.yaml and session.yaml, then restarts",
+         "display_only": false,
+         "kind": "action"
         }
        ]
       },

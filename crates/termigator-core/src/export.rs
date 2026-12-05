@@ -3,6 +3,7 @@
 //! * [`export_ssh_config`] — the SSH entries as an OpenSSH client config (to `Include` from
 //!   `~/.ssh/config`). Passwords are never written; `import::ssh_config` reads the result back.
 //! * [`build_backup_zip`] — the config files in one deflate zip with an optional `README.txt`.
+//! * [`restore_backup`] — such a zip back into the config directory, checked before writing.
 //!
 //! Text is byte-identical to the golden fixtures (`export_alias.json`, `export_config.json`).
 //! Limits: a list/map value prints as `<container>` (config values are
@@ -11,15 +12,17 @@
 
 use crate::platform;
 use std::collections::HashSet;
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
+use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::config::doc::Value;
+use crate::config::doc::{self, Value};
 use crate::config::model::{proxy_jump_value, strip_space, truthy, value_str};
+use crate::config::save::write_atomic;
 use crate::proto::ssh::forward_specs_from_yaml;
 use crate::shell;
 
@@ -399,4 +402,75 @@ pub fn build_backup_zip(
     }
     zw.finish()?;
     Ok(written)
+}
+
+/// A zip entry larger than this is refused (the config files are a few KiB; a zip bomb is not).
+const MAX_RESTORE_ENTRY: u64 = 16 << 20;
+
+/// `config.yaml.before-restore`: where [`restore_backup`] keeps the file it replaces.
+pub fn before_restore_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".before-restore");
+    path.with_file_name(name)
+}
+
+/// One entry as text; `None` when the zip has no such entry.
+fn zip_text(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Option<String>, String> {
+    let entry = match zip.by_name(name) {
+        Ok(e) => e,
+        Err(ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
+    let mut text = String::new();
+    entry
+        .take(MAX_RESTORE_ENTRY + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{name}: {e}"))?;
+    if text.len() as u64 > MAX_RESTORE_ENTRY {
+        return Err(format!("{name} is larger than 16 MiB"));
+    }
+    Ok(Some(text))
+}
+
+/// Puts a [`build_backup_zip`] zip back: `config.yaml` (required, a mapping) to `config`,
+/// `session.yaml` (a list, or a mapping with `connections`) to `session` when the zip has one —
+/// older backups made without connections have none, and the current file then stays.
+/// Nothing is written unless both parse; each replaced file is kept as
+/// [`before_restore_path`] first. Returns whether `session.yaml` was restored.
+pub fn restore_backup(zip_path: &Path, config: &Path, session: &Path) -> Result<bool, String> {
+    let file = fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut zip = ZipArchive::new(file).map_err(|e| format!("not a Termigator backup: {e}"))?;
+    let cfg_text = zip_text(&mut zip, "config.yaml")?
+        .ok_or("not a Termigator backup: no config.yaml in the zip")?;
+    let session_text = zip_text(&mut zip, "session.yaml")?;
+    match doc::load(&cfg_text) {
+        Ok(Value::Map(_)) => {}
+        Ok(_) => return Err("config.yaml in the zip is not a mapping".into()),
+        Err(e) => return Err(format!("config.yaml in the zip: {e}")),
+    }
+    if let Some(t) = &session_text {
+        match doc::load(t) {
+            Ok(Value::Seq(_) | Value::Map(_)) => {}
+            Ok(_) => return Err("session.yaml in the zip is not a list of connections".into()),
+            Err(e) => return Err(format!("session.yaml in the zip: {e}")),
+        }
+    }
+    let mut writes = vec![(config, cfg_text)];
+    if let Some(t) = session_text {
+        writes.push((session, t));
+    }
+    for (path, _) in &writes {
+        if path.is_file() {
+            let keep = before_restore_path(path);
+            fs::copy(path, &keep).map_err(|e| format!("{}: {e}", keep.display()))?;
+            platform::set_private_file(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
+        } else if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+    }
+    for (path, text) in &writes {
+        write_atomic(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        platform::set_private_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(writes.len() == 2)
 }

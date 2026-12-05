@@ -16,8 +16,8 @@ use cxx_qt_lib::{QDateTime, QString};
 use serde_json::json;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::default_terminal_from_cfg;
-use termigator_core::config::save::SESSION_HEADER;
-use termigator_core::export::{Stamp, build_backup_zip, export_ssh_config};
+use termigator_core::config::save::{self, SESSION_HEADER, merge_defaults_owned};
+use termigator_core::export::{Stamp, build_backup_zip, export_ssh_config, restore_backup};
 use termigator_core::import::moba::{
     decode_moba_bytes, local_user, merge_moba_connections, parse_moba_export,
 };
@@ -110,6 +110,11 @@ pub mod qobject {
         /// Writes the zip; save the config first (the zip holds what is on screen).
         #[qinvokable]
         fn backup(self: &ImportBackend, path: &QString) -> QString;
+
+        /// Puts a backup zip back and reloads the config in memory (the app restarts next:
+        /// what it saves on exit must be the restored config). `changed` = restored.
+        #[qinvokable]
+        fn restore(self: &ImportBackend, path: &QString) -> QString;
     }
 }
 
@@ -297,6 +302,22 @@ impl qobject::ImportBackend {
 
     fn backup(&self, path: &QString) -> QString {
         with_app(|app| backup_zip(&app.paths, &path_of(path))).json()
+    }
+
+    fn restore(&self, path: &QString) -> QString {
+        with_app(|app| {
+            let out = restore_zip(&app.paths, &path_of(path));
+            if out.changed {
+                match save::load(&app.paths) {
+                    Ok(cfg) => app.cfg = merge_defaults_owned(cfg),
+                    Err(e) => {
+                        return Outcome::warning(format!("Restored, but cannot read it:\n{e}"));
+                    }
+                }
+            }
+            out
+        })
+        .json()
     }
 }
 
@@ -618,6 +639,27 @@ pub fn backup_zip(paths: &Paths, target: &Path) -> Outcome {
             target.display()
         )),
         Err(e) => Outcome::warning(format!("Could not write the backup:\n{e}")),
+    }
+}
+
+/// File → Import → Restore settings: the zip's files in place of the current ones.
+pub fn restore_zip(paths: &Paths, zip: &Path) -> Outcome {
+    match restore_backup(zip, &paths.config_path, &paths.session_path) {
+        Ok(with_session) => Outcome {
+            text: format!(
+                "Restored {} from {}. The previous files are kept as *.before-restore in {}.",
+                if with_session {
+                    "config.yaml and session.yaml"
+                } else {
+                    "config.yaml (the zip has no session.yaml: connections unchanged)"
+                },
+                zip.display(),
+                paths.config_dir.display()
+            ),
+            changed: true,
+            warn: false,
+        },
+        Err(e) => Outcome::warning(format!("Could not restore the backup:\n{e}")),
     }
 }
 
