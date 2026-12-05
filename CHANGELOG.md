@@ -5,6 +5,22 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-05
+
+### Added
+
+- **File → Import → Restore settings and connections (zip)…** puts a zip made by "Back up settings" back:
+  `config.yaml` and `session.yaml` are checked before anything is written, the replaced files are kept
+  beside them as `*.before-restore`, and Termigator restarts with its tabs to load them.
+
+### Fixed
+
+- "Back up settings" crashed Termigator after answering Yes to the question about passwords stored in plain
+  text (the file dialog was opened while the question window was being closed).
+- The backup zip always contains `session.yaml` (an empty connection list when there are no connections
+  yet), so restoring it does not leave old connections behind. The menu entry is now
+  "Back up settings and connections (zip)…".
+
 ### Changed
 
 - **Update check every 3 hours** instead of once a day (at startup and while running). The request asks
