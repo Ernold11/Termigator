@@ -651,8 +651,9 @@ FocusScope {
                         text: filesRoot.files.listingError
                     }
                 }
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
+                // Wraps in the narrow side dock instead of pushing the frame wider.
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 2
 
                     QQC2.Button {
@@ -664,8 +665,7 @@ FocusScope {
                         QQC2.ToolTip.visible: hovered
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         onClicked: filesRoot.shellTrackingRequested()
-                    }
-                    QQC2.Button {
+                    }                    QQC2.Button {
                         objectName: "filesUserSwitchBrowse"
                         visible: filesRoot.asUser !== null && (filesRoot.asUser.state === "off" || filesRoot.asUser.state === "failed")
                         text: qsTr("Browse as another user")
@@ -762,8 +762,8 @@ FocusScope {
                         forceActiveFocus()
                     onAccepted: asUserSend.clicked()
                 }
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 2
 
                     QQC2.Button {
@@ -777,8 +777,7 @@ FocusScope {
                             asUserPassword.text = "";
                             filesRoot.files.answerAsUser(typed);
                         }
-                    }
-                    QQC2.Button {
+                    }                    QQC2.Button {
                         objectName: "filesAsUserRetry"
                         visible: asUserFrame.state_ === "failed"
                         text: qsTr("Try again")

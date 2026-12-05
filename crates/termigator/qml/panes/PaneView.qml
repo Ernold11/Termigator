@@ -217,16 +217,16 @@ FocusScope {
                             required property int modelData
                             readonly property var tab: view.area.tabById(modelData)
 
-                            // The terminal sets textColor for a logging tab; the style cannot paint it, so
-                            // such a tab's title and icon are the row below.
+                            // The terminal sets textColor for a logging tab.
                             readonly property bool tinted: tab !== null && tab.textColor.a > 0
+                            // Its title's own width; a narrow pane gives each tab an equal share
+                            // (not below a few letters), the title elides and the close button stays.
+                            readonly property real natural: tintedRow.implicitWidth + Kirigami.Units.largeSpacing + 2 * Kirigami.Units.smallSpacing + closeButton.width
 
-                            // The style paints the text and the state icon (QTabBar); the close
-                            // button sits at the right end, as with tabsClosable.
-                            width: Math.max(implicitWidth, tinted ? tintedRow.implicitWidth + 2 * Kirigami.Units.gridUnit : 0) + closeButton.width + Kirigami.Units.smallSpacing
+                            // The style paints the tab itself (QTabBar); the title and icon are the
+                            // row below, the close button sits at the right end, as with tabsClosable.
+                            width: Math.min(natural, Math.max(6 * Kirigami.Units.gridUnit, bar.width / Math.max(1, view.tabIds.length)))
                             focusPolicy: Qt.TabFocus
-                            text: tab && !tinted ? tab.text : ""
-                            icon.name: tab && !tinted ? tab.iconName : ""
                             Accessible.name: tab ? tab.text : ""
                             // QTabBar has no automatic mnemonics; Alt+letter belongs to the terminal.
                             Kirigami.MnemonicData.enabled: false
@@ -237,8 +237,11 @@ FocusScope {
                             RowLayout {
                                 id: tintedRow
 
-                                anchors.centerIn: parent
-                                visible: button.tinted
+                                anchors.left: parent.left
+                                anchors.leftMargin: Kirigami.Units.largeSpacing
+                                anchors.right: closeButton.left
+                                anchors.rightMargin: Kirigami.Units.smallSpacing
+                                anchors.verticalCenter: parent.verticalCenter
                                 spacing: Kirigami.Units.smallSpacing
 
                                 Kirigami.Icon {
@@ -248,8 +251,11 @@ FocusScope {
                                     Layout.preferredHeight: Kirigami.Units.iconSizes.small
                                 }
                                 QQC2.Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    elide: Text.ElideRight
                                     text: button.tab ? button.tab.text : ""
-                                    color: button.tab ? button.tab.textColor : "transparent"
+                                    color: button.tinted ? button.tab.textColor : Kirigami.Theme.textColor
                                 }
                             }
 
