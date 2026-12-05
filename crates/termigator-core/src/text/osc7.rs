@@ -55,9 +55,36 @@ pub fn tracking_local_argv() -> Vec<String> {
     ]
 }
 
+/// The private report the bootstrap prints once: the PID of the `sh` that starts the login shell,
+/// so the Files panel can see who runs the terminal after `sudo su` ([`crate::remote::terminal_user`]).
+const PID_START: &str = "\x1b]1337;TermigatorPid=";
+
 /// Streaming scanner; keep one per terminal.
 #[derive(Default)]
 pub struct Osc7Scanner {
+    bodies: Bodies,
+}
+
+/// Streaming scanner of the bootstrap's PID report ([`PID_START`]); keep one per terminal.
+#[derive(Default)]
+pub struct PidScanner {
+    bodies: Bodies,
+}
+
+impl PidScanner {
+    /// The last PID reported in `chunk` (plus a report completed from earlier chunks).
+    pub fn feed(&mut self, chunk: &str) -> Option<u32> {
+        self.bodies
+            .feed(PID_START, chunk)
+            .iter()
+            .rev()
+            .find_map(|b| b.parse().ok())
+    }
+}
+
+/// The bodies of OSC sequences that begin with one prefix, reassembled across chunks.
+#[derive(Default)]
+struct Bodies {
     pending: String,
 }
 
@@ -101,20 +128,30 @@ impl Osc7Scanner {
 
     /// Directories reported in `chunk` (plus any sequence completed from earlier chunks).
     pub fn feed(&mut self, chunk: &str) -> Vec<String> {
+        self.bodies
+            .feed(START, chunk)
+            .iter()
+            .filter_map(|b| path_of(b))
+            .collect()
+    }
+}
+
+impl Bodies {
+    fn feed(&mut self, start: &str, chunk: &str) -> Vec<String> {
         let all = std::mem::take(&mut self.pending) + chunk;
         let mut data = all.as_str();
         let mut found = Vec::new();
         loop {
-            let Some(i) = data.find(START) else {
-                // keep a possible partial "ESC ] 7" at the very end for the next chunk
-                let skip = data.chars().count().saturating_sub(3);
+            let Some(i) = data.find(start) else {
+                // keep a possible partial prefix at the very end for the next chunk
+                let skip = data.chars().count().saturating_sub(start.len() - 1);
                 let tail: String = data.chars().skip(skip).collect();
                 self.pending = tail
                     .rfind('\x1b')
                     .map_or_else(String::new, |k| tail[k..].to_owned());
                 return found;
             };
-            let rest = &data[i + START.len()..];
+            let rest = &data[i + start.len()..];
             let end = match (rest.find('\x07'), rest.find("\x1b\\")) {
                 (Some(a), Some(b)) => a.min(b),
                 (Some(a), None) | (None, Some(a)) => a,
@@ -123,9 +160,7 @@ impl Osc7Scanner {
                     return found;
                 }
             };
-            if let Some(p) = path_of(&rest[..end]) {
-                found.push(p);
-            }
+            found.push(rest[..end].to_owned());
             // both terminators start with an ASCII byte: skipping one byte stays on a boundary
             data = &rest[end + 1..];
         }

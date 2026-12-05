@@ -164,6 +164,27 @@ fn rdp_start_size_defaults_to_the_pane_and_is_only_stored_when_chosen() {
 }
 
 #[test]
+fn user_switch_defaults_to_ask_and_is_only_stored_when_chosen() {
+    let mut c = cfg("{}");
+    let mut draft = page_values(&c);
+    assert_eq!(draft["files_user_switch"], "ask");
+    apply_values(&mut c, &draft);
+    assert!(
+        c.get("launch")
+            .is_none_or(|l| l.get("files_user_switch").is_none())
+    );
+    for (typed, stored) in [("always", "always"), ("off", "off"), ("rubbish", "ask")] {
+        draft["files_user_switch"] = json!(typed);
+        apply_values(&mut c, &draft);
+        assert_eq!(
+            c.get("launch").and_then(|l| l.get("files_user_switch")),
+            Some(&Value::Str(stored.to_owned()))
+        );
+        assert_eq!(page_values(&c)["files_user_switch"], stored);
+    }
+}
+
+#[test]
 fn apply_writes_expected_shapes() {
     let mut c = cfg("{}");
     let mut draft = page_values(&c);

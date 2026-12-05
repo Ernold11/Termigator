@@ -1054,6 +1054,60 @@ Item {
                 if (!inDir(remote + "/lfolder"))
                     return false;
                 expect(shell.sideTabBar.currentIndex === 1, "Files tab to the front again");
+                expect(panel.userSwitch === null, "user switch on a tab without a PID report");
+                // `sudo su func` in a tab: its start reports the shell PID, and the stub `ps`
+                // (files_smoke.rs) lists func's bash in front below it.
+                held.t3 = area.addTab({
+                    "title": "t3",
+                    "inner": "printf '\\033]1337;TermigatorPid=4242\\007'; exec cat",
+                    "conn": entry
+                });
+            }
+        },
+        {
+            "name": "user switch",
+            "fn": () => {
+                if (panel.userSwitch === null)
+                    return false;
+                const u = panel.userSwitch;
+                expect(u.user === "func" && u.login === "tester" && u.pid === 4247 && u.root === 4242 && u.snippet, "switch " + JSON.stringify(u));
+                const msg = find("filesUserSwitch", panel);
+                expect(msg !== null && msg.visible && msg.text.indexOf("runs as func") >= 0, "no banner: " + (msg ? msg.text : "-"));
+                expect(files.userSwitchMode() === "ask" && panel.trackedShellPid === 0, "typed without asking");
+                panel.shellTrackingRequested(); // the banner's "Follow its folder"
+            }
+        },
+        {
+            "name": "user switch followed",
+            "fn": () => {
+                if (panel.trackedShellPid === 0)
+                    return false;
+                expect(panel.trackedShellPid === 4247, "typed into " + panel.trackedShellPid);
+                expect(find("filesUserSwitchDenied", panel).visible === false, "denied note before any failure");
+                // The terminal went where the login user cannot: the banner says so, not just the status bar.
+                files.navigate(files.cwd + "/nope");
+            }
+        },
+        {
+            "name": "user switch denied",
+            "fn": () => {
+                if (files.busy || files.listingError === "")
+                    return false;
+                const msg = find("filesUserSwitch", panel);
+                expect(msg.deniedText === "Files (as tester) cannot open " + files.cwd + "/nope — it stays in " + files.cwd + ".", "denied note: " + msg.deniedText);
+                expect(find("filesUserSwitchDenied", panel).visible, "denied note hidden");
+                panel.dismissedUserSwitch = files.terminalUser;
+                expect(!find("filesUserSwitch", panel).visible, "dismissed banner still shown");
+                const pv = area.viewOf(held.t1);
+                area.select(pv, pv.tabIds.indexOf(held.t1.tabId));
+            }
+        },
+        {
+            "name": "user switch other tab",
+            "fn": () => {
+                if (!inDir(remote + "/lfolder"))
+                    return false;
+                expect(panel.userSwitch === null, "another tab kept the switch");
                 files.navigate(remote);
             }
         },

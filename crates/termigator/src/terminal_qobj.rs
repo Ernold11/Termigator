@@ -183,6 +183,15 @@ pub mod qobject {
         #[qinvokable]
         fn osc7_snippet(self: &TerminalCore) -> QString;
 
+        /// The PID the folder-tracking bootstrap reported (0 = none yet): the root of the Files
+        /// panel's terminal-user probe (`remote::terminal_user`).
+        #[qinvokable]
+        fn shell_pid(self: &TerminalCore) -> i32;
+
+        /// Output chunks so far (wrapping): the Files panel probes only once the terminal is quiet.
+        #[qinvokable]
+        fn output_count(self: &TerminalCore) -> i32;
+
         /// `_terminal_look` + the `launch` options of `_apply_tab_options` as JSON: `history`,
         /// `family`, `size`, `scheme` and the booleans `blinking_cursor`, `bracketed_paste`,
         /// `confirm_multiline`, `copy_on_select`, `paste_on_right_click`, `paste_on_middle_click`,
@@ -273,6 +282,8 @@ pub struct TerminalCoreRust {
     has_exited: bool,
     /// The command line of the session, for [`windows_local_dir`] (which WSL distribution).
     inner: String,
+    shell_pid: u32,
+    output_count: i32,
 }
 
 impl Default for TerminalCoreRust {
@@ -287,6 +298,8 @@ impl Default for TerminalCoreRust {
             armed: None,
             has_exited: false,
             inner: String::new(),
+            shell_pid: 0,
+            output_count: 0,
         }
     }
 }
@@ -529,11 +542,14 @@ impl qobject::TerminalCore {
 
     fn on_output(mut self: Pin<&mut Self>, data: &[u8]) {
         let events = self.as_mut().rust_mut().sink.feed(data);
+        let r = self.as_mut().rust_mut().get_mut();
+        r.output_count = r.output_count.wrapping_add(1);
         self.as_mut().dispatch(Event::Output(data), false);
         for e in events {
             match e {
                 SinkEvent::Distro(id) => self.as_mut().distro_detected(QString::from(id)),
                 SinkEvent::Cwd(dir) => self.as_mut().directory_changed(QString::from(dir.as_str())),
+                SinkEvent::ShellPid(pid) => self.as_mut().rust_mut().shell_pid = pid,
             }
         }
     }
@@ -912,6 +928,14 @@ impl qobject::TerminalCore {
 
     fn osc7_snippet(&self) -> QString {
         QString::from(OSC7_SHELL_SNIPPET)
+    }
+
+    fn shell_pid(&self) -> i32 {
+        i32::try_from(self.shell_pid).unwrap_or(0)
+    }
+
+    fn output_count(&self) -> i32 {
+        self.output_count
     }
 
     fn look(&self, conn_json: &QString, available: &QStringList, dark: bool) -> QString {

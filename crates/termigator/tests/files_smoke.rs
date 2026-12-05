@@ -102,6 +102,13 @@ fn files_panel_runs_offscreen_against_a_local_host() {
     );
     // sshpass only has to hand the command on: the stand-in ssh reads $SSHPASS itself.
     script(&bin.join("sshpass"), "#!/bin/sh\nshift\nexec \"$@\"\n");
+    // The "host's" processes for the terminal-user probe: `sudo su func` below the shell a tab
+    // reported (PID 4242), with sudo's own pty (use_pty) in between.
+    script(
+        &bin.join("ps"),
+        "#!/bin/sh\nprintf '%s\\n' '4242 1 Ss tester sh' '4243 4242 S tester bash' \
+         '4244 4243 S+ root sudo' '4245 4244 Ss root sudo' '4246 4245 S root su' '4247 4246 S+ func bash'\n",
+    );
     // scp and sftp start /usr/bin/ssh, not the one in PATH: `-S` points them at the stand-in.
     for (name, real) in [("scp", &scp), ("sftp", &sftp)] {
         script(

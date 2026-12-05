@@ -228,6 +228,24 @@ fn osc7_split_across_chunks() {
     );
 }
 
+/// The bootstrap's PID report (for the Files panel's terminal-user probe), split mid-prefix.
+#[test]
+fn shell_pid_split_across_chunks() {
+    let mut sink = SessionSink::new();
+    let ev = events(
+        &mut sink,
+        &[
+            b"motd\x1b]13",
+            b"37;TermigatorPid=4",
+            b"242\x07\x1b]7;file://h/tmp\x07",
+        ],
+    );
+    assert_eq!(
+        ev,
+        vec![SinkEvent::Cwd("/tmp".into()), SinkEvent::ShellPid(4242)]
+    );
+}
+
 #[test]
 fn log_header_strip_and_carry() {
     let dir = tmp("log");

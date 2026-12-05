@@ -240,6 +240,22 @@ pub fn sidebar_side(cfg: &Value) -> &'static str {
     }
 }
 
+/// `launch.files_user_switch` (Terminal page): what the Files panel does when the terminal of an SSH
+/// tab switches user (`sudo su func`) — "ask" (default), "always", "off".
+const USER_SWITCH_KEY: &str = "files_user_switch";
+
+fn user_switch_of(sec: &Value) -> String {
+    user_switch_value(text_of(sec, USER_SWITCH_KEY))
+}
+
+fn user_switch_value(v: String) -> String {
+    if matches!(v.as_str(), "always" | "off") {
+        v
+    } else {
+        "ask".to_owned()
+    }
+}
+
 /// `launch.rdp_resolution`: "screen" until chosen; "" is a choice too (the client's own default).
 fn rdp_resolution_of(sec: &Value) -> String {
     match sec.get("rdp_resolution") {
@@ -378,6 +394,7 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
     );
     put("rdp_client", json!(text_of(l, "rdp_client")));
     put("rdp_resolution", json!(rdp_resolution_of(l)));
+    put(USER_SWITCH_KEY, json!(user_switch_of(l)));
     put("vnc_client", json!(text_of(l, "vnc_client")));
     put("editor", json!(text_of(l, "editor")));
     put("tray_icon", json!(flag_of(w, "tray_icon", true)));
@@ -561,6 +578,9 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     let resolution_chosen_before = cfg
         .get("launch")
         .is_some_and(|l| l.get("rdp_resolution").is_some());
+    let switch_chosen_before = cfg
+        .get("launch")
+        .is_some_and(|l| l.get(USER_SWITCH_KEY).is_some());
     let mut launch = |name: &str, value: Value| store(cfg, "launch", name, value);
     launch("font_family", Value::Str(stripped("font_family")));
     launch("font_size", Value::Int(num("font_size", 0, 72)));
@@ -626,6 +646,11 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         launch("rdp_resolution", Value::Str(resolution));
     }
     launch("vnc_client", optional("vnc_client"));
+    // Like the resolution: an untouched config keeps no key for the default.
+    let switch = user_switch_value(stripped(USER_SWITCH_KEY));
+    if switch_chosen_before || switch != "ask" {
+        launch(USER_SWITCH_KEY, Value::Str(switch));
+    }
     launch("probe_timeout", Value::Int(num("probe_timeout", 1, 60)));
 
     if let Some(list) = draft.get("environments") {

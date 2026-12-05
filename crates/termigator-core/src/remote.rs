@@ -4,5 +4,6 @@ pub mod listing;
 pub mod local_ops;
 pub mod panel;
 pub mod sync;
+pub mod terminal_user;
 pub mod transfers;
 pub mod windows;

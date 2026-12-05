@@ -51,7 +51,7 @@ use crate::{
     text::{
         asciicast::CastRecorder,
         distro::detect_distro,
-        osc7::Osc7Scanner,
+        osc7::{Osc7Scanner, PidScanner},
         session_log::{Clock, LogFormatter},
     },
     vault::Secret,
@@ -384,6 +384,8 @@ pub enum SinkEvent {
     Distro(&'static str),
     /// Last working directory reported by OSC 7 in the chunk.
     Cwd(String),
+    /// The folder-tracking bootstrap's PID report ([`crate::remote::terminal_user`]).
+    ShellPid(u32),
 }
 
 /// Distro sniff window, in chars.
@@ -395,6 +397,7 @@ pub struct SessionSink {
     sniff: String,
     distro_done: bool,
     osc7: Osc7Scanner,
+    pid: PidScanner,
     log: Option<(File, LogFormatter, PathBuf)>,
     cast: Option<(CastRecorder<File>, PathBuf)>,
 }
@@ -442,6 +445,7 @@ impl SessionSink {
             sniff: String::new(),
             distro_done: false,
             osc7: Osc7Scanner::new(),
+            pid: PidScanner::default(),
             log: None,
             cast: None,
         }
@@ -472,6 +476,9 @@ impl SessionSink {
         }
         if let Some(dir) = self.osc7.feed(&text).pop() {
             events.push(SinkEvent::Cwd(dir));
+        }
+        if let Some(pid) = self.pid.feed(&text) {
+            events.push(SinkEvent::ShellPid(pid));
         }
         if let Some((file, fmt, _)) = &mut self.log
             && file.write_all(&fmt.feed(data)).is_err()

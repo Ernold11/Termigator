@@ -77,6 +77,27 @@ PrefPage {
         text: qsTr("Track the folder of SSH sessions (for the Files panel)")
         tip: qsTr("Starts the remote shell through a small bootstrap that reports its folder (bash, zsh, fish, sh; cmd on a Windows host), so the Files panel follows cd. A host that cannot start it gets its plain shell. Nothing is typed into the terminal. Not used for entries with their own remote command. The MOTD and the Last login line are printed by the bootstrap.")
     }
+    PrefCombo {
+        key: "files_user_switch"
+        model: [
+            {
+                "text": qsTr("Ask to follow its folder"),
+                "value": "ask"
+            },
+            {
+                "text": qsTr("Always follow its folder"),
+                "value": "always"
+            },
+            {
+                "text": qsTr("Do nothing (no check)"),
+                "value": "off"
+            }
+        ]
+        Kirigami.FormData.label: qsTr("User switch:")
+    }
+    PrefHint {
+        text: qsTr("After sudo su or su - in an SSH tab, Files notices the new user (it lists the host's processes through its own connection) and says it still works as the login user — SFTP cannot switch users. Following the folder types a one-line prompt hook into that shell (bash / zsh); Files keeps the login user's rights.")
+    }
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
         Kirigami.FormData.label: qsTr("New sessions")

@@ -76,6 +76,13 @@ pub mod qobject {
         /// the panel offers to ask for it, and the QML retries while the terminal logs in.
         #[qproperty(bool, auth_required)]
         #[qproperty(QString, transfers_id)]
+        /// The terminal of the active tab runs as another user than Files (`sudo su func`):
+        /// `{"user", "login", "pid", "root", "snippet"}` as JSON (`root`: the probed PID) (`snippet`: a bash/zsh prompt is in front,
+        /// typing the folder hook there is safe); "" while it is the login user or unknown.
+        #[qproperty(QString, terminal_user)]
+        /// The last listing failed while the terminal runs as another user: a sentence for the
+        /// user-switch banner (the status bar sits far from it in the side dock); "" otherwise.
+        #[qproperty(QString, listing_error)]
         type FilesCore = super::FilesCoreRust;
     }
 
@@ -124,6 +131,10 @@ pub mod qobject {
         /// The config changed in a way that should be saved now (bookmarks, two panes).
         #[qsignal]
         fn persist_requested(self: Pin<&mut FilesCore>);
+
+        /// A [`FilesCore::probe_terminal_user`] answer arrived (`terminalUser` may be unchanged).
+        #[qsignal]
+        fn terminal_user_probed(self: Pin<&mut FilesCore>);
 
         /// The user went to another folder (path bar, up, a folder opened, a bookmark): the
         /// panel pauses "Follow terminal folder" until it is clicked or the terminal cd's.
@@ -301,6 +312,17 @@ pub mod qobject {
         #[qinvokable]
         fn set_two_pane(self: Pin<&mut FilesCore>, key: &QString, on: bool);
 
+        /// Lists the host's processes to see who runs the terminal whose folder-tracking start
+        /// reported `pid` ([`termigator_core::remote::terminal_user`]), beside the panel's own
+        /// commands; the answer lands in `terminalUser`. False when nothing was started.
+        #[qinvokable]
+        fn probe_terminal_user(self: Pin<&mut FilesCore>, pid: i32) -> bool;
+
+        /// `launch.files_user_switch`: what a terminal user switch does — "ask" (default),
+        /// "always" (type the folder hook into the new shell) or "off" (no probing).
+        #[qinvokable]
+        fn user_switch_mode(self: &FilesCore) -> QString;
+
         #[qinvokable]
         fn local_dir(self: &FilesCore) -> QString;
 
@@ -342,16 +364,21 @@ enum Pending {
     },
 }
 
-/// What a remote `stat` of an edited file is for.
+/// What a background command ([`FilesCore::side_command`]) is for: mostly a remote `stat` of an
+/// edited file.
 enum SideStat {
     /// The server copy as the working copy starts from (after the download or a save).
     Base(PathBuf),
     /// A save about to go back: upload it only if the server copy is still the base.
     Check(EditUpload),
+    /// Who runs the terminal below `root` on `host` ([`FilesCore::probe_terminal_user`]).
+    UserProbe { root: u32, host: String },
 }
 
 pub struct FilesCoreRust {
     cwd: QString,
+    terminal_user: QString,
+    listing_error: QString,
     status: QString,
     busy: bool,
     has_target: bool,
@@ -406,6 +433,8 @@ impl Default for FilesCoreRust {
             auth_required: false,
             typed_passwords: HashMap::new(),
             transfers_id: QString::default(),
+            terminal_user: QString::default(),
+            listing_error: QString::default(),
             panel: PanelState::new(),
             rows: Vec::new(),
             active: false,
@@ -503,6 +532,8 @@ impl qobject::FilesCore {
     // ---- target
 
     fn set_target(mut self: Pin<&mut Self>, entry_json: &QString, label: &QString) {
+        self.as_mut().set_terminal_user(QString::default()); // another tab: probe it afresh
+        self.as_mut().set_listing_error(QString::default());
         let text = entry_json.to_string();
         let parsed = crate::qml_json::value("set_target", &text)
             .map(|j| Value::from_json(&j))
@@ -1255,6 +1286,36 @@ impl qobject::FilesCore {
         if changed {
             self.as_mut().persist_requested();
         }
+    }
+
+    fn probe_terminal_user(self: Pin<&mut Self>, pid: i32) -> bool {
+        let Ok(pid) = u32::try_from(pid) else {
+            return false;
+        };
+        if pid == 0 || self.panel.is_windows() {
+            return false;
+        }
+        let Some(conn) = self.panel.conn().cloned() else {
+            return false;
+        };
+        let host = host_key(&conn);
+        self.side_command(
+            conn,
+            |o| o.user_probe_argv(),
+            SideStat::UserProbe { root: pid, host },
+        );
+        true
+    }
+
+    fn user_switch_mode(&self) -> QString {
+        let mode = launch()
+            .get("files_user_switch")
+            .map(termigator_core::config::model::value_str)
+            .unwrap_or_default();
+        qs(match mode.as_str() {
+            "always" | "off" => &mode,
+            _ => "ask",
+        })
     }
 
     fn local_dir(&self) -> QString {

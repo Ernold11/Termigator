@@ -637,3 +637,46 @@ fn a_typed_password_lifts_batch_mode() {
         "{after}"
     );
 }
+
+/// The terminal-user probe runs only over the shared connection, and its script lists processes.
+#[test]
+fn user_probe_needs_the_control_master() {
+    let conn = conn();
+    let shared = Env {
+        which: Box::new(|_| None),
+        control_dir: Some("/run/user/1000/termigator".into()),
+        home: None,
+    };
+    let launch = Value::Null; // ControlMaster defaults to on for the panel
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &shared,
+    };
+    let argv = ops.user_probe_argv().expect("argv over the master");
+    let (out, _, ok) = run_remote(&argv, b"", &[]);
+    let me = format!("{} ", std::process::id());
+    assert!(
+        ok && String::from_utf8_lossy(&out)
+            .lines()
+            .any(|l| l.trim_start().starts_with(&me))
+    );
+
+    let off = Value::Map(vec![(
+        Value::Str("ssh_control_master".into()),
+        Value::Bool(false),
+    )]);
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &off,
+        env: &shared,
+    };
+    assert!(ops.user_probe_argv().is_err());
+    let none = ops_env(); // no ControlPath directory (Windows)
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &none,
+    };
+    assert!(ops.user_probe_argv().is_err());
+}

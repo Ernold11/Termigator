@@ -32,8 +32,84 @@ Item {
         panel.anchors.fill = side;
     }
 
+    // Who runs the terminal (`sudo su func`): Files' own connection lists the processes below the
+    // shell the folder-tracking start reported (remote::terminal_user), once the terminal has been
+    // quiet for a tick after new output. `typeFor`: the shell the banner's button asked for.
+    property int seenOutput: -1
+    property int probedOutput: -1
+    property int typeFor: 0
+
+    function sshSession() {
+        const t = tab;
+        return panel && !panel.localMode && t && t.session && host.connOf(t) !== null ? t.session : null;
+    }
+
+    function probeUser() {
+        const s = sshSession();
+        if (!s || session.files.userSwitchMode() === "off")
+            return;
+        const n = s.core.outputCount();
+        if (n !== seenOutput) {
+            seenOutput = n; // output still coming: wait for a quiet tick
+            return;
+        }
+        if (n !== probedOutput && session.files.probeTerminalUser(s.core.shellPid()))
+            probedOutput = n;
+    }
+
+    // A probe answered: type the folder hook into the new user's shell if asked to ("always", or
+    // the banner's button) — only into the bash/zsh prompt this tab's probe just found in front,
+    // once per shell. ^U first, so a half-typed command line is never run with it.
+    function userProbed() {
+        const s = sshSession();
+        const u = panel && session.files.terminalUser ? JSON.parse(session.files.terminalUser) : null;
+        if (!s || !u || u.root !== s.core.shellPid() || !u.snippet || u.pid === panel.trackedShellPid)
+            return;
+        if (u.pid !== typeFor && session.files.userSwitchMode() !== "always")
+            return;
+        typeFor = 0;
+        panel.trackedShellPid = u.pid;
+        s.ext.sendText("\x15 " + s.core.osc7Snippet() + "\n"); // a leading space keeps it out of the history
+    }
+
+    // The banner's button: probe again first, the prompt may be gone since the banner came up.
+    function followShell() {
+        const s = sshSession();
+        const u = panel ? panel.userSwitch : null;
+        if (!s || !u)
+            return;
+        typeFor = u.pid;
+        session.files.probeTerminalUser(s.core.shellPid());
+    }
+
+    Timer {
+        interval: 1500
+        repeat: true
+        running: side.panel !== null && !side.panel.localMode && side.tab !== null && !!side.tab.session
+        onTriggered: side.probeUser()
+    }
+
+    Connections {
+        target: side.panel
+
+        function onShellTrackingRequested() {
+            side.followShell();
+        }
+    }
+
+    Connections {
+        target: side.session ? side.session.files : null
+
+        function onTerminalUserProbed() {
+            side.userProbed();
+        }
+    }
+
     // Points the panel at the active tab's connection and shows the matching side tab.
     function update() {
+        seenOutput = -1;
+        probedOutput = -1;
+        typeFor = 0;
         const t = tab;
         const conn = host.connOf(t);
         if (conn !== null) {

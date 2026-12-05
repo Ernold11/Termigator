@@ -32,6 +32,14 @@ FocusScope {
     property bool followPaused: false
     // Local mode: go to the shell's folder now (FilesSidePanel reads it).
     signal localFollowRequested
+    // The terminal runs as another user than Files (`sudo su func`, FilesSidePanel probes it):
+    // {user, login, pid, root, snippet} or null. Dismissing hides that one switch; the folder hook
+    // typed into its shell (FilesSidePanel) is remembered by PID.
+    readonly property var userSwitch: files.terminalUser ? JSON.parse(files.terminalUser) : null
+    property string dismissedUserSwitch: ""
+    property int trackedShellPid: 0
+    // "Follow its folder" on the banner: FilesSidePanel types the hook into that shell.
+    signal shellTrackingRequested
     readonly property string followPausedTip: qsTr("Following paused: you went to another folder here.\nClick to go back to the terminal's folder (a cd in the terminal does it too).")
     readonly property alias list: remote
     readonly property alias followButton: followTool
@@ -553,6 +561,102 @@ FocusScope {
                     }
                     onObjectAdded: (i, o) => moreMenu.insertItem(i, o)
                     onObjectRemoved: (i, o) => moreMenu.removeItem(o)
+                }
+            }
+        }
+
+        // SFTP cannot change user after login: say so when the terminal did (`sudo su func`).
+        // The text takes the full width (the side dock is narrow), the buttons go below it.
+        Rectangle {
+            id: userSwitchMessage
+
+            readonly property var u: filesRoot.userSwitch
+            readonly property bool tracked: u !== null && u.pid === filesRoot.trackedShellPid
+            readonly property alias text: userSwitchLabel.text
+            readonly property alias deniedText: userSwitchDenied.text
+
+            objectName: "filesUserSwitch"
+            Layout.fillWidth: true
+            implicitHeight: userSwitchBox.implicitHeight + 12
+            visible: u !== null && !filesRoot.localMode && filesRoot.files.terminalUser !== filesRoot.dismissedUserSwitch
+            color: Kirigami.Theme.neutralBackgroundColor
+            border.color: Kirigami.Theme.neutralTextColor
+            border.width: 1
+            radius: 3
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: userSwitchLabel.text + " " + userSwitchDenied.text
+
+            ColumnLayout {
+                id: userSwitchBox
+
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Kirigami.Icon {
+                        source: "dialog-warning"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        Layout.alignment: Qt.AlignTop
+                    }
+                    QQC2.Label {
+                        id: userSwitchLabel
+
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: {
+                            const u = userSwitchMessage.u;
+                            if (u === null)
+                                return "";
+                            const note = userSwitchMessage.tracked ? qsTr("Following its folder where %1 may go.").arg(u.login) : u.snippet ? "" : qsTr("Following its folder needs a bash or zsh prompt.");
+                            return qsTr("The terminal runs as %1; Files still works as %2 (SFTP cannot switch users).").arg(u.user).arg(u.login) + (note ? " " + note : "");
+                        }
+                    }
+                }
+                // A folder the terminal went to but the login user cannot open (`cd ~` as func).
+                RowLayout {
+                    objectName: "filesUserSwitchDenied"
+                    Layout.fillWidth: true
+                    visible: userSwitchDenied.text !== ""
+                    spacing: 6
+
+                    Kirigami.Icon {
+                        source: "folder-locked"
+                        color: Kirigami.Theme.negativeTextColor
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        Layout.alignment: Qt.AlignTop
+                    }
+                    QQC2.Label {
+                        id: userSwitchDenied
+
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: filesRoot.files.listingError
+                    }
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 2
+
+                    QQC2.Button {
+                        objectName: "filesUserSwitchFollow"
+                        visible: userSwitchMessage.u !== null && userSwitchMessage.u.snippet && !userSwitchMessage.tracked
+                        text: qsTr("Follow its folder")
+                        icon.name: "folder-sync"
+                        QQC2.ToolTip.text: qsTr("Types a one-line prompt hook into the terminal (clearing the line being typed), so the shell reports its folder")
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        onClicked: filesRoot.shellTrackingRequested()
+                    }
+                    QQC2.Button {
+                        text: qsTr("Dismiss")
+                        onClicked: filesRoot.dismissedUserSwitch = filesRoot.files.terminalUser
+                    }
                 }
             }
         }

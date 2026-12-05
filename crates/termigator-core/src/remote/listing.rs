@@ -300,6 +300,17 @@ impl RemoteOps<'_> {
         self.exec_sh(&script)
     }
 
+    /// The process listing [`crate::remote::terminal_user::parse_probe`] reads. Only over the
+    /// terminal's shared connection: a probe follows every command typed, and without
+    /// ControlMaster (turned off, Windows) each would be a fresh login in the server's auth log.
+    pub fn user_probe_argv(&self) -> Result<Argv, String> {
+        let argv = self.exec_sh(crate::remote::terminal_user::PROBE_SCRIPT)?;
+        if !argv.iter().any(|a| a.starts_with(b"ControlPath=")) {
+            return Err("No shared connection to probe through.".to_owned());
+        }
+        Ok(argv)
+    }
+
     fn exec_sh(&self, script: &[u8]) -> Result<Argv, String> {
         self.exec_argv(&[b"exec sh -c ".as_slice(), &quote_bytes(script)].concat())
     }

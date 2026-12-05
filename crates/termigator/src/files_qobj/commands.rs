@@ -2,6 +2,7 @@
 //! completion, navigation, transfer queueing, operations and Edit.
 
 use super::*;
+use termigator_core::remote::terminal_user::{TerminalUser, parse_probe};
 
 impl qobject::FilesCore {
     // ---- state helpers
@@ -202,11 +203,27 @@ impl qobject::FilesCore {
                 // PowerShell as the SSH shell); try its listing before giving up.
                 self.probe_windows(path.to_vec(), rc, err.to_vec());
             } else {
-                self.say(&format!("Listing failed: {}", err_text(err, rc)));
+                let mut text = format!("Listing failed: {}", err_text(err, rc));
+                // After `sudo su func` the terminal can go where the login user cannot.
+                if let Ok(u) = serde_json::from_str::<J>(&self.terminal_user.to_string()) {
+                    let login = u["login"].as_str().unwrap_or("the login user");
+                    text.push_str(&format!(
+                        " — Files works as {login}, not as {}.",
+                        u["user"].as_str().unwrap_or("the terminal's user")
+                    ));
+                    let note = format!(
+                        "Files (as {login}) cannot open {} — it stays in {}.",
+                        display_name(path),
+                        display_name(self.panel.cwd())
+                    );
+                    self.as_mut().set_listing_error(qs(&note));
+                }
+                self.say(&text);
             }
             return;
         }
         self.as_mut().set_auth_required(false);
+        self.as_mut().set_listing_error(QString::default());
         match parse_ls_output(out) {
             Err(text) => self.say(&text),
             Ok((cwd, entries)) => {
@@ -395,12 +412,23 @@ impl qobject::FilesCore {
     /// `stat`s `remote` on `conn` in the background (not the panel's command: the edit
     /// may belong to another host); the answer goes to [`Self::side_stat_done`]. Anything that
     /// keeps the stat from running counts as "unknown", which never blocks a save.
-    pub(super) fn side_stat(mut self: Pin<&mut Self>, conn: Value, remote: &[u8], what: SideStat) {
+    pub(super) fn side_stat(self: Pin<&mut Self>, conn: Value, remote: &[u8], what: SideStat) {
+        self.side_command(conn, |o| o.stat_argv(remote), what);
+    }
+
+    /// Runs `build_argv`'s command on `conn` beside the panel's own (it stays free for clicks);
+    /// the answer goes to [`Self::side_stat_done`].
+    pub(super) fn side_command(
+        mut self: Pin<&mut Self>,
+        conn: Value,
+        build_argv: impl FnOnce(&RemoteOps<'_>) -> Result<Argv, String>,
+        what: SideStat,
+    ) {
         let token = self.next_token + 1;
         self.as_mut().rust_mut().next_token = token;
         self.as_mut().rust_mut().side_pending.insert(token, what);
         let started = command_env(&conn, &self.host_label())
-            .and_then(|env| Ok((env, build(&conn, |o| o.stat_argv(remote))?)))
+            .and_then(|env| Ok((env, build(&conn, build_argv)?)))
             .and_then(|(env, argv)| {
                 let mut cmd = Command::new(
                     argv.iter()
@@ -438,6 +466,7 @@ impl qobject::FilesCore {
         let now = Some(String::from_utf8_lossy(&out).trim().to_owned())
             .filter(|t| rc == 0 && !t.is_empty());
         match what {
+            SideStat::UserProbe { root, host } => self.user_probe_done(root, &host, rc, &out),
             SideStat::Base(local) => match now {
                 Some(n) => {
                     self.as_mut().rust_mut().edit_base.insert(local, n);
@@ -467,6 +496,33 @@ impl qobject::FilesCore {
                 }
             }
         }
+    }
+
+    /// The answer to [`qobject::FilesCore::probe_terminal_user`]; one for a host the panel left
+    /// is dropped.
+    fn user_probe_done(mut self: Pin<&mut Self>, root: u32, host: &str, rc: i32, out: &[u8]) {
+        if self.panel.conn().map(host_key).as_deref() != Some(host) {
+            return;
+        }
+        let found = (rc == 0)
+            .then(|| parse_probe(out, root))
+            .flatten()
+            .filter(TerminalUser::switched);
+        let json = found.map_or_else(String::new, |t| {
+            json!({
+                "user": t.user,
+                "login": t.login,
+                "pid": t.pid,
+                "root": root,
+                "snippet": t.takes_snippet(),
+            })
+            .to_string()
+        });
+        if json.is_empty() {
+            self.as_mut().set_listing_error(QString::default()); // back to the login user
+        }
+        self.as_mut().set_terminal_user(qs(&json));
+        self.as_mut().terminal_user_probed();
     }
 
     /// Queues the upload of a saved working copy.

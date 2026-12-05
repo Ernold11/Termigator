@@ -5,6 +5,9 @@
 # A command given to ssh makes sshd skip the MOTD and "Last login", which only an interactive login
 # prints: show them here, as sshd would (not with ~/.hushlogin, not without a terminal). A local
 # start (WSL) sets ERN_NO_MOTD: no login happened there.
+# $$ is the `sh` the login shell starts under: the Files panel walks the processes below it to see
+# who runs the terminal after `sudo su` (`remote::terminal_user`). A private OSC, ignored on screen.
+[ -t 1 ] && printf '\033]1337;TermigatorPid=%s\007' "$$"
 if [ -z "${ERN_NO_MOTD:-}" ] && [ -t 1 ] && [ ! -e "${HOME:-/}/.hushlogin" ]; then
   ern_prev=""
   for ern_f in /run/motd.dynamic /etc/motd; do
