@@ -30,7 +30,7 @@ qt-build-utils = "=0.10.0"
 
 # Windows: DPAPI (CryptProtectData) for the password in the .rdp file mstsc opens (rdp_windows.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_JobObjects"] }
 
 # Windows: the app icon as a resource of termigator.exe (Explorer, Start menu and desktop shortcuts).
 [target.'cfg(windows)'.build-dependencies]
