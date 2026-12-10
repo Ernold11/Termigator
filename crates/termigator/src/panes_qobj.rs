@@ -21,7 +21,7 @@ use termigator_core::config::model::{
     section, strip_space, terminal_mode_for_entry, truthy, value_str,
 };
 use termigator_core::credentials::reveal_with_credential;
-use termigator_core::hosttree::{entry_label, touch_recent};
+use termigator_core::hosttree::{entry_label, touch_recent, with_effective_environment};
 use termigator_core::panes::{
     Dock, Location, Orientation, Panes, RestoreSource, RestoreTab, TabId, TabRecord, hit_zone,
     restore,

@@ -499,7 +499,7 @@ pub fn quick_plan(cfg: &Value, text: &str) -> Quick {
             .iter()
             .find(|c| matches!(c, Value::Map(_)) && casefold(&entry_label(c)) == want);
         if let Some(c) = hit {
-            return Quick::Entry(c.clone());
+            return Quick::Entry(with_effective_environment(cfg, c));
         }
     }
     let t = match parse_quick_ssh_target(target) {

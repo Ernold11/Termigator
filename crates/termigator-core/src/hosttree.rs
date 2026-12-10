@@ -812,6 +812,20 @@ pub fn effective_environment(cfg: &Value, c: &Value) -> String {
     }
 }
 
+/// The entry as it is opened: with its effective environment (its folder's, when it has none of
+/// its own) written in, so the tab shows the same colour as the tree.
+pub fn with_effective_environment(cfg: &Value, c: &Value) -> Value {
+    let mut v = c.clone();
+    let env = effective_environment(cfg, &v);
+    if !env.is_empty()
+        && environment_of(&v).is_empty()
+        && let Value::Map(pairs) = &mut v
+    {
+        pairs.push((Value::Str("environment".into()), Value::Str(env)));
+    }
+    v
+}
+
 fn connection_matches(needle: &str, c: &Value, label: &str, err: Option<&str>, env: &str) -> bool {
     let host = text(c, "host");
     let user = text(c, "user");

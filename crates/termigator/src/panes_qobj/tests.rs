@@ -408,6 +408,26 @@ fn quick_connect_and_reopen() {
     assert!(!reopen_locked(&vaulted, &telnet, None));
 }
 
+/// Quick connect opens with the entry's effective environment, including its folder's.
+#[test]
+fn quick_connect_folder_environment() {
+    let c = cfg(
+        "group_environments: {Prod: production}\nconnections: [{label: web, host: w, group: Prod}, {label: db, host: d, group: Prod, environment: test}]\n",
+    );
+    assert_eq!(
+        quick_plan(&c, "web"),
+        Quick::Entry(entry(
+            "{label: web, host: w, group: Prod, environment: production}"
+        ))
+    );
+    assert_eq!(
+        quick_plan(&c, "db"),
+        Quick::Entry(entry(
+            "{label: db, host: d, group: Prod, environment: test}"
+        ))
+    );
+}
+
 /// An entry using a named credential whose password is sealed: the tab gets the credential's
 /// password (it failed with "Cannot decrypt the saved password" while the vault was unlocked).
 #[test]

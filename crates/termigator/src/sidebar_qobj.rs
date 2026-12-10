@@ -1094,15 +1094,9 @@ impl qobject::HostListModel {
         };
         with_app(|app| {
             entry_at(&app.cfg, e).map(|v| {
-                let mut v = v.clone();
-                let env = hosttree::effective_environment(&app.cfg, &v);
-                if !env.is_empty()
-                    && hosttree::environment_of(&v).is_empty()
-                    && let Value::Map(pairs) = &mut v
-                {
-                    pairs.push((Value::Str("environment".into()), Value::Str(env)));
-                }
-                qs(&v.to_json().to_string())
+                qs(&hosttree::with_effective_environment(&app.cfg, v)
+                    .to_json()
+                    .to_string())
             })
         })
         .unwrap_or_default()
