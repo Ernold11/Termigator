@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Quick connect (Ctrl+Shift+T, File → Connect to…) opens a saved entry with the label it inherits from its
+  folder, so the tab has the label's colour ([#11](https://github.com/Ernold11/Termigator/issues/11)).
+- Windows: the SSH keys window shows the keys' fingerprints again and names the key file instead of its
+  whole path.
+- macOS: Files notices a user switch in an SSH tab (the process list also covers processes without a
+  terminal).
+
+### Changed
+
+- Dependencies: zip 9.9, minisign-verify 0.3, windows-sys 0.101.
+
 ## [0.9.0] - 2026-12-05
 
 ### Added
