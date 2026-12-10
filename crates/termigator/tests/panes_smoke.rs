@@ -13,11 +13,24 @@ use termigator_core::config::model::value_str;
 // cxx-qt's generated C++ is linked into this test too; it needs the library's Rust half.
 use termigator as _;
 
-const CONFIG: &str = "window:\n  session_restore: true\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  \
+// new_tab_picker: off, as on Linux (Windows defaults to the picker for File → New tab).
+const CONFIG: &str = "window:\n  session_restore: true\n  new_tab_picker: false\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  \
                       height: 700\n";
-const STRESS_CONFIG: &str =
-    "window:\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n";
+const STRESS_CONFIG: &str = "window:\n  new_tab_picker: false\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n";
 const CHECK: &str = "--smoke-check=panes/PanesSmoke.qml";
+
+/// On Windows the window is fitted to the screen (ShellWindow.qml), and offscreen's default
+/// screen is 800 px wide: the layout needs the configured 1000, so give it a larger screen.
+fn launch(name: &str, config: &str, args: &[&str]) -> common::Launched {
+    if cfg!(windows) {
+        let platform = common::offscreen_config(
+            "offscreen-wide.json",
+            r#"{"screens": [{"name": "wide", "x": 0, "y": 0, "width": 1920, "height": 1080}]}"#,
+        );
+        return common::launch_env(name, config, args, &[("QT_QPA_PLATFORM", &platform)]);
+    }
+    common::launch(name, config, args)
+}
 
 /// The titles of a snapshot's tab list.
 fn titles(tabs: Option<&Value>) -> Vec<String> {
@@ -32,7 +45,7 @@ fn titles(tabs: Option<&Value>) -> Vec<String> {
 
 #[test]
 fn panes_tabs_detach_and_restore_offscreen() {
-    let mut run = common::launch("u3-panes", CONFIG, &[CHECK]);
+    let mut run = launch("u3-panes", CONFIG, &[CHECK]);
     // The scenario moves ~20 tabs between two windows; on a loaded machine it can pass 60 s
     // (the check itself has a 10 s per-step watchdog), so give the process room.
     let status = run.wait(120, |_| {});
@@ -80,7 +93,7 @@ fn panes_tabs_detach_and_restore_offscreen() {
     };
     assert_eq!(sizes.len(), 2);
 
-    let mut again = common::launch("u3-restore", &saved, &[CHECK, "--u3-restore"]);
+    let mut again = launch("u3-restore", &saved, &[CHECK, "--u3-restore"]);
     let status = again.wait(120, |_| {});
     assert!(status.success(), "exit {status}, stderr:\n{}", again.log());
 }
@@ -88,7 +101,7 @@ fn panes_tabs_detach_and_restore_offscreen() {
 /// Docking tabs onto every side of random panes, 150 times: the app must not crash.
 #[test]
 fn many_docks_do_not_crash() {
-    let mut run = common::launch("u3-stress", STRESS_CONFIG, &[CHECK, "--u3-stress"]);
+    let mut run = launch("u3-stress", STRESS_CONFIG, &[CHECK, "--u3-stress"]);
     let status = run.wait(120, |_| {});
     let log = run.log();
     assert!(status.success(), "exit {status}, stderr:\n{log}");

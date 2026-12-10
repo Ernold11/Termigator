@@ -95,7 +95,7 @@ Item {
     // The window's content item gets its size only once the window is exposed.
     function shot(name) {
         const win = dlg;
-        const path = shell.controller.smokeTestShot.replace(/[^/]*$/, name + ".png");
+        const path = shell.controller.smokeTestShot.replace(/[^/\\]*$/, name + ".png");
         let state = 0;
         return () => {
             if (state === 0 && win.contentItem.width >= 1) {
@@ -174,8 +174,9 @@ Item {
             }, "unknown key");
         },
         // The jump host's own key: shown on the Forwarding tab, checked, kept and cleared.
+        // (The key sits beside the screenshot's folder; Windows paths use \.)
         () => {
-            const key = shell.controller.smokeTestShot.replace(/[^/]*\/[^/]*$/, "termigator-u5-editors-keys/jump_key");
+            const key = shell.controller.smokeTestShot.replace(/[^/\\]*[/\\][^/\\]*$/, "termigator-u5-editors-keys/jump_key");
             open("ssh", JSON.stringify({
                 "label": "x",
                 "host": "h",
@@ -210,7 +211,7 @@ Item {
             return shot("ssh-forwarding-low");
         },
         () => {
-            const key = shell.controller.smokeTestShot.replace(/[^/]*\/[^/]*$/, "termigator-u5-editors-keys/jump_key");
+            const key = shell.controller.smokeTestShot.replace(/[^/\\]*[/\\][^/\\]*$/, "termigator-u5-editors-keys/jump_key");
             const jk = all(dlg.contentItem, i => i.objectName === "jumpKey")[0];
             const problem = all(jk, i => i.objectName === "keyProblem")[0];
             same(problem.text, "", "jump key warning");

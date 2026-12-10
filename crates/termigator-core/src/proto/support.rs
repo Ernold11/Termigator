@@ -132,8 +132,11 @@ mod tests {
     fn windows_greys_serial_and_missing_clients() {
         let none = |_: &str| false;
         assert!(kind_unavailable("serial", true, &Value::Null, &none).is_some());
-        let vnc = kind_unavailable("vnc", true, &Value::Null, &none).expect("vnc");
-        assert!(vnc.contains("https://tigervnc.org/"), "{vnc}");
+        // On Windows the install folders are searched too, so a viewer installed there counts.
+        if !windows_viewer(&none) {
+            let vnc = kind_unavailable("vnc", true, &Value::Null, &none).expect("vnc");
+            assert!(vnc.contains("https://tigervnc.org/"), "{vnc}");
+        }
         assert!(kind_unavailable("telnet", true, &Value::Null, &none).is_some());
         for kind in ["ssh", "rdp", "favorite"] {
             assert_eq!(

@@ -12,6 +12,10 @@ Item {
     id: check
 
     required property var shell
+    // Windows runs a tab's line as argv, with no sh: a quiet long command and a shell there.
+    readonly property string idle: Qt.platform.os === "windows" ? "cmd /d /c pause>nul" : "sleep 300"
+    readonly property string quick: Qt.platform.os === "windows" ? "cmd /d /c exit 0" : "true"
+    readonly property string shellLine: Qt.platform.os === "windows" ? "cmd /d" : "exec bash -i"
     readonly property bool restoreRun: Qt.application.arguments.indexOf("--u3-restore") >= 0
     readonly property bool stressRun: Qt.application.arguments.indexOf("--u3-stress") >= 0
     property var area: null
@@ -167,15 +171,15 @@ Item {
         },
         // _open_inner: embedded tabs in the active pane; a blank command is refused.
         () => {
-            shell.openInner("sleep 300", "alpha", "embedded", "");
-            shell.openInner("exec bash -i", longTitle, "", JSON.stringify({
+            shell.openInner(check.idle, "alpha", "embedded", "");
+            shell.openInner(check.shellLine, longTitle, "", JSON.stringify({
                 "X": "1"
             }));
             const t = area.activeTab;
             expect(t.text === longTitle.slice(0, 31) + "…" && t.title === longTitle, "short text " + t.text);
             expect(shell.title === t.text + " — Termigator", "title " + shell.title);
             expect(shell.liveSessions === 2, "live " + shell.liveSessions);
-            expect(t.extraEnv.X === "1" && t.inner === "exec bash -i", "env / inner");
+            expect(t.extraEnv.X === "1" && t.inner === check.shellLine, "env / inner");
             expect(titles(panes()[0]) === "alpha|" + longTitle, "tabs " + titles(panes()[0]));
             shell.openInner("   ", "x", "embedded", "");
             expect(area.messageBox.text === "No command for this entry.", area.messageBox.text);
@@ -367,15 +371,15 @@ Item {
             pick.close();
             shell.openConnection(JSON.stringify({
                 "label": "fav",
-                "command": " top ",
+                "command": " " + check.quick + " ",
                 "terminal": "embedded"
             }));
-            expect(area.activeTab.title === "fav" && area.activeTab.inner === "top" && area.activeTab.conn === null, "favorite");
+            expect(area.activeTab.title === "fav" && area.activeTab.inner === check.quick && area.activeTab.conn === null, "favorite");
             area.closeTab(area.activeTab);
             // A tab's own question before it closes (file transfers).
             const tmp = area.addTab({
                 "title": "tmp",
-                "inner": "true"
+                "inner": check.quick
             });
             tmp.closeQuestion = () => "Stop it?";
             area.closeTab(tmp);
@@ -449,7 +453,7 @@ Item {
             const view = area.paneViews[area.activePane];
             const tab = area.addTab({
                 "title": "clk",
-                "inner": "true"
+                "inner": check.quick
             });
             const btn = tabButton(view, tab);
             expect(btn !== null, "tab button found");
@@ -478,7 +482,7 @@ Item {
             shell.requestActivate();
             const tab = area.addTab({
                 "title": "dw",
-                "inner": "sleep 300"
+                "inner": check.idle
             });
             tab.closing.connect(() => ++check.closings);
             check.closings = 0;
@@ -502,7 +506,7 @@ Item {
             expect(area.paneCount === 2 && titles(left) === "Local shell|gamma|web", "before drag " + titles(left));
             area.addTab({
                 "title": "d1",
-                "inner": "true"
+                "inner": check.quick
             }, {
                 "pane": right.paneId
             });
@@ -628,7 +632,7 @@ Item {
         if (i % 5 === 0)
             area.addTab({
                 "title": "s" + i,
-                "inner": "true"
+                "inner": check.quick
             }, {
                 "pane": ps[rnd(ps.length)].paneId
             });
@@ -650,7 +654,7 @@ Item {
             expect(windowsList().length === 1 && titles(win.view) === "gamma", "window before stage 3 " + titles(win.view));
             area.addTab({
                 "title": "w2",
-                "inner": "true"
+                "inner": check.quick
             }, {
                 "window": win.windowId
             });

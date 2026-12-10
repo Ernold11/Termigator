@@ -399,7 +399,8 @@ Item {
             expect(snapshot() === before, "keys acted in the search field:\n" + before + "\n" + snapshot());
             expect(panel.search.activeFocus, "the search lost the focus");
             // A terminal: a local tab with `cat`.
-            shell.openInner("exec cat", "keys", "embedded", "");
+            // Windows runs the line as argv, with no sh: findstr echoes lines like cat.
+            shell.openInner(Qt.platform.os === "windows" ? "findstr ^" : "exec cat", "keys", "embedded", "");
         },
         () => {
             area = find("panesArea", shell.contentItem);
@@ -424,8 +425,13 @@ Item {
                 return false;
             expect(snapshot() === before, "keys acted on the tree from the terminal:\n" + before + "\n" + snapshot());
             expect(area.terminalHost.viewFor(tab).term.activeFocus, "the terminal lost the focus");
-            // Ctrl+D ends cat, so the session closes by itself.
-            press(Qt.Key_D, Qt.ControlModifier, "\x04");
+            // End of input ends cat (Ctrl+D) or findstr (Ctrl+Z, Enter), so the session closes by itself.
+            if (Qt.platform.os === "windows") {
+                press(Qt.Key_Z, Qt.ControlModifier, "\x1a");
+                press(Qt.Key_Return, 0, "\r");
+            } else {
+                press(Qt.Key_D, Qt.ControlModifier, "\x04");
+            }
         },
         () => {
             if (tab.live)

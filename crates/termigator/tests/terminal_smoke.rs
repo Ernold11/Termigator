@@ -3,6 +3,8 @@
 //! commands, the session log and the recording, the "Session stopped" overlay with R and Enter,
 //! auto-reconnect, bell / activity marks, MultiExec, settings applied to open tabs. This side reads
 //! what the check wrote to disk and what the config became.
+// The sessions are sh scripts (trap, stty, printf); Windows' feed mode is run on Unix too.
+#![cfg(unix)]
 
 mod common;
 

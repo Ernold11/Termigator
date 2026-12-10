@@ -138,7 +138,7 @@ Item {
             expect(panel.hosts.status === "5 entries · 2 folder(s)", "status " + panel.hosts.status);
             expect(shell.listSummary === panel.hosts.status, "summary " + shell.listSummary);
             const top = panel.list.itemAtIndex(rowOf("top"));
-            expect(top.badge === "ext" && top.subtitle === "htop", "favorite row " + top.badge + " " + top.subtitle);
+            expect(top.badge === (Qt.platform.os === "windows" ? "" : "ext") && top.subtitle === "htop", "favorite row " + top.badge + " " + top.subtitle);
             const broken = panel.list.itemAtIndex(rowOf("broken"));
             expect(broken.error && broken.iconName === "dialog-warning", "error row");
             expect(broken.tooltip.endsWith("SSH gateway 'gone' is not a saved SSH entry."), broken.tooltip);
@@ -243,9 +243,10 @@ Item {
         },
         // The menus of the list context menu: texts and order.
         () => {
-            const empty = menuAt(-1);
+            // Hints such as " (no telnet client)" depend on the machine, not on the menu.
+            const empty = menuAt(-1).replace(/ \([^)]*\)/g, "");
             expect(empty === "!Add SSH connection…|!Add RDP connection…|!Add VNC connection…|!Add Telnet connection…|!Add serial connection…|!Add favorite command…|-|New folder…|!Paste|-|Sort>", "empty menu " + empty);
-            const folder = menuAt(0);
+            const folder = menuAt(0).replace(/ \([^)]*\)/g, "");
             expect(folder === "Expand|-|!Add SSH connection here…|!Add RDP connection here…|!Add VNC connection here…|!Add Telnet connection here…|!Add serial connection here…|!Add favorite command here…|-|New subfolder…|Label>|Rename folder|Move folder to…|-|Cut|Copy|!Paste|-|Move up|Move down|Sort>|-|Delete folder…", "folder menu " + folder);
             const fav = menuAt(rowOf("top"));
             expect(fav === "!Connect / Run|-|!Edit…|Rename|Duplicate entry|Move to folder…|-|Cut|Copy|!Paste|-|Move up|Move down|Sort>|-|Delete…", "favorite menu " + fav);

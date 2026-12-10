@@ -121,7 +121,7 @@ Item {
             dlg.pageList.currentIndex = 0;
             expect(!dlg.applyButton.enabled && !dlg.dirty, "Apply enabled before an edit");
             expect(find("font_size").value === 0, "font size " + find("font_size").value);
-            expect(find("font_size").textFromValue(0, Qt.locale()) === "Konsole's default", "special text");
+            expect(find("font_size").textFromValue(0, Qt.locale()) === (Qt.platform.os === "windows" ? "Default (11 pt)" : "Konsole's default"), "special text");
             expect(find("embedded_pyte_history").value === 10000, "history " + find("embedded_pyte_history").value);
             expect(find("color_scheme").model.indexOf("Solarized") > 0, "built-in schemes: " + find("color_scheme").model);
             expect(find("font_family").editText === "" && find("color_scheme").editText === "", "free-text combos not empty");

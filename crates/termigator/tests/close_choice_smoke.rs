@@ -7,7 +7,11 @@ mod common;
 
 use termigator as _;
 
+#[cfg(unix)]
 const SHELL: &str = "launch: {shell_executable: /bin/sh}\n";
+// File → New tab opens the picker by default on Windows; the check wants the shell itself.
+#[cfg(windows)]
+const SHELL: &str = "launch: {shell: cmd}\nwindow: {new_tab_picker: false}\n";
 
 fn run(name: &str, config: &str, args: &[&str]) -> (String, String) {
     let mut run = common::launch(name, config, args);

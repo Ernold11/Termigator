@@ -1,6 +1,8 @@
 //! `window.follow_konsole` offscreen (`qml/shell/FollowSmoke.qml`): a stub `xdotool` first in
 //! `PATH` reports a terminal window; the Termigator window must move under it, and must not move
 //! (nor start the timer) when the key is off.
+// xdotool is X11 only and the stub is a /bin/sh script.
+#![cfg(unix)]
 
 mod common;
 

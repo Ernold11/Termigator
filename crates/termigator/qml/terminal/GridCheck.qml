@@ -40,7 +40,8 @@ Item {
         if (!area)
             return false;
         if (!tab) {
-            shell.openInner("exec cat", "grid", "embedded", "");
+            // A quiet session that lives on: Windows runs the line as argv, with no sh.
+            shell.openInner(Qt.platform.os === "windows" ? "cmd /d /c pause>nul" : "exec cat", "grid", "embedded", "");
             tab = area.activeTab;
             return false;
         }

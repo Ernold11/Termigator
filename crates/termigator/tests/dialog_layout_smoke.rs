@@ -56,14 +56,10 @@ fn dialogs_keep_their_buttons_below_the_content_in_the_dark_theme() {
 
 #[test]
 fn dialogs_fit_a_small_screen() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    let screen = dir.join("layout-screen-900x600.json");
-    std::fs::write(
-        &screen,
+    let platform = common::offscreen_config(
+        "layout-screen-900x600.json",
         r#"{"screens": [{"name": "small", "x": 0, "y": 0, "width": 900, "height": 600,
             "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]}"#,
-    )
-    .expect("screen config");
-    let platform = format!("offscreen:configfile={}", screen.display());
+    );
     check("layout-small", "", &[("QT_QPA_PLATFORM", &platform)]);
 }

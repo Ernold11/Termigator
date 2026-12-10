@@ -5,11 +5,17 @@ mod common;
 
 const LATEST: &str = r#"{"tag_name": "v9.9.9", "html_url": "https://github.com/Ernold11/Termigator/releases/tag/v9.9.9", "draft": false, "prerelease": false}"#;
 
+/// `file:///C:/dir/x` on Windows (`file://C:\dir\x` is no URL), `file:///dir/x` elsewhere.
+fn file_url(path: &Path) -> String {
+    let p = path.display().to_string().replace('\\', "/");
+    format!("file://{}{p}", if p.starts_with('/') { "" } else { "/" })
+}
+
 fn run(name: &str, config_yaml: &str) -> (String, std::path::PathBuf) {
     let file =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-latest.json"));
     std::fs::write(&file, LATEST).expect("latest.json");
-    let url = format!("file://{}", file.display());
+    let url = file_url(&file);
     let mut run = common::launch_env(
         name,
         config_yaml,
@@ -169,7 +175,7 @@ fn release(name: &str, base: Option<&str>, tamper: bool) -> PathBuf {
         files.join(format!("{SETUP}.minisig")),
     )
     .expect("signature copy");
-    let base = base.map_or_else(|| format!("file://{}", files.display()), str::to_owned);
+    let base = base.map_or_else(|| file_url(&files), str::to_owned);
     let latest = format!(
         r#"{{"tag_name": "v9.9.9", "html_url": "https://github.com/Ernold11/Termigator/releases/tag/v9.9.9",
             "draft": false, "prerelease": false, "body": "Added:\n- Signed updates",
@@ -184,7 +190,7 @@ fn release(name: &str, base: Option<&str>, tamper: bool) -> PathBuf {
 }
 
 fn run_case(name: &str, case: &str, rel: &Path) -> common::Launched {
-    let url = format!("file://{}", rel.join("latest.json").display());
+    let url = file_url(&rel.join("latest.json"));
     let key = fixtures().join("test-key.pub");
     common::launch_env(
         name,
@@ -201,7 +207,11 @@ fn run_case(name: &str, case: &str, rel: &Path) -> common::Launched {
                 &rel.join("inst").to_string_lossy(),
             ),
             ("TERMIGATOR_UPDATE_TEST_KEY", &key.to_string_lossy()),
+            // The download folder: TMPDIR on Unix, TMP / TEMP on Windows (one per case, as the
+            // cases run side by side).
             ("TMPDIR", &rel.join("tmp").to_string_lossy()),
+            ("TMP", &rel.join("tmp").to_string_lossy()),
+            ("TEMP", &rel.join("tmp").to_string_lossy()),
             (
                 "TERMIGATOR_STUB_INSTALLER_OUT",
                 &rel.join("installer-args.txt").to_string_lossy(),
@@ -217,21 +227,14 @@ fn finish(run: &mut common::Launched) -> String {
     log
 }
 
-#[test]
-fn update_now_downloads_verifies_and_hands_over_to_the_installer() {
-    let rel = release("install", None, false);
-    let mut run = run_case("update-install", "install", &rel);
-    let pid = run.child.id();
-    let log = finish(&mut run);
-    assert!(log.contains("update: install ok"), "{log}");
-    // The stand-in installer ran after the app had quit, with the update's command line.
+/// The stand-in installer ran after the app had quit, with the update's command line.
+fn installer_ran_with_the_update_arguments(rel: &Path, tmp: &Path, pid: u32) {
     let args_file = rel.join("installer-args.txt");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !args_file.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let args = std::fs::read_to_string(&args_file).expect("installer did not run");
-    let tmp = rel.join("tmp").join("termigator-update");
     let expected = [
         "/SILENT".to_owned(),
         "/SP-".to_owned(),
@@ -244,6 +247,21 @@ fn update_now_downloads_verifies_and_hands_over_to_the_installer() {
         "/RELAUNCH=1".to_owned(),
     ];
     assert_eq!(args.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn update_now_downloads_verifies_and_hands_over_to_the_installer() {
+    let rel = release("install", None, false);
+    let mut run = run_case("update-install", "install", &rel);
+    let pid = run.child.id();
+    let log = finish(&mut run);
+    assert!(log.contains("update: install ok"), "{log}");
+    let tmp = rel.join("tmp").join("termigator-update");
+    // The stand-in installer is a sh script (signed with a test key not kept here), so Windows
+    // cannot start it; the real update is tried on Windows for each release.
+    if cfg!(unix) {
+        installer_ran_with_the_update_arguments(&rel, &tmp, pid);
+    }
     // Downloaded into the update folder, verified, kept until the next start.
     assert!(tmp.join(SETUP).is_file());
     // The next start learns how it ended; the user's settings are where they were.

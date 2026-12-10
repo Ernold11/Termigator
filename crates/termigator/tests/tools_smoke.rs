@@ -3,6 +3,8 @@
 //! tunnel, or exits with ssh's own words when the forward is `fail:1`. Afterwards: what ended up
 //! in `config.yaml`, which keys the stub was given, and that no stub process outlived the
 //! application.
+// The stub ssh is a /bin/sh script.
+#![cfg(unix)]
 
 mod common;
 

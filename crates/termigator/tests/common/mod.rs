@@ -134,3 +134,18 @@ pub fn run_check(name: &str, config_yaml: &str, check: &str) -> String {
     assert!(status.success(), "exit {status}, stderr:\n{log}");
     log
 }
+
+/// `QT_QPA_PLATFORM` for offscreen with Qt's offscreen config `json` (e.g. its screens), written
+/// to the target dir as `file`.
+pub fn offscreen_config(file: &str, json: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(file);
+    fs::write(&path, json).expect("offscreen config");
+    let path = path.display().to_string();
+    // shortcut: on Windows the drive is dropped (its ':' would split the platform spec), so the
+    // test must run from the target dir's drive; pass a relative path if that ever differs.
+    let path = match path.split_once(':') {
+        Some((_, rest)) if cfg!(windows) => rest,
+        _ => &path,
+    };
+    format!("offscreen:configfile={path}")
+}

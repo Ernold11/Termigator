@@ -344,7 +344,7 @@ Item {
         },
         () => {
             const c = commands[0];
-            expect(commands.length === 1 && c.title === "ssh-add: id_ed25519" && c.inner.startsWith("ssh-add ") && c.inner.endsWith("/id_ed25519") && c.mode === "embedded", "ssh-add command " + JSON.stringify(commands));
+            expect(commands.length === 1 && c.title === "ssh-add: id_ed25519" && c.inner.startsWith("ssh-add ") && /[\\/]id_ed25519'?$/.test(c.inner) && c.mode === "embedded", "ssh-add command " + JSON.stringify(commands));
             host.sshKeys.generateButton.click();
         },
         // Generate: an existing name is refused, a free one runs ssh-keygen in a tab.
@@ -352,10 +352,10 @@ Item {
             const g = host.lastGenerate;
             const k = host.sshKeys;
             expect(g !== null && g.visible, "generate dialog");
-            expect(g.pathField.text.endsWith("/id_ed25519_2") && g.commentField.text.indexOf("@") > 0, "defaults " + g.pathField.text);
+            expect(/[\\/]id_ed25519_2$/.test(g.pathField.text) && g.commentField.text.indexOf("@") > 0, "defaults " + g.pathField.text);
             g.typeCombo.currentIndex = 1;
             g.typeCombo.activated(1);
-            expect(g.pathField.text.endsWith("/id_rsa"), "path for rsa " + g.pathField.text);
+            expect(/[\\/]id_rsa$/.test(g.pathField.text), "path for rsa " + g.pathField.text);
             g.pathField.text = k.keys[0].path;
             enter(g);
         },

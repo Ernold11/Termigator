@@ -53,10 +53,15 @@ Item {
         b.clicked();
     }
 
+    // Windows cannot start the stand-in installer (a script), so the app comes back as asked
+    // (--restore-session); that run only quits, or it would update again without end.
+    readonly property bool restarted: Qt.application.arguments.includes("--restore-session")
+    Component.onCompleted: if (restarted) Qt.exit(0)
+
     Timer {
         interval: 100
         repeat: true
-        running: true
+        running: !check.restarted
         onTriggered: check.tick()
     }
 
