@@ -16,7 +16,7 @@ filedescriptor = "0.8"
 getrandom = "0.4"
 libyaml-safer = "0.3.0"
 # Signature of the Windows update installer (minisign, Ed25519); no dependencies of its own.
-minisign-verify = "0.2"
+minisign-verify = "0.3"
 percent-encoding = "2"
 portable-pty = "0.9"
 quick-xml = "0.42"
