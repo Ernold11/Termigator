@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-10
+
 ### Fixed
 
 - Quick connect (Ctrl+Shift+T, File → Connect to…) opens a saved entry with the label it inherits from its
