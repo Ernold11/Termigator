@@ -66,7 +66,7 @@ VaultDialog {
             return;
         }
         host.copyText(r.text);
-        messageText = qsTr("Public key %1 copied — paste it into authorized_keys or a Git host's SSH key page.").arg(k.pub.split("/").pop());
+        messageText = qsTr("Public key %1 copied — paste it into authorized_keys or a Git host's SSH key page.").arg(k.pub.split(/[\\/]/).pop());
         messageType = Kirigami.MessageType.Positive;
     }
 
@@ -85,7 +85,7 @@ VaultDialog {
             host.message(qsTr("SSH keys"), qsTr("There are no SSH entries to install the key on."), dlg);
             return;
         }
-        const pick = host.openChoice(qsTr("Install key on host"), qsTr("Append %1 to authorized_keys on:").arg(k.pub.split("/").pop()), entries.map(e => e.label), dlg);
+        const pick = host.openChoice(qsTr("Install key on host"), qsTr("Append %1 to authorized_keys on:").arg(k.pub.split(/[\\/]/).pop()), entries.map(e => e.label), dlg);
         pick.accepted.connect(() => {
             const entry = entries[pick.index];
             host.passwordEnv(JSON.stringify(entry.entry), env => {

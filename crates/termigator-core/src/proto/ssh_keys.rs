@@ -81,9 +81,13 @@ pub fn parse_keygen_line(output: &str) -> Option<KeyLine> {
     })
 }
 
-/// A `Command` with only what the ssh tools need from the environment.
+/// A `Command` with only what the ssh tools need from the environment (Windows: all of it, as
+/// its OpenSSH tools exit 255 without a word when the rest is missing).
 fn tool_command(argv: &[&str], vars: &[&str]) -> Command {
     let mut c = Command::new(argv);
+    if cfg!(windows) {
+        c.env = std::env::vars_os().collect();
+    }
     for v in vars {
         if let Some(val) = std::env::var_os(v) {
             c.env.insert(OsString::from(v), val);

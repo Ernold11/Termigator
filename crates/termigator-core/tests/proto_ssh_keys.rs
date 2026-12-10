@@ -11,8 +11,8 @@ use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::proto::install::localized;
 use termigator_core::proto::ssh_keys::{
-    KEY_TYPES, add_to_agent_argv, copy_id_argv, key_needs_passphrase, keygen_argv, list_keys_with,
-    parse_agent_list, parse_keygen_line,
+    KEY_TYPES, add_to_agent_argv, copy_id_argv, key_needs_passphrase, keygen_argv, list_keys,
+    list_keys_with, parse_agent_list, parse_keygen_line,
 };
 
 fn from_golden(v: &J) -> Value {
@@ -257,6 +257,29 @@ fn golden_corpus() {
 
 fn tmp_dir(name: &str) -> Tree {
     Tree::new(&serde_json::json!({ format!("{name}/"): null }))
+}
+
+/// The real `ssh-keygen -l` behind the key list: on Windows OpenSSH's tools exit 255 without the
+/// rest of the environment, so the list stayed empty. Skipped without ssh-keygen.
+#[test]
+fn list_keys_reads_fingerprints_with_the_real_ssh_keygen() {
+    if termigator_core::platform::find_in_path("ssh-keygen").is_none() {
+        return;
+    }
+    let t = tmp_dir("live");
+    let key = t.0.join("live").join("id_ed25519");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "live@test", "-f"])
+        .arg(&key)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let keys = list_keys(&t.0.join("live"));
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(
+        (keys[0].key_type.as_str(), keys[0].comment.as_str()),
+        ("ED25519", "live@test")
+    );
 }
 
 /// test_keygen_argv: the file name rules, never overwriting, the folder must exist.
