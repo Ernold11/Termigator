@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-12
+
 ### Added
 
 - **Split a pane left or up, and move a tab into the neighbouring pane from the keyboard.** View →
