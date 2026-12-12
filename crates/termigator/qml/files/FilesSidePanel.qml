@@ -134,6 +134,9 @@ Item {
         } else {
             if (session)
                 session.files.setTarget("", "");
+            // No shell in front (none left, or a Files / RDP tab): this machine's files go too.
+            if (panel)
+                panel.localMode = false;
             shell.sideTabBar.currentIndex = 0;
         }
         if (panel && conn !== null)

@@ -525,9 +525,12 @@ FocusScope {
         }
 
         FilesBanners {
-        panel: filesRoot
-        Layout.fillWidth: true
-    }
+            objectName: "filesBanners"
+            panel: filesRoot
+            Layout.fillWidth: true
+            // A nested layout fills height by default: with no banner shown it took half the panel.
+            Layout.fillHeight: false
+        }
 
     // The remote half (path bar + list) and an optional local pane beside it.
         QQC2.SplitView {

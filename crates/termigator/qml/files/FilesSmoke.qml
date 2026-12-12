@@ -199,6 +199,7 @@ Item {
                 // In the side dock the window's status bar carries the line, not the panel.
                 expect(shell.sideTabBar.currentIndex === 1 && shell.sideStatus === files.status && panel.statusText === files.status && !find("filesStatus", panel).visible, "status bar " + shell.sideStatus);
                 expect(panel.pathField.text === remote, "path bar " + panel.pathField.text);
+                expect(find("filesBanners", panel).height < 1, "banners take " + find("filesBanners", panel).height + " px with none shown");
                 const a = itemAt("a.txt");
                 expect(a.sizeText === "6 B" && a.mode.startsWith("-rw") && a.mtime !== "" && a.owner.indexOf(":") > 0, "a.txt " + a.sizeText + " " + a.mode + " " + a.owner);
                 expect(itemAt("sub").iconName === "folder" && itemAt("link").iconName === "emblem-symbolic-link" && itemAt("a.txt").iconName === "text-x-generic", "icons");
@@ -1442,8 +1443,19 @@ Item {
         },
         // A Files tab of its own: its own listing and queue; the side panel rests.
         {
+            "name": "local shell before files tab",
+            "fn": () => {
+                held.lt = area.addTab({
+                    "title": "local2",
+                    "inner": "exec cat"
+                });
+            }
+        },
+        {
             "name": "files tab",
             "fn": () => {
+                if (!panel.localMode)
+                    return false;
                 shell.openFilesTab(entryJson);
                 held.ft = area.activeTab;
             }
@@ -1458,8 +1470,11 @@ Item {
                 expect(t.toolTip === "box — files (SFTP)" && t.closeQuestion() === "", "tab tip / question");
                 expect(t.session.transfers !== tr && t.session.twoPaneKey === "files_two_pane_tabs", "own queue");
                 expect(!files.hasTarget && shell.sideTabBar.currentIndex === 0, "the side panel did not rest");
+                // The local shell before it is not in front: its files must not stay in the panel.
+                expect(!panel.localMode, "the side panel kept the local shell's files");
                 expect(find("filesPanel", shell.contentItem) !== null, "view");
                 area.closeTab(t, false);
+                area.closeTab(held.lt, false, true);
             }
         },
         // The host menu: the SFTP entry and the one-shot scp now have hooks.

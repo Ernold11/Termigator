@@ -42,6 +42,7 @@ versions follow [Semantic Versioning](https://semver.org/).
   jumping back to the top.
 - Files: while browsing as the terminal's user, Follow its folder is still offered, so Files follows
   the terminal's folder after the switch too.
+- Files no longer keeps showing a closed local shell's folder when no shell is left in front.
 - Rearranging panes (splitting, docking, moving tabs) could rebuild the layout over and over until the
   window's script stack ran out; the layout is now rebuilt once.
 - An automatic session log whose file-name template was set to an empty YAML value wrote to a file
