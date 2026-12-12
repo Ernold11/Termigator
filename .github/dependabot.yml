@@ -16,6 +16,9 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "winreg"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The binary uses the windows-sys that serial2, uds_windows and zip use, so it has one copy.
+      - dependency-name: "windows-sys"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types: [minor, patch]

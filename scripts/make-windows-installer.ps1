@@ -82,24 +82,30 @@ if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
 Copy-Item "$Craft\plugins\platforms\qoffscreen.dll" (Join-Path $bin "platforms") -Force
 
 # The QtQuick Controls style (org.kde.desktop) is chosen at run time, not imported: windeployqt does
-# not see it. Take the whole org\kde QML tree and the KF6 plugins (Kirigami platform, style helpers).
-# The contents (\*): windeployqt already made qml\org\kde, and copying the folder itself into an
-# existing one would nest it (org\kde\kde).
-New-Item -ItemType Directory -Force (Join-Path $bin "qml\org\kde"), (Join-Path $bin "kf6") | Out-Null
-Copy-Item -Recurse -Force "$Craft\qml\org\kde\*" (Join-Path $bin "qml\org\kde")
-if (Test-Path "$Craft\plugins\kf6") { Copy-Item -Recurse -Force "$Craft\plugins\kf6\*" (Join-Path $bin "kf6") }
+# not see it. Take that style, what it imports (sonnet: text field menus) and the Kirigami platform
+# plugins; not the whole org\kde tree: kde/plasma/breeze brings KIO, KCMUtils and more into Craft.
+foreach ($m in "kirigami", "desktop", "qqc2desktopstyle", "sonnet") {
+    $dst = Join-Path $bin "qml\org\kde\$m"
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    Copy-Item -Recurse -Force "$Craft\qml\org\kde\$m\*" $dst
+}
+$dst = Join-Path $bin "kf6\kirigami"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item -Recurse -Force "$Craft\plugins\kf6\kirigami\*" $dst
 
 # Every DLL from Craft that the staged binaries load, recursively (KF6, ICU, zlib, ...). DLLs not in
 # Craft's bin are Windows' own.
 $queue = [System.Collections.Generic.Queue[string]]::new()
 Get-ChildItem $bin -Recurse -Include *.exe, *.dll | ForEach-Object { $queue.Enqueue($_.FullName) }
 $seen = @{}
+$loadedBy = @{}
 while ($queue.Count -gt 0) {
     $pe = $queue.Dequeue()
     foreach ($line in (& $dumpbin.FullName /nologo /dependents $pe)) {
         $name = $line.Trim()
         if ($name -notmatch '\.dll$' -or $seen.ContainsKey($name.ToLower())) { continue }
         $seen[$name.ToLower()] = $true
+        $loadedBy[$name.ToLower()] = Split-Path -Leaf $pe
         $from = Join-Path "$Craft\bin" $name
         $to = Join-Path $bin $name
         if ((Test-Path $from) -and -not (Test-Path $to)) {
@@ -117,20 +123,21 @@ Copy-Item "$($crt.FullName)\*.dll" $bin -Force
 $licenseOf = [ordered]@{
     '^Qt6' = 'qt6-base'; '^KF6Archive' = 'karchive'; '^KF6ColorScheme' = 'kcolorscheme'; '^KF6Config' = 'kconfig'
     '^KF6CoreAddons' = 'kcoreaddons'; '^KF6GuiAddons' = 'kguiaddons'; '^KF6I18n' = 'ki18n'; '^KF6Icon' = 'kiconthemes'
-    '^KF6WidgetsAddons' = 'kwidgetsaddons'; '^KF6Sonnet' = 'sonnet'; '^KF6BreezeIcons' = 'breeze-icons'
+    '^KF6WidgetsAddons' = 'kwidgetsaddons'; '^KF6WindowSystem' = 'kwindowsystem'; '^KF6Sonnet' = 'sonnet'; '^KF6BreezeIcons' = 'breeze-icons'
     '^Kirigami' = 'kirigami'; '^icu' = 'icu'; '^freetype' = 'freetype2'; '^harfbuzz' = 'harfbuzz'; '^brotli' = 'brotli'
     '^bz2' = 'bzip2'; '^iconv' = 'libiconv'; '^intl' = 'gettext'; '^jpeg' = 'libjpeg-turbo'; '^lib(crypto|ssl)' = 'openssl'
     '^liblzma' = 'xz'; '^libpng' = 'libpng'; '^pcre2' = 'pcre2'; '^zlib' = 'zlib'; '^zstd' = 'zstd'; '^b2-' = 'libb2'
     '^(msvcp|vcruntime|vccorlib|concrt|vcomp)' = $null
 }
-foreach ($dll in Get-ChildItem $bin -Filter *.dll) {
+$unlicensed = foreach ($dll in Get-ChildItem $bin -Filter *.dll) {
     $key = $licenseOf.Keys | Where-Object { $dll.Name -match $_ } | Select-Object -First 1
-    if (-not $key) { throw "No licence for $($dll.Name): map it here and collect it in scripts/windows-share.sh" }
+    if (-not $key) { "No licence for $($dll.Name) (loaded by $($loadedBy[$dll.Name.ToLower()])): map it here and collect it in scripts/windows-share.sh"; continue }
     $pkg = $licenseOf[$key]
     if ($pkg -and -not (Test-Path (Join-Path $Share "licenses\packages\$pkg"))) {
-        throw "Licence of $($dll.Name) missing: $Share\licenses\packages\$pkg (scripts/windows-share.sh)"
+        "Licence of $($dll.Name) missing: $Share\licenses\packages\$pkg (scripts/windows-share.sh)"
     }
 }
+if ($unlicensed) { throw ($unlicensed -join "`n") }
 
 # Sources (LGPL / GPL) of what came from Craft, matched file by file, and of share\'s Linux data.
 $sourcesTar = "termigator-$version-windows-sources.tar"

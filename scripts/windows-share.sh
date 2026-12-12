@@ -55,10 +55,10 @@ install -Dm644 -t "$lic/termigator" "$repo/LICENSE"
 ((macos)) || python3 -I "$repo/scripts/third-party-licenses.py" rust "$lic/termigator/THIRD-PARTY-RUST.txt" --target x86_64-pc-windows-msvc
 # The macOS bundle has a few more libraries from Craft than the Windows installer.
 extra=()
-((macos)) && extra=(glib2 libffi sqlite libxml2 kauth fftw kconfigwidgets kwindowsystem knotifications)
+((macos)) && extra=(glib2 libffi sqlite libxml2 kauth fftw kconfigwidgets knotifications)
 python3 -I "$repo/scripts/third-party-licenses.py" system "$lic/packages" --packages "${extra[@]}" \
     qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style karchive kcolorscheme kconfig kcoreaddons \
-    kguiaddons ki18n kiconthemes kwidgetsaddons sonnet breeze breeze-icons noto-fonts ttf-hack \
+    kguiaddons ki18n kiconthemes kwidgetsaddons kwindowsystem sonnet breeze breeze-icons noto-fonts ttf-hack \
     icu freetype2 harfbuzz brotli bzip2 gettext libjpeg-turbo openssl xz libpng pcre2 zlib zstd libb2
 # GNU libiconv (iconv.dll) has no package here: glibc has its own iconv.
 install -Dm644 /usr/share/licenses/spdx/LGPL-2.1-or-later.txt "$lic/packages/libiconv/LGPL-2.1-or-later.txt"

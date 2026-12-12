@@ -1,6 +1,6 @@
-# Release packages: every package except the Windows installer (built on a Windows machine with
-# scripts/make-windows-installer.ps1, then signed for the in-app updater and added to the draft by
-# scripts/publish-windows.sh on the machine with the signing key), each from this commit with the same scripts
+# Release packages: every package, the Windows installer too (KDE Craft +
+# scripts/make-windows-installer.ps1, signed for the in-app updater in the draft job with the secret
+# TERMIGATOR_UPDATE_KEY; scripts/publish-windows.sh stays for a build made by hand), each from this commit with the same scripts
 # as on a workstation, each smoke-tested in a clean container; then a DRAFT GitHub Release with the
 # packages, the sources archives and SHA256SUMS. Nothing is published: the draft is visible to the
 # repository's writers only until someone presses Publish. The jobs' artifacts (packages, start-up
@@ -167,8 +167,130 @@ jobs:
             target/macos/*.sha256
             target/macos/look-*.png
 
+  windows-share:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      # The data (Breeze, fonts, rcc) and the packages whose licence texts the installer carries (rust:
+      # cargo metadata lists the crates for THIRD-PARTY-RUST.txt). The image
+      # skips usr/share/doc (NoExtract), where some licence files link to (xz): extract it, and
+      # install without --needed so what the image already has is reinstalled with it.
+      - name: System packages
+        run: |
+          sed -i '/^NoExtract.*usr\/share\/doc/d' /etc/pacman.conf
+          pacman -Syu --noconfirm nodejs git curl python licenses rust \
+            qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style karchive kcolorscheme kconfig kcoreaddons \
+            kguiaddons ki18n kiconthemes kwidgetsaddons sonnet breeze breeze-icons noto-fonts ttf-hack \
+            icu freetype2 harfbuzz brotli bzip2 gettext libjpeg-turbo openssl xz libpng pcre2 zlib zstd libb2 \
+            glib2 libffi sqlite libxml2 kauth fftw kconfigwidgets kwindowsystem knotifications
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The libghostty-vt release tarball: its licence files go into the installer (no Zig needed here).
+      - name: libghostty-vt release (licence texts)
+        run: scripts/fetch-ghostty.sh
+
+      - name: share data and licence texts
+        run: scripts/windows-share.sh share
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: share-windows
+          path: share
+
+  windows:
+    needs: windows-share
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain (pinned, as in the rust job)
+        shell: bash
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+
+      # Binary cache (files.kde.org/craft): Qt, Kirigami and the style come prebuilt.
+      # qttools: windeployqt (Qt 6 moved it out of qtbase).
+      # kde/plasma/breeze: the Breeze widget style, so the app looks as on Linux.
+      - name: KDE Craft (Qt 6, Kirigami, qqc2-desktop-style)
+        shell: pwsh
+        run: |
+          # Craft master asks for binary cache 26.12, which KDE has not published for Windows (only
+          # 26.10, Dec 2026): Craft and its blueprints pinned to the last commits of that cache. Raise
+          # both together once files.kde.org/craft/Qt6/<CacheVersion>/windows/... has a manifest.json.
+          $craft = "89f72404fd7ff87d22efad2cefe8eda9e0fb85d5"      # CacheVersion = 26.10
+          $blueprints = "3d7bbd46761c55326d607a24f9aef43dbb8fa353" # craft-blueprints-kde of then
+          # Craft clones and updates both from invent master, inside the bootstrap too (craft-core,
+          # then --unshelve on 26.12 rebuilt everything). Git sends those URLs to local mirrors whose
+          # master is the pinned commit; the sources come from KDE's GitHub mirrors (invent once
+          # answered the runners 403).
+          function Mirror($name, $sha) {
+            $dir = "$env:RUNNER_TEMP\$name.git"
+            git init -q --bare -b master $dir
+            git -C $dir fetch -q "https://github.com/KDE/$name" $sha
+            if ($LASTEXITCODE -ne 0) { throw "fetch $name $sha failed" }
+            git -C $dir update-ref refs/heads/master $sha
+            git config --global "url.file:///$($dir -replace '\\', '/').insteadOf" "https://invent.kde.org/packaging/$name.git"
+            return $dir
+          }
+          $craftMirror = Mirror craft $craft
+          Mirror craft-blueprints-kde $blueprints | Out-Null
+          # The runner image sets ANDROID_SDK_ROOT and ANDROID_NDK: the bootstrap then takes it for
+          # Android and picks MinSizeRel, which the Windows cache does not have (RelWithDebInfo does).
+          Remove-Item Env:ANDROID_* -ErrorAction SilentlyContinue
+          git clone -q $craftMirror "$env:RUNNER_TEMP\craft-src"
+          python "$env:RUNNER_TEMP\craft-src\setup\CraftBootstrap.py" --prefix C:\CraftRoot --use-defaults --localDev "$env:RUNNER_TEMP\craft-src"
+          if ($LASTEXITCODE -ne 0) { throw "CraftBootstrap.py failed" }
+          foreach ($d in @("C:\CraftRoot\craft", "C:\CraftRoot\etc\blueprints\locations\craft-blueprints-kde")) {
+            Write-Host "$d at $(git -C $d rev-parse HEAD)"
+          }
+          $ini = "C:\CraftRoot\etc\CraftSettings.ini"
+          Select-String -Path $ini -Pattern '^(ABI|BuildType|EnableDailyUpdates) *=' # what the build will use
+          python C:\CraftRoot\craft\bin\craft.py -i libs/qt6/qttools kirigami qqc2-desktop-style kcolorscheme kiconthemes breeze-icons kde/plasma/breeze
+          if ($LASTEXITCODE -ne 0) { throw "craft -i failed" }
+
+      - name: Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: share-windows
+          path: share
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\make-windows-installer.ps1 -Craft C:\CraftRoot -Share "$PWD\share"
+          if ($LASTEXITCODE -ne 0) { throw "make-windows-installer.ps1 failed" }
+
+      # The staged app starts and draws its main window, saved by LookCheck itself (offscreen).
+      - name: Start-up check (LookCheck, offscreen)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $env:QT_QPA_PLATFORM='offscreen'
+          $cfg = New-Item -ItemType Directory "$env:RUNNER_TEMP\tgcfg"
+          $env:TERMIGATOR_CONFIG_DIR=$cfg.FullName
+          $env:TERMIGATOR_SMOKE_TEST="$PWD\target\windows\look-offscreen.png"
+          # | Out-Null: PowerShell does not wait for a GUI-subsystem exe otherwise.
+          target\windows\stage\bin\termigator.exe --smoke-check=shell/LookCheck.qml | Out-Null
+          if (-not (Test-Path "$PWD\target\windows\look-offscreen.png")) { throw "LookCheck screenshot missing" }
+          if ((Get-Item "$PWD\target\windows\look-offscreen.png").Length -eq 0) { throw "LookCheck screenshot is empty" }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pkg-windows
+          path: |
+            target/windows/*-setup.exe
+            target/windows/*-sources.tar
+            target/windows/look-*.png
+
   draft:
-    needs: [linux, macos]
+    needs: [linux, macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,27 +304,34 @@ jobs:
           path: built
           merge-multiple: true
 
-      - name: Release files, SHA256SUMS and notes
+      - name: Release files, updater signature, SHA256SUMS and notes
+        env:
+          UPDATE_KEY: ${{ secrets.TERMIGATOR_UPDATE_KEY }}
         run: |
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           mkdir rel
           # Artifacts keep their folders below target/ (deb/, arch/, ...): look in all of them.
           find built -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' -o -name '*.rpm' \
-            -o -name '*.dmg' -o -name '*-sources.tar' \) -exec cp {} rel/ \;
+            -o -name '*.dmg' -o -name '*-sources.tar' -o -name 'termigator-*-setup.exe' \) -exec cp {} rel/ \;
           # The AppImage carries no version in its name (as scripts/release-assets.sh names it).
           if [ -e rel/Termigator-x86_64.AppImage ]; then
             mv rel/Termigator-x86_64.AppImage "rel/Termigator-$ver-x86_64.AppImage"
           fi
+          # The updater installs only a download signed with the key whose public half the app carries.
+          [ -n "$UPDATE_KEY" ] || { echo "::error::secret TERMIGATOR_UPDATE_KEY is not set"; exit 1; }
+          umask 077
+          printf '%s\n' "$UPDATE_KEY" >"$RUNNER_TEMP/update.key"
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          TERMIGATOR_UPDATE_KEY="$RUNNER_TEMP/update.key" scripts/sign-windows-update.sh rel/termigator-*-setup.exe
+          rm -f "$RUNNER_TEMP/update.key"
           (cd rel && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
           section="$ver"
           if [ "$GITHUB_REF_TYPE" != tag ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then section="Unreleased"; fi
           {
             awk -v s="## [$section]" 'index($0, s) == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md
             echo
-            echo "The Windows installer (termigator-$ver-setup.exe), its updater signature (.minisig) and its sources"
-            echo "archive are built on Windows and added to this draft with scripts/publish-windows.sh, with a"
-            echo "SHA256SUMS that lists them too. Installed Termigator on Windows offers this version as an update"
-            echo "(Help → Check for Updates) once the release is published."
+            echo "Installed Termigator on Windows offers this version as an update (Help → Check for Updates)"
+            echo "once the release is published: termigator-$ver-setup.exe and its updater signature (.minisig)."
             echo
             echo "Check a download against SHA256SUMS: \`sha256sum -c SHA256SUMS --ignore-missing\`."
           } >notes.md

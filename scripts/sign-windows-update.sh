@@ -16,7 +16,7 @@ die() { printf 'sign-windows-update.sh: %s\n' "$*" >&2; exit 1; }
 setup=$1
 [[ -f $setup ]] || die "no such file: $setup"
 name=$(basename "$setup")
-[[ $name =~ ^termigator-[0-9]+(\.[0-9]+)*-setup\.exe$ ]] || die "not an installer name: $name (termigator-<version>-setup.exe)"
+[[ $name =~ ^termigator-[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?-setup\.exe$ ]] || die "not an installer name: $name (termigator-<version>-setup.exe)"
 key=${TERMIGATOR_UPDATE_KEY:-$HOME/.minisign/termigator-update.key}
 pub="$REPO/packaging/windows/update-signing.pub"
 [[ -f $key ]] || die "no secret key at $key (TERMIGATOR_UPDATE_KEY); see packaging/windows/UPDATES.md"
