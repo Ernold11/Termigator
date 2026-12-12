@@ -6,7 +6,9 @@ use termigator_core::proto::askpass;
 
 #[test]
 fn shutdown_removes_the_broker_socket() {
-    let dir = std::env::temp_dir().join(format!("tg-askpass-shutdown-{}", std::process::id()));
+    // The app's own short base: macOS's temp_dir() would push the socket past its 104-byte limit.
+    let dir =
+        termigator_core::platform::runtime_tmp_dir().join(format!("tg-ask-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     // SAFETY: this test binary has one test and no other threads yet.
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
