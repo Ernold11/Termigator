@@ -42,19 +42,21 @@ The user's data is never touched: settings, hosts, saved passwords and the sessi
 
 ## Publishing a release
 
-Unchanged up to the Windows part (see the header of `.github/workflows/release.yml`):
+See the header of `.github/workflows/release.yml`:
 
-1. Bump the version, write the CHANGELOG section, push the tag `v<version>`: CI builds the Linux and macOS
-   packages and makes a **draft** release with `SHA256SUMS` and the CHANGELOG notes.
-2. Build the Windows installer on Windows (`scripts/make-windows-installer.ps1`) from the same tag and copy
-   `termigator-<version>-setup.exe` and `termigator-<version>-windows-sources.tar` into `target/windows/`
-   on the machine that holds the signing key.
-3. `scripts/publish-windows.sh` signs the installer and makes a `SHA256SUMS` listing every file. With the
-   GitHub CLI (`gh`, logged in) it uploads the installer, its `.minisig`, the sources archive and the new
-   `SHA256SUMS` to the draft. Without `gh`: first download the draft's `SHA256SUMS` (browser) into
-   `target/windows/`; the script then puts the four files into `target/windows/upload/`, and you add them to
-   the draft in the browser (delete the draft's old `SHA256SUMS` first).
-4. Check the draft and **Publish**. From then on Windows installations offer the update.
+1. Bump the version, write the CHANGELOG section, push the tag `v<version>`: CI builds every package, the
+   Windows installer too (KDE Craft pinned to its binary cache, `scripts/make-windows-installer.ps1`), signs
+   the installer with the repository secret `TERMIGATOR_UPDATE_KEY` (`scripts/sign-windows-update.sh`) and
+   makes a **draft** release with the installer, its `.minisig`, the sources archives, `SHA256SUMS` and the
+   CHANGELOG notes. Without the secret the draft job stops with an error.
+2. Check the draft and **Publish**. From then on Windows installations offer the update.
+
+A Windows installer built by hand (from the same tag, on Windows) is signed on the machine that holds the
+key: copy `termigator-<version>-setup.exe` and `termigator-<version>-windows-sources.tar` into
+`target/windows/` and run `scripts/publish-windows.sh`, which signs the installer and makes a `SHA256SUMS`
+listing every file. With the GitHub CLI (`gh`, logged in) it uploads the four files to the draft; without
+it, download the draft's `SHA256SUMS` into `target/windows/` first, then add the files from
+`target/windows/upload/` in the browser (delete the draft's old `SHA256SUMS` first).
 
 Releases without the `.minisig` (or published as pre-release) are not offered as an in-app update; the
 window then points to the release page.
@@ -63,7 +65,8 @@ window then points to the release page.
 
 - Public key: `packaging/windows/update-signing.pub` (compiled into the app).
 - Secret key: kept off the repository, by default `~/.minisign/termigator-update.key`
-  (`TERMIGATOR_UPDATE_KEY` for another place). Back it up offline: without it, existing installations
+  (`TERMIGATOR_UPDATE_KEY` for another place); the release workflow reads it from the repository secret of
+  the same name (without a password, as the workflow cannot type one). Back it up offline: without it, existing installations
   cannot be updated in place any more (they keep working; the release page still works).
 - Signing uses the `minisign` tool when installed (`minisign -C -s <key>` puts a password on the key), else
   `scripts/minisign.py` (Python 3 with `cryptography`; keys without a password).

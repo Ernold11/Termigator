@@ -5,6 +5,47 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Split a pane left or up, and move a tab into the neighbouring pane from the keyboard.** View →
+  Split left / Split up (also in the tab menu), and View → Move tab Left / Right / Up / Down
+  (Ctrl+Shift+arrows) send the current tab to the pane on that side without restarting its session,
+  or split its own pane when it is at the edge ([#12](https://github.com/Ernold11/Termigator/issues/12)).
+- **Several logins to one host connect once.** Terminal tabs, the Files panel, Synchronize and scp
+  transfers that start while another login to the same host is still setting up the shared SSH
+  connection (ControlMaster) now wait for it ("Waiting for another login to <host>…") and then run
+  through it, so restoring two tabs to one host asks for the password once. After the wait limit they
+  connect on their own. Fixes the "ControlSocket … already exists" warning.
+- Files keeps its folder and its Follow state per terminal tab: switching tabs goes back to what Files
+  showed on that tab.
+- Pre-release versions (for example 0.10.0-beta.1) are understood by the updater and the packages; a
+  beta updates to the final release.
+
+### Changed
+
+- Session logs, recordings and the output scanners (folder tracking, distribution detection) run off
+  the window's thread, so a flood of output no longer slows the window down.
+- Every platform reads the terminal output the same way (one PTY path). Input waiting for a shell that
+  does not read it is limited to 4 MiB per tab (one paste is always taken whole); the tab says once
+  when it had to drop some.
+- The release check goes through Qt networking in C++: 30 s idle timeout, never redirected from HTTPS
+  to HTTP.
+- Internal architecture cleanup: application logic moved into the Qt-free core library with its own
+  tests, the terminal engine is a separate crate (`termigator-term`), most QML views get structured
+  data instead of JSON text. See `ARCHITECTURE.md`.
+
+### Fixed
+
+- The host list stays where it was scrolled when an entry is duplicated, renamed or moved, instead of
+  jumping back to the top.
+- Files: while browsing as the terminal's user, Follow its folder is still offered, so Files follows
+  the terminal's folder after the switch too.
+- Rearranging panes (splitting, docking, moving tabs) could rebuild the layout over and over until the
+  window's script stack ran out; the layout is now rebuilt once.
+- An automatic session log whose file-name template was set to an empty YAML value wrote to a file
+  named `None`; it now uses the default template.
+- The askpass socket is removed when Termigator exits.
+
 ## [0.9.1] - 2026-12-10
 
 ### Fixed

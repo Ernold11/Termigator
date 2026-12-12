@@ -24,8 +24,8 @@ macOS runners, not yet tested by people on a Mac).
   `ssh` command (password masked), quick connect (`Ctrl+Shift+O` or the toolbar field, with a history).
   Folders are renamed, moved and deleted from the tree; the tree works from the keyboard (`F2`,
   `Delete`, `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, `Ctrl+N`). **Add to Hosts…** on a tab saves an open connection.
-- **Embedded terminal:** Ghostty's VT engine (`ghostty-vt`) with tabs, nested split panes,
-  detachable tabs, find, zoom, snippets, session logging, asciinema recording, MultiExec
+- **Embedded terminal:** Ghostty's VT engine (`ghostty-vt`) with tabs, nested split panes (split in any
+  direction; `Ctrl+Shift+←/→/↑/↓` moves a tab to the next pane, or splits at the edge), detachable tabs, find, zoom, snippets, session logging, asciinema recording, MultiExec
   (`Ctrl+Alt+M`) and broadcast to all live sessions. Follows your Konsole profile (colour scheme and
   font) unless you override it, and can be see-through (Settings → Appearance → *Background opacity*,
   blur on KDE; the Konsole scheme's `Opacity` applies by default). Mouse-aware programs (vim, tmux, mc,
@@ -156,6 +156,9 @@ powershell -ExecutionPolicy Bypass -File scripts\make-windows-installer.ps1 -Sha
 # -> target\windows\termigator-<version>-setup.exe (+ its sources archive)
 ```
 
+`.github/workflows/release.yml` builds and signs the installer the same way on GitHub's runners (Craft pinned
+to its binary cache), next to the Linux packages and the DMG.
+
 **macOS (Apple Silicon) — experimental, not yet tested on a Mac** (`Termigator-<version>-macos-arm64.dmg`,
 ad-hoc signed and not notarized, so macOS asks before the first start: right-click → Open). Built like the
 Windows installer, with Qt and KF6 from [KDE Craft](https://community.kde.org/Craft) (`qttools`, `kirigami`,
@@ -201,9 +204,10 @@ Layout:
 
 | Path | Role |
 |---|---|
-| `crates/termigator-core/` | Logic without Qt: config (YAML with comments), vault, command builders, import parsers, PTY and processes, file listing and sync. |
-| `crates/termigator/` | The application: QML (`qml/`), thin QObjects (`src/*_qobj.rs`) and Qt glue. |
-| `crates/termigator-term-bridge/` | Qt view and session objects (cxx) on the Ghostty engine in Rust. |
+| `crates/termigator-core/` | Logic without Qt: config (YAML with comments), vault, command builders, import parsers, PTY and processes, the services behind every panel (hosts, files, sync, transfers, tools, update, panes). |
+| `crates/termigator-term/` | The terminal engine on Ghostty's VT parser, without Qt: screen, scrollback, selection, search, URLs, paste safety, colour palettes. |
+| `crates/termigator-term-bridge/` | Qt view and session objects (C++ through cxx) over `termigator-term`. |
+| `crates/termigator/` | The application: QML (`qml/`), thin cxx-qt QObjects (`src/*_qobj.rs`) and GUI-thread state (`src/app/`). |
 | `config/*.example.yaml` | Configuration templates. |
 | `compat/` | Golden JSON files and tools used by the tests. |
 | `packaging/` | Arch `PKGBUILD`, the Fedora `termigator.spec`, the Windows installer script (Inno Setup) and the macOS `Info.plist` / entitlements. |
@@ -254,7 +258,7 @@ agent (`ssh-add`).
   `find` lacks `-printf`).
 - **Files still shows the login user's files after `sudo su` in the terminal.** SFTP cannot switch users,
   so Files keeps the login user's rights; the banner's **Follow its folder** only makes it follow the new
-  shell's `cd`. To browse as that user, set the connection's switch command (editor → Session →
+  shell's `cd` (the button stays on offer while browsing as that user). To browse as that user, set the connection's switch command (editor → Session →
   Experimental) and use **Browse as another user**. The notice needs OpenSSH ControlMaster, so on Windows
   it does not appear.
 - **The global show / hide shortcut does nothing.** Bind `termigator --toggle` in System Settings →

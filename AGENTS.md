@@ -7,8 +7,9 @@ in `CONTRIBUTING.md`; the architecture and its decisions (ADR-n, cited in code c
 Termigator is an SSH / RDP / VNC / telnet / serial launcher with an embedded terminal for KDE: Rust
 (edition 2024, 1.99+), Qt 6.10+ through cxx-qt 0.10 (pinned `=0.10.0`), QML, KF6. Linux, Windows 11 and, experimental,
 macOS on Apple Silicon. CI (`.github/workflows/ci.yml`) runs the Linux checks and the core on Windows and macOS;
-`.github/workflows/release.yml` (a tag `v*`) builds every package but the Windows installer, smoke-tests them
-and makes a draft GitHub Release. Run the checks below locally before pushing.
+`.github/workflows/release.yml` (a tag `v*`) builds every package, the Windows installer too, smoke-tests them,
+signs the installer for the updater and makes a draft GitHub Release. The end-to-end tests against a real OpenSSH
+server run only locally (`scripts/e2e-sshd.sh`, then `cargo test -p termigator --test e2e_ssh -- --ignored --test-threads=1`). Run the checks below locally before pushing.
 
 ## Commands
 
@@ -43,7 +44,7 @@ Workspace lints deny `unwrap_used`, `todo`, `unimplemented`, `dbg_macro` and `un
 
 ## Layout
 
-Three crates, dependencies only downward:
+Four crates, dependencies only downward:
 
 - `crates/termigator-core` — all logic, no Qt, no `unsafe`: config YAML (comments preserved, output
   compatible with PyYAML, skip-if-unchanged writes), vault (scrypt + AES-GCM), argv builders for
@@ -51,15 +52,19 @@ Three crates, dependencies only downward:
   (`remote/`), host tree, panes and session-state models, the platform layer (`platform/`: the only
   place with OS-specific code). Tests in `tests/` use stub tools (ssh, socat, sshpass); `live_*` tests
   use real OpenSSH with a local `sftp-server`.
+- `crates/termigator-term` — the terminal engine facade over ghostty-vt, key/mouse encoding, history
+  search, URLs, paste and colour scheme palettes; no Qt, no cxx, `#![forbid(unsafe_code)]`, depends
+  only on `ghostty-vt` and `regex`.
 - `crates/termigator-term-bridge` — C++/Qt through cxx: terminal view and session objects on the
   **ghostty-vt** engine, MultiExec, global shortcuts, built-in colour schemes. Built by `build.rs`
   (cc + moc + rcc), no CMake. Calls into Rust only through a narrow `extern "Rust"` (output tap, session end).
 - `crates/termigator` — the binary: QML (`qml/<area>/`), thin cxx-qt QObjects (`src/*_qobj.rs`) over
-  core controllers, data to QML as properties / signals / JSON (`qml_json.rs` logs bad JSON), and
+  core controllers, data to QML as properties / signals / QVariant built from JSON values
+  (`qml_variant.rs`; `qml_json.rs` logs bad JSON coming from QML), GUI-thread state in `src/app/`, and
   `src/*_native.{h,cpp}` wrappers for Qt APIs outside cxx-qt-lib, without business logic.
 
-Terminal I/O: Rust creates the PTY. On Linux and macOS the C++ side reads the descriptor; on Windows (ConPTY) a
-Rust reader thread feeds the bytes in ("feed mode", `crates/termigator/src/platform.rs`). A tap sends
+Terminal I/O: Rust creates the PTY and, on every platform, a Rust reader thread feeds the bytes into the C++
+session ("feed mode", `crates/termigator/src/platform.rs`); input goes back through a bounded lane per session. A tap sends
 the output to Rust too (session log, asciicast, OSC 7, distro detection). A session belongs to its tab
 controller; QML views are disposable, so split / detach attach a new view to the existing session.
 
@@ -67,7 +72,8 @@ controller; QML views are disposable, so split / detach attach a new view to the
 
 - GUI smoke tests (`crates/termigator/tests/*_smoke.rs`, shared launcher `tests/common/mod.rs`) run
   the real binary with `TERMIGATOR_SMOKE_TEST`, a private config directory and
-  `--smoke-check=<area>/<File>.qml`; that QML file drives the UI through the `Probe` bridge.
+  `--smoke-check=<area>/<File>.qml`; that QML file drives the UI through the `Probe` bridge. A smoke test fails
+  on any JavaScript error from the app's QML (`qml_errors` in the launcher).
 - Golden JSON files in `compat/golden/` are reference test data (`compat/golden/README.md`). Fixtures are synthetic — never real hosts or passwords.
 - A bug fix comes with a test that fails without it.
 

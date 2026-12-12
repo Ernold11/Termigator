@@ -42,27 +42,46 @@ crates/
       import/                 moba, putty, remmina, ssh_config
       export.rs, bulk.rs
       konsole.rs              Konsole profile reader (konsolerc -> profile -> colour scheme/font), font fallback
+      hosts/                  host list rows and tooltips, connection-editor forms (editor.rs)
       hosttree.rs             flattened host tree, filter, Recent, drop zones, mutations
       panes.rs                split/tab tree, `last_session` snapshot
       session_state.rs        session state machine: reconnect (backoff), attention, startup commands, close
       multiexec.rs            MultiExec targets, broadcast, per-target snippet expansion
       actions.rs              action table: menus, shortcuts, contexts, shortcuts dialog
+      window.rs, close_action.rs  window state and size, dialogs, the close/quit steps
+      tools/, quick_history.rs, terminal_background.rs, vault_config.rs
+                              network tools, quick-connect history, terminal background, vault settings
+      update_check.rs, update_install.rs  release check and the verified installer
       single_instance.rs      `toggle|show [TOKEN]` protocol, control socket server/client
       proc/                   pty.rs (spawn, env, secrets, resize, wait, kill), runner.rs (command with
                               timeout), transfer.rs (scp under a pty, sftp reget), tunnel.rs (ssh -N),
-                              external.rs (external terminal, xdotool)
+                              external.rs (external terminal, xdotool), supervisor.rs (ledger of
+                              app-started ssh attempts, lifecycle events in decision order), sink_worker.rs (`SinkWorker`: the terminal
+                              output tap on its own thread, section 5), tab_start.rs (a terminal tab's
+                              PtySpec from the QML request and the launch options)
     tests/                    integration tests (stub ssh/socat/sshpass; `live_*` use real OpenSSH)
-  termigator-term-bridge/     C++/Qt glue + cxx FFI; terminal engine in Rust on ghostty-vt
-    src/engine/               Engine/Snapshot facade over ghostty-vt, key and mouse encoders
-    src/session.rs            SessionEngine: snapshots, history, search, colour schemes, paste, URLs
-    src/                      ghostty_session.{h,cpp} (session QObject), spike_item.{h,cpp} (QML view),
-                              multiexec.{h,cpp}, probe.{h,cpp} (smoke tests), kde.{h,cpp} (KGlobalAccel,
-                              activation token), register.cpp (QML type registration), lib.rs (cxx bridge)
+  termigator-term/            terminal engine without Qt or cxx (`#![forbid(unsafe_code)]`): the
+                              Engine/Snapshot facade over ghostty-vt, key and mouse encoders, history
+                              search, URLs, paste, Konsole scheme palettes; depends only on
+                              `ghostty-vt` and `regex`
+  termigator-term-bridge/     C++/Qt glue + cxx FFI; depends on core and term (re-exports the engine)
+    src/session.rs            SessionEngine (cxx): view snapshots, Qt key codes, schemes read from disk;
+                              search, URLs, paste and palettes delegate to termigator-term
+    src/                      ghostty_session.{h,cpp} (session QObject), terminal_item.{h,cpp} (QML view),
+                              box_drawing.{h,cpp}, window_effects.{h,cpp}, multiexec.{h,cpp},
+                              probe.{h,cpp} (smoke tests), kde.{h,cpp} (KGlobalAccel, activation token),
+                              register.cpp (QML type registration), lib.rs (cxx bridge)
     color-schemes/            built-in colour schemes (original palettes, MIT), resource :/termigator/color-schemes
     build.rs                  cc + moc + rcc (no CMake)
   termigator/                 the binary
     src/main.rs               CLI (--toggle/--show before QApplication), startup, org.kde.desktop style
     src/lib.rs, platform.rs   application wiring; terminal I/O attach/detach/write (section 4.1)
+    src/app/                  state that lives on the GUI thread, plain Rust without Qt types:
+                              sessions.rs (session registry, key `(id, epoch)`), cm_gate.rs + gates.rs
+                              (ControlMaster gate registry and its supervisor events)
+    src/gate_start.rs         the one start pipeline of every gated process: begin the Supervisor attempt,
+                              ask the gate (run / wait / failed), settle a parked start when it is released
+    src/qml_variant.rs        `serde_json::Value` to QVariantMap/QVariantList for structured QML payloads
     src/*_qobj.rs             thin cxx-qt QObjects over core controllers (sidebar, panes, terminal, files,
                               transfers, shell, preferences, vault, import, tools, editors)
     src/*_native.{h,cpp}      Qt glue without business logic (shell, preferences, terminal, message, bell)
@@ -87,8 +106,14 @@ scripts/, packaging/          packaging and maintenance scripts (section 9)
             +--------------v-------------+   +-------v--------------------------------+
             | termigator-core (no Qt)    |<--+ termigator-term-bridge (C++/Qt)        |
             | logic, models, processes,  |   | session object, terminal view,         |
-            | PTY (portable-pty)         |   | ghostty-vt engine, MultiExec,          |
-            +----------------------------+   | KGlobalAccel, activation token         |
+            | PTY (portable-pty)         |   | MultiExec, KGlobalAccel,               |
+            +----------------------------+   | activation token                       |
+                                             +-------+--------------------------------+
+                                                     | Rust calls
+                                             +-------v--------------------------------+
+                                             | termigator-term (no Qt, no cxx)        |
+                                             | ghostty-vt engine facade, key/mouse,   |
+                                             | colour scheme parsing                  |
                                              +----------------------------------------+
 ```
 
@@ -96,9 +121,13 @@ Dependencies point only downward.
 
 - `termigator-core` depends on neither Qt nor the bridge and is fully tested with `cargo test`
   without a display.
+- `termigator-term` depends only on `ghostty-vt` and `regex` (no Qt, no cxx, no core) and is
+  `#![forbid(unsafe_code)]`. The bridge depends on it and on core; the binary depends on core and
+  the bridge.
 - `termigator-term-bridge` calls Rust only through a narrow `extern "Rust"` interface (terminal
   output tap, session end) and provides QML types (`Termigator.Terminal`).
 - `termigator` owns `QApplication`, registers the QML modules and holds the core controllers.
+  The state that lives on the GUI thread (session registry, gate registry) is in `src/app/`.
 
 ## 4. Key flows
 
@@ -108,16 +137,16 @@ The emulation runs in Rust (Ghostty's VT engine, `ghostty-vt` crate wrapping lib
 exactly because its C ABI is unstable). The bridge session draws from engine snapshots.
 
 ```
- Rust: proc::pty::spawn(argv, env) --> Child + PTY        (bash -lc <cmd> | <shell> -l)
-                                           |
-  Linux, macOS (descriptor): C++ GhosttySession duplicates the master fd, reads it with a
-                            QSocketNotifier on the GUI thread
-  Windows (feed mode):      a Rust reader thread reads ConPTY and feeds the session
-                            (platform.rs: attach / detach / write)
-                                           |  bytes
-                                           +--> extern "Rust" on_output(id, &[u8])   (tap, see below)
-                                           +--> engine -> snapshot -> terminal view (QML item)
- Replies from the program (DSR/DA, OSC 52 answers) come back from the engine and are written to the pty.
+  Rust: proc::pty::spawn(argv, env) --> Child + PTY        (bash -lc <cmd> | <shell> -l)
+                                            |
+  A Rust reader thread reads the pty and feeds the session
+  (platform.rs: attach / detach / write); a writer thread serves
+  the input the bridge hands back
+                                            |  bytes
+                                            +--> extern "Rust" on_output(id, &[u8])   (tap, see below)
+                                            +--> engine -> snapshot -> terminal view (QML item)
+  Replies from the program (DSR/DA, OSC 52 answers) come back from the engine and are
+  queued to the writer thread.
 ```
 
 - **Tap.** Every chunk goes to Rust first: session log, asciicast, distribution sniffing (first
@@ -125,15 +154,16 @@ exactly because its C ABI is unstable). The bridge session draws from engine sna
 - **Input.** Keys and mouse are encoded by the engine and written to the pty. MultiExec: a C++ hub
   replays key events on the target sessions (reentrancy-protected; targets are chosen by
   `core::multiexec`).
-- **Resize.** The view reports its size; the pty is resized (TIOCSWINSZ / ConPTY resize) and an `r`
-  event is written to asciicast.
+- **Resize.** The view reports its size; the pty is resized by Rust (TIOCSWINSZ / ConPTY
+  resize) and an `r` event is written to asciicast.
 - **End.** `try_wait` every second plus EIO/EOF feed `session_state` (overlay "Session stopped",
   reconnect with backoff).
-- **Feed mode details.** `platform::feeds()` is true on Windows, and on Unix when
-  `TERMIGATOR_PTY_FEED=1` (so the mode can be tested on Linux). Input from the bridge is queued to a
-  writer thread, never written on the GUI thread. ConPTY does not close the output pipe when the
-  child exits, so `detach` (tab closed or child reaped) drops the writer, which closes its half and
-  lets the reader see EOF.
+- **Feed mode.** The only mode, on every platform: a reader thread in `platform.rs` reads the
+  pty and feeds the session (`feed_ghostty_pty`, back-pressure bounded to 8 in-flight chunks),
+  input comes back through `PtyEvents::write` and is queued to a writer thread, never written
+  on the GUI thread. ConPTY does not close the output pipe when the child exits, so `detach`
+  (tab closed or child reaped) drops the writer, which closes its half and lets the reader see
+  EOF.
 - **Ownership.** The session (bridge session object plus Rust session) belongs to the tab
   controller. QML terminal views are created and destroyed by QML; split, detach and attach bind a
   new view to the existing session (`session` is a writable property), so scrollback and the
@@ -162,7 +192,12 @@ names are `Vec<u8>` from listing through transfers and sync; QML sees only a row
 
 | Work | Where | Mechanism |
 |---|---|---|
-| Terminal I/O, tap to Rust | GUI thread (Linux, macOS) / reader thread feeding the session (Windows) | QSocketNotifier + synchronous Rust call / feed threads |
+| Terminal I/O | reader thread feeding the session | feed threads (output) + bounded input lanes (§4.1) |
+| PTY read (feed mode, every platform) | one `pty-read-<id>` thread per session | reads the pty and feeds the C++ session through a bounded queue; carries `(id, epoch)` captured at spawn |
+| Output tap to Rust (`on_output`) | GUI thread | the session hands each parsed chunk to `TerminalCore`, which stamps it and passes it to its `SinkWorker` |
+| Terminal tap side effects (output chunks, resize, log, asciicast, close) | `SinkWorker` thread (`termigator-sink`) | bounded channel; a full channel blocks the sender on purpose (no log or cast byte is dropped) |
+| ControlMaster gate pump | `termigator-gate-pump` thread | wakes the GUI on supervisor events and on a periodic tick (overdue waiters, due probes) |
+| Gate probes (`ssh -O check`) | short worker threads | result re-enters the GUI thread through the Qt queue |
 | Session liveness, reconnect, startup commands | GUI thread | QTimer driven by `session_state` (clock injected in tests) |
 | ssh listing, mkdir/rename/delete/chmod | worker thread | `proc::runner` (killable, timeout) -> `CxxQtThread::queue` |
 | scp/sftp transfers | one thread per transfer (parallelism limit 2) | `proc::transfer` under a pty -> progress events |
@@ -172,7 +207,20 @@ names are `Vec<u8>` from listing through transfers and sync; QML sees only a row
 | Edit watcher | GUI thread | QFileSystemWatcher on the QML/QObject side, 700 ms debounce |
 
 There is no async runtime (ADR-6). Every result from a worker thread reaches QObjects only through
-the Qt thread queue. Nothing blocking runs on the GUI thread.
+the Qt thread queue. Nothing blocking runs on the GUI thread, with these known exceptions:
+
+- `ssh -G` (ControlPath query, up to 1 s) on the first start of a gated target (`gate_start.rs`);
+  ssh's answer, also "no ControlPath", is cached for the life of the application. A failed or
+  timed-out query is remembered for 60 s: those starts run ungated, after that the next one asks
+  again (a slow `Match exec` in ssh_config costs at most one wait a minute).
+- `Pty::close` (kill + wait) when a tab is closed: the wait follows a SIGKILL of our own child and
+  returns at once unless the process is stuck in the kernel; moving it to a thread would reorder
+  the attempt's settlement and the ConPTY close (stage B decision, 2026-12-11).
+- A full tap channel: the tap `send` on the GUI thread blocks (ADR-3, decision P3-6).
+- `SinkWorker::start_log` / `start_recording` wait for the worker's answer, behind at most the
+  chunks already queued for it (decision P3-5: the path the user sees is the one that opened).
+- `SinkWorker::close` joins the worker (tab close, a replaced session in `initialize()`): it ends
+  after the queued writes, so a closed log is complete on disk.
 
 ## 6. Errors and diagnostics
 
@@ -234,7 +282,9 @@ on Linux, `%APPDATA%\termigator` on Windows and `~/Library/Application Support/T
 
 ## 9. Platforms
 
-Core never uses `cfg` in domain code. `crates/termigator-core/src/platform/{mod,unix,windows}.rs`
+OS-specific system calls live in `crates/termigator-core/src/platform/{mod,unix,windows}.rs`; domain
+code uses `cfg` only where the behaviour itself differs per platform (the Windows `PROMPT` hook of a
+local tab, pty and transfer details, the askpass transport). That module
 exposes free functions (executable/readable checks, `PATH` lookup, current user and home, private
 file/dir creation and permissions, uid/ownership checks, process groups and termination,
 OS-string/bytes conversion, IPC endpoint detection, file locking, ...). `unix.rs` implements them
@@ -245,7 +295,7 @@ termigator-core --target x86_64-pc-windows-msvc`, `--target aarch64-apple-darwin
 | | Linux | Windows 11 | macOS (Apple Silicon, experimental) |
 |---|---|---|---|
 | Qt/KF6 | system packages | KDE Craft | KDE Craft |
-| PTY | Unix pty; bridge reads the master fd | ConPTY; Rust reader thread feeds the bridge ("feed mode") | as on Linux |
+| PTY | Unix pty; a Rust reader thread feeds the bridge (feed mode) | ConPTY; Rust reader thread feeds the bridge | as on Linux |
 | SSH password | `sshpass -e` (askpass helper through a jump host) | askpass helper | askpass helper |
 | RDP | FreeRDP | `mstsc.exe` with a temporary `.rdp` file (`rdp_windows.rs`) | FreeRDP (Homebrew) |
 | Global shortcut | KGlobalAccel | not available | not available |
@@ -262,9 +312,9 @@ Packaging scripts live in `scripts/` and `packaging/`:
 - `scripts/make-rpm.sh` builds with `packaging/fedora/termigator.spec` in a Fedora 45 container.
 - `scripts/make-macos.sh` builds `Termigator.app` and a DMG on macOS with KDE Craft (`packaging/macos/`);
   `.github/workflows/release.yml` runs it on GitHub's macOS runners.
-- `.github/workflows/release.yml`, on a tag `v*`, runs these scripts (but the Windows one) on GitHub's runners
-  and puts the packages, the sources archives and `SHA256SUMS` in a draft Release; the Windows installer
-  is built on Windows and added by hand.
+- `.github/workflows/release.yml`, on a tag `v*`, runs these scripts on GitHub's runners, the Windows
+  installer too (KDE Craft pinned to its binary cache), signs the installer for the updater (ADR-16) and
+  puts the packages, the sources archives and `SHA256SUMS` in a draft Release.
 - `scripts/make-windows-installer.ps1` stages the app and runs Inno Setup on
   `packaging/windows/termigator.iss`.
 - `scripts/fetch-ghostty.sh` fetches libghostty-vt into a local cache so builds work offline.
@@ -277,6 +327,20 @@ Packaging scripts live in `scripts/` and `packaging/`:
   real binary with `TERMIGATOR_SMOKE_TEST`, a private config directory and
   `--smoke-check=<area>/<File>.qml`; the QML file drives the UI through `Probe` (a bridge object).
   Run with `QT_QPA_PLATFORM=offscreen`.
+- `crates/termigator-term/tests/vt_conformance.rs`: a table of VT byte streams and the screen, cursor
+  or cell attribute each must leave (cursor moves, erase, insert/delete, scroll region, wrap, alt
+  screen, wide and combined cells, SGR, modes).
+- Rust/QML contracts (`src/qml_contract.rs`, test-only): the tests read the QML that consumes a
+  payload and compare it with what Rust builds. Tab effects: every kind has its `case` in
+  `TabSession.qml` and back, and each `case` reads only fields that effect sends. Pane plans, restore,
+  quick connect, reopen and local shell: each guard of the consuming function (`PaneOpen.qml`,
+  `PanesArea.qml`, `RdpHost.qml`) reads only fields of the variant that takes it, and the code after
+  the last guard only fields of the default variant. A renamed field on either side fails `cargo test`.
+- `crates/termigator-term-bridge/examples/stale_generation_check.rs` runs in `cargo test` (`test = true,
+  harness = false`): the C++ generation guards against stale pty output.
+- Platform coverage: `local_shell_smoke` (the default shell echoes a marker through the pty, ConPTY on
+  Windows) runs everywhere; the smoke tests that drive `/bin/sh` stubs or Unix file modes are
+  `cfg(unix)` and say why in their header.
 - `compat/golden/*.json` are golden fixtures (reference inputs and expected results).
 - `scripts/qmllint.sh` checks QML against a baseline (`scripts/qmllint.baseline`);
   `scripts/secret-audit.sh` runs secret-detection heuristics.
@@ -314,11 +378,16 @@ gone.
 
 **Status:** Accepted.
 
-**Decision.** Rust (portable-pty) spawns the process and owns the `Child` and the PTY. On Linux the
-C++ session reads a duplicate of the master fd with a `QSocketNotifier` on the GUI thread, forwards
-each chunk to Rust synchronously (`on_output`) and feeds the engine; this gives natural
-back-pressure. On Windows ConPTY has no descriptor to poll, so Rust threads read and write the pty
-and feed the session (feed mode, section 4.1). Session end: `try_wait` every second plus EIO/EOF.
+**Decision.** Rust (portable-pty) spawns the process and owns the `Child` and the PTY. On every
+platform the C++ session receives its output in feed mode: a Rust reader thread reads the pty
+and feeds the session (`feed_ghostty_pty`, bounded back-pressure), forwards each chunk to Rust
+synchronously (`on_output`) and into the engine; input and replies go back through `on_write`
+to a writer thread. One code path everywhere (the reader-thread path measured within noise of
+the old GUI-thread descriptor reads on Unix — docs/BENCHMARKS.md §8 — and ConPTY has no
+descriptor to poll at all). Session end: `try_wait` every second plus EIO/EOF.
+
+The tap to Rust (logs, asciicast, OSC 7, distro detection) is processed by `SinkWorker`, a thread
+behind a bounded channel; a full channel blocks the sender rather than dropping bytes.
 
 **Consequences.** Logs, asciicast, distro detection, OSC 7 and startup commands work on raw bytes
 (no charset round trip). Signals are sent only to Termigator's own `Child`, never to a recycled PID.
@@ -388,8 +457,8 @@ would tie the check to a session bus (none on Windows, in containers or over ssh
 
 **Status:** Accepted. Only `QAbstractListModel` from cxx-qt. The host tree is flattened (roles
 depth, kind, index, expanded) and reset on every change; drop zone (above/on/below) is computed in
-plain Rust from the y position in the row. The pane tree is a Rust structure serialised to JSON and
-QML builds `SplitView` recursively. Connection forms exchange JSON, so unknown keys survive an edit.
+plain Rust from the y position in the row. The pane tree is a Rust structure handed to QML as a
+QVariantMap (`qml_variant.rs`) and QML builds `SplitView` recursively. Connection forms exchange JSON, so unknown keys survive an edit.
 The local file pane uses `Qt.labs.folderlistmodel`. Rejected: `QAbstractItemModel` from Rust and
 `QFileSystemModel` (needless complexity).
 
@@ -421,8 +490,10 @@ terminal engine (ghostty-vt / libghostty-vt) is permissively licensed. Built-in 
 ### ADR-15: Terminal engine on ghostty-vt
 
 **Status:** Accepted. Emulation is done in Rust by Ghostty's VT engine through the `ghostty-vt`
-crate (libghostty-vt, version pinned exactly). The bridge provides the session QObject, the QML view
-that draws engine snapshots, key/mouse encoding, search, paste handling and colour schemes. This
+crate (libghostty-vt, version pinned exactly). `termigator-term` (no Qt) wraps it with the screen
+snapshot, key/mouse encoding, history search, URL detection, paste safety and colour palettes; the
+bridge provides the session QObject, the QML view that draws the snapshots, Qt key codes and the colour
+schemes read from disk. This
 replaced the vendored QMLTermWidget (ADR-2).
 
 ### ADR-16: Windows self-update through the Inno Setup installer
@@ -438,6 +509,24 @@ restart (tabs kept) and starts the installer silently in the same folder and mod
 `[Code]` waits for the old process, keeps the old `bin\`/`share\` until the new ones are in place and
 puts them back on failure, then starts the new or the old version. Linux and macOS only check and
 point to the release page: their package managers update them. Details: `packaging/windows/UPDATES.md`.
+
+### ADR-17: Pure logic in core, adapters in the binary, `app/` holds GUI-thread state
+
+**Status:** Accepted. Services (hosts and the connection editor's forms, files, vault, tools, update check,
+panes/actions, close action) are plain Rust in `termigator-core`, testable without a display (decision P5a-1 of the
+refactor). `crates/termigator/src/app/` holds only state that lives on the GUI thread: the session
+registry (`sessions.rs`) and the ControlMaster gate (`cm_gate.rs`, `gates.rs`). The cxx-qt QObjects are
+adapters over these. `AppState` is in `shell_qobj.rs`; `run()` hands it over once and every QObject
+takes the shared handle once, in `initialize()`, from the hand-over cell (`APP`, a thread-local)
+and borrows it per call (`borrow_app`); apart from `run()` itself (the release pump at exit), no other
+code fetches it. Run-wide GUI state lives in
+`AppState` too (the transfer queues `queue_scp` finds by name, the lines that had to start without
+folder tracking). The session registry also stores each registration's delivery
+address (the owning core's thread handle), so retiring a session also unroutes it. Structured payloads for QML are `serde_json::Value` converted to QVariant
+(`qml_variant.rs`); there is no typed schema (decision 7a): the tab effects and the pane plans are held
+field by field by tests against the QML that reads them (§10). The rule for new code: a decision that needs no Qt, no
+GUI-thread state and no process handle goes to core with a test; the adapter reads the environment and
+the clock, calls it and carries out the answer. The update transport stays in C++.
 
 ## 12. Deliberate behaviour choices
 
@@ -456,3 +545,22 @@ Behaviour chosen on purpose (also noted in module comments); do not "restore" an
 - `user@host` from imports and config passes `ssh_target_guard` (no leading `-`, whitespace, control
   characters or `@` in the host).
 - The old repo-checkout config mode (`<repo>/config`) does not exist.
+
+## 13. Known limits and next steps
+
+What the architecture still owes, roughly in order; none of it changes behaviour.
+
+- Rust/QML contracts: tab effects and pane plans are checked field by field against the QML that
+  reads them; the other panels' payloads and the QML→Rust arguments (`JSON.stringify`) are not.
+- Size: the shell window's QObject is still over 1000 lines; the terminal, Files and transfers
+  adapters are split into submodules (main file under 500 lines, each part under 600), and the four
+  largest QML views into components (each under 700 lines).
+- Process-global state left in the binary (`AppState` holds the rest): the armed and verified
+  installer (`update_qobj.rs`, it must outlive the event loop), the restart flag (`shell_qobj.rs`), the
+  window-transparency flag read before QML loads (`lib.rs`), the hand-over cell `APP` and the control
+  server (thread-locals in `shell_qobj.rs`), the session router (`terminal_qobj/router.rs`), the last
+  bell time (`terminal_qobj/look.rs`), the terminal core token counter, the pty writer table
+  (`platform.rs`) and, on Windows, the job object and the RDP counter.
+- GUI-thread exceptions from section 5 (`ssh -G` once per target, again after 60 s when it gave no
+  answer; the reap in `Pty::close`) stay until a stall is reported.
+- Windows: several smoke tests drive `/bin/sh` stubs or Unix file modes and run on Unix only.
