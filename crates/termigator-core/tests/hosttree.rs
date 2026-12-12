@@ -5,8 +5,8 @@ mod common;
 use serde_json::Value as J;
 use termigator_core::config::doc::{Value, load as yaml_load};
 use termigator_core::hosttree::{
-    DropAction, EntryKind, EntryRef, Hooks, Icon, Row, RowKind, Tree, TreeState, Zone, apply_drop,
-    build, drop_zone, entry_moved, resolve_drop,
+    DropAction, EntryKind, EntryRef, Hooks, Icon, Row, RowKind, SortMode, Tree, TreeState, Zone,
+    apply_drop, build, drop_zone, entry_moved, resolve_drop, resolve_drop_sorted,
 };
 
 // ---- golden decoding -------------------------------------------------------------------
@@ -881,4 +881,97 @@ connections:
     let found = build(&c, &open, "boom bad-shut", &hooks);
     assert_eq!(hooks.0.get(), 4);
     assert!(found.rows.iter().any(|r| r.label == "bad-shut" && r.error));
+}
+
+// ---- defensive drop paths ---------------------------------------------------------------
+
+#[test]
+fn a_drop_with_an_out_of_range_current_row_is_ignored() {
+    let t = build(&dnd_cfg(), &dnd_state(), "", &());
+    let target = row_of(&t.rows, conn(0));
+    assert_eq!(
+        resolve_drop(&t.rows, t.rows.len(), &[], Some((target, Zone::On))),
+        DropAction::Ignore
+    );
+}
+
+#[test]
+fn a_target_index_past_the_rows_counts_as_empty_space() {
+    let t = build(&dnd_cfg(), &dnd_state(), "", &());
+    let cur = row_of(&t.rows, conn(4)); // `top`, at the top level
+    assert_eq!(
+        resolve_drop(&t.rows, cur, &[], Some((t.rows.len(), Zone::On))),
+        DropAction::EntryMoves {
+            moving: vec![conn(4)],
+            group: String::new(),
+        }
+    );
+}
+
+#[test]
+fn a_drop_onto_the_recent_row_is_ignored() {
+    let t = build(
+        &cfg("connections: [{label: a, host: h}]\nrecent: ['h||']\n"),
+        &TreeState::default(),
+        "",
+        &(),
+    );
+    let cur = t
+        .rows
+        .iter()
+        .position(|r| r.kind == RowKind::Connection && !r.in_recent)
+        .expect("the entry outside Recent");
+    let recent = t
+        .rows
+        .iter()
+        .position(|r| r.kind == RowKind::Recent)
+        .expect("Recent");
+    assert_eq!(
+        resolve_drop(&t.rows, cur, &[], Some((recent, Zone::On))),
+        DropAction::Ignore
+    );
+}
+
+#[test]
+fn a_manual_drop_onto_a_folder_stays_a_plain_reparenting() {
+    let c = dnd_cfg();
+    let t = build(&c, &dnd_state(), "", &());
+    let cur = group_row(&t.rows, "prod");
+    let target = group_row(&t.rows, "infra");
+    assert_eq!(
+        resolve_drop_sorted(
+            &t.rows,
+            cur,
+            &[],
+            Some((target, Zone::On)),
+            SortMode::Manual
+        ),
+        DropAction::FolderMoved {
+            path: "prod".into(),
+            parent: "infra".into(),
+        }
+    );
+}
+
+#[test]
+fn applying_an_ignore_leaves_the_config_untouched() {
+    let mut c = dnd_cfg();
+    let before = c.clone();
+    assert_eq!(
+        apply_drop(&mut c, &mut TreeState::default(), &DropAction::Ignore),
+        Ok(None)
+    );
+    assert_eq!(c, before);
+}
+
+#[test]
+fn a_multi_entry_move_selects_the_first_entry_that_actually_moved() {
+    let (mut c, mut st) = (dnd_cfg(), dnd_state());
+    let action = DropAction::EntryMoves {
+        moving: vec![conn(0), conn(4)],
+        group: "prod".into(),
+    };
+    let select = apply_drop(&mut c, &mut st, &action).expect("move");
+    assert_eq!(select, Some(conn(4)));
+    assert_eq!(in_folder(&c, "prod"), ["a", "b", "c", "top"]);
 }

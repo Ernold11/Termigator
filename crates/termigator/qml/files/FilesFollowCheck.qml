@@ -82,7 +82,14 @@ Item {
                 return;
             if (++check.waited > 150)
                 return check.bail("timeout");
-            if (check.steps[check.step]() !== false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.bail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== false) {
                 check.step++;
                 check.waited = 0;
             }

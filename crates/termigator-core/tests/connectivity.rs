@@ -1,5 +1,6 @@
 //! Connectivity endpoint selection against the golden fixtures (compat/golden/connectivity_*.json);
 //! the probes run against throwaway listeners on 127.0.0.1 (no external network).
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::io::Write;

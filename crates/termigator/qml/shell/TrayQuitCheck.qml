@@ -75,7 +75,14 @@ Item {
         onTriggered: {
             if (check.step >= check.steps.length)
                 return;
-            if (check.steps[check.step]() === false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result === false) {
                 if (++check.waits > 300)
                     check.fail("timed out");
                 return;

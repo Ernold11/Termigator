@@ -1,6 +1,7 @@
 //! Single-instance lock and hand-over (no Qt).
 // Unix-only for now: uses modes, symlinks, sockets or sh stubs.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods)]
 
 use std::ffi::OsString;
 use std::io::{Read, Write};

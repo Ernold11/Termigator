@@ -159,7 +159,7 @@ Item {
             expect(box !== undefined && !box.checked, "autostart box");
             box.toggle();
             box.toggled(); // toggle() flips the state; the signal is what a click adds
-            same(JSON.parse(tools.backend.autostartJson()), ["auto", "bad"], "autostart saved");
+            same(tools.backend.autostart(), ["auto", "bad"], "autostart saved");
             win.select("bad");
             return shot(win, "tunnels");
         },
@@ -447,7 +447,13 @@ Item {
                 check.waitFor = null;
                 check.waited = 0;
             }
-            const result = check.steps[check.step]();
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
             if (typeof result === "function") {
                 check.waitFor = result;
                 ++check.step;

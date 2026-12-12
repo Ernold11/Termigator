@@ -92,10 +92,13 @@ fn try_wait_sees_exit_quickly() {
 fn resize_is_visible_to_the_child() {
     let mut pty = Pty::spawn(&spec(&["sh", "-c", "stty size; read x; stty size"])).unwrap();
     read_until(&mut pty, b"24 80");
-    pty.resize(Size {
-        cols: 132,
-        rows: 43,
-    })
+    pty.resize(
+        Size {
+            cols: 132,
+            rows: 43,
+        },
+        (1056, 688),
+    )
     .unwrap();
     assert_eq!(
         pty.size().unwrap(),
@@ -104,8 +107,22 @@ fn resize_is_visible_to_the_child() {
             rows: 43
         }
     );
+    // The pixel size reaches the tty too: what chafa, sixel and the kitty protocol read back.
+    let ws = rustix::termios::tcgetwinsize(pty.master_fd()).unwrap();
+    assert_eq!((ws.ws_xpixel, ws.ws_ypixel), (1056, 688));
     pty.write_all(b"\n").unwrap();
     read_until(&mut pty, b"43 132");
+    assert!(pty.wait().unwrap().success());
+}
+
+/// The tty erases whole UTF-8 characters in canonical mode (`read`, password prompts), as
+/// Konsole's Pty does: IUTF8 is set before the child starts, so the child itself sees it.
+#[test]
+fn line_editing_is_utf8_aware() {
+    let mut pty = Pty::spawn(&spec(&["stty", "-a"])).unwrap();
+    let out = String::from_utf8_lossy(&read_to_end(&mut pty)).into_owned();
+    let flags: Vec<&str> = out.split_whitespace().collect();
+    assert!(flags.contains(&"iutf8"), "IUTF8 off in the child:\n{out}");
     assert!(pty.wait().unwrap().success());
 }
 

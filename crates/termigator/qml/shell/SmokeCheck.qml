@@ -437,7 +437,14 @@ Item {
         repeat: true
         running: check.step < check.steps.length
         onTriggered: {
-            if (check.steps[check.step]() !== check.retry)
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== check.retry)
                 ++check.step;
         }
     }

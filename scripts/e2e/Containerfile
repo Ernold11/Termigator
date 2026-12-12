@@ -1,0 +1,13 @@
+# SSH server for the end-to-end checks (crates/termigator/tests/e2e_ssh.rs); built and run by scripts/e2e-sshd.sh.
+# Throwaway test accounts only: alice logs in with the generated key; alice → `sudo su - func` without a password
+# (Files as another user), `sudo su - pfunc` with alice's test password.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server sudo procps \
+ && useradd -m -s /bin/bash alice && useradd -m -s /bin/bash func && useradd -m -s /bin/bash pfunc \
+ && echo 'alice:alice-pw' | chpasswd \
+ && printf 'alice ALL=(root) NOPASSWD: /usr/bin/su func, /usr/bin/su - func\nalice ALL=(root) /usr/bin/su - pfunc\n' > /etc/sudoers.d/alice \
+ && chmod 440 /etc/sudoers.d/alice && mkdir -p /run/sshd && echo func-only > /home/func/FUNC_FILE && chmod 700 /home/func \
+ && printf 'MaxStartups 100\nMaxSessions 100\nLogLevel VERBOSE\n' > /etc/ssh/sshd_config.d/e2e.conf
+COPY key.pub /home/alice/.ssh/authorized_keys
+RUN chown -R alice: /home/alice/.ssh && chmod 700 /home/alice/.ssh && chmod 600 /home/alice/.ssh/authorized_keys
+CMD ["/usr/sbin/sshd", "-D", "-e", "-p", "2222"]

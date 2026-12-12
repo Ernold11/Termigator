@@ -1,2 +1,5 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+disallowed-methods = [
+  { path = "std::thread::spawn", reason = "use std::thread::Builder: spawn panics when no thread can start (Phase 4)" },
+]

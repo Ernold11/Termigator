@@ -82,6 +82,8 @@ ARCH_VER="${VERSION%%+git*}"
 if [[ $WT_VER != "$ARCH_VER" ]]; then
   echo "warning: worktree Cargo.toml is $WT_VER but HEAD (what we build) is $ARCH_VER — commit the bump before make-deb" >&2
 fi
+# A pre-release (0.10.0-beta.1) sorts before its final release only as 0.10.0~beta.1 for dpkg.
+VERSION="$(printf %s "$VERSION" | tr - '~')"
 DEB="termigator_${VERSION}_${DISTRO}_amd64.deb"
 APPOUT="$REPO/target/appimage"
 mkdir -p "$OUT" "$CACHE" "$APPOUT" "$CACHE/apt-lists"

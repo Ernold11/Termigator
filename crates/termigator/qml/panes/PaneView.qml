@@ -160,7 +160,7 @@ FocusScope {
 
     // The active pane follows keyboard focus as well as clicks.
     onActiveFocusChanged: {
-        if (activeFocus && paneId >= 0)
+        if (activeFocus && paneId >= 0 && !area.rebuilding)
             area.setActive(paneId);
     }
 

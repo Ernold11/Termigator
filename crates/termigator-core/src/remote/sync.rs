@@ -31,33 +31,67 @@
 //!   folders (`os.walk` does the latter too).
 
 use crate::platform;
+use serde_json::{Value as J, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::doc::Value;
 use crate::config::model::{strip_space, value_int};
-use crate::remote::listing::{Argv, RemoteOps, quote_bytes, remote_join};
+use crate::proto::ssh::{expand_user, quote_repr};
+use crate::remote::listing::{Argv, RemoteOps, display_name, human_size, quote_bytes, remote_join};
 
-/// FAT / SMB round mtimes to 2 s.
+/// mtime tolerance in seconds (FAT / SMB round mtimes to 2 s).
 pub const MTIME_SLACK: i64 = 2;
+/// The line before the `find` output, so it can be told from the ssh login noise.
 pub const SYNC_MARKER: &str = "@@TERMIGATOR-SYNC@@";
 
 /// Shown when a plan contains a path that leaves the local folder.
 pub const OUTSIDE_MSG: &str =
     "A path in the plan points outside the local folder — nothing was copied.";
 
+/// The expanded local root of a compare or a run: `text` stripped, a leading `~` from `home`.
+pub fn expanded_local_root(text: &str, home: Option<&str>) -> PathBuf {
+    PathBuf::from(expand_user(strip_space(text), home))
+}
+
+/// The two roots of a Synchronize compare: the local folder must exist and the remote one must
+/// not be empty. Returns them ready for the argv builder / the plan.
+pub fn compare_roots(
+    local_text: &str,
+    remote_text: &str,
+    home: Option<&str>,
+) -> Result<(PathBuf, Vec<u8>), String> {
+    let local_path = expanded_local_root(local_text, home);
+    if !local_path.is_dir() {
+        return Err(format!("{} is not a folder.", local_path.display()));
+    }
+    let remote = strip_space(remote_text).as_bytes().to_vec();
+    if remote.is_empty() {
+        return Err("Enter the remote folder.".to_owned());
+    }
+    Ok((local_path, remote))
+}
+
+/// One file or folder of a tree: its kind, size and whole-second mtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Node {
+    /// A folder (its children are separate entries).
     pub is_dir: bool,
+    /// Bytes (0 for a folder).
     pub size: i64,
+    /// Whole-second modification time.
     pub mtime: i64,
 }
 
+/// Which side the copies go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
+    /// Local → remote.
     Upload,
+    /// Remote → local.
     Download,
+    /// Both sides, the newer one winning a difference.
     Both,
 }
 
@@ -73,12 +107,19 @@ impl Direction {
     }
 }
 
+/// One action of a sync plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncOp {
+    /// Overwrite the server's file.
     Upload,
+    /// Overwrite the local file.
     Download,
+    /// Create the folder on the server.
     MkdirRemote,
+    /// Create the folder here.
     MkdirLocal,
+    /// Left alone: a folder on one side and a file on the other, or the same mtime with a
+    /// different size in two-way mode.
     Conflict,
 }
 
@@ -95,17 +136,22 @@ impl SyncOp {
     }
 }
 
+/// One action of the dialog's table: what to do, to which path, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncAction {
+    /// What to do.
     pub op: SyncOp,
     /// Path relative to both roots, `/`-separated.
     pub rel: Vec<u8>,
+    /// The text shown in the "reason" column (one of the constants here).
     pub reason: &'static str,
+    /// Bytes of the file to copy (0 for the other operations).
     pub size: i64,
 }
 
-/// One-way copies of a file that is older than the one it replaces.
+/// A one-way copy of a file that is older than the one it replaces (upload).
 pub const OLDER_HERE: &str = "older here — replaces a newer file on the server";
+/// The same for a download.
 pub const OLDER_THERE: &str = "older on the server — replaces a newer file here";
 const MISSING_THERE: &str = "missing on the server";
 const MISSING_HERE: &str = "missing here";
@@ -411,8 +457,11 @@ pub fn plan_sync(local: &Tree, remote: &Tree, direction: Direction) -> Vec<SyncA
 /// One file copy of a run (the caller adds scp argv, `-p` preserve and the connection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyJob {
+    /// Upload (else download).
     pub upload: bool,
+    /// The path on this machine.
     pub local: PathBuf,
+    /// The full path on the server.
     pub remote: Vec<u8>,
     /// The relative path, shown as the job's label.
     pub label: Vec<u8>,
@@ -425,6 +474,7 @@ pub struct RunPlan {
     pub local_dirs: Vec<PathBuf>,
     /// Full remote paths to create (missing folders and the parents of uploads), sorted.
     pub remote_dirs: Vec<Vec<u8>>,
+    /// The file copies, in plan order.
     pub copies: Vec<CopyJob>,
 }
 
@@ -488,6 +538,79 @@ impl RunPlan {
     }
 }
 
+/// Display label of each sync operation.
+pub fn op_label(op: SyncOp) -> &'static str {
+    match op {
+        SyncOp::Upload => "↑ Upload",
+        SyncOp::Download => "↓ Download",
+        SyncOp::MkdirRemote => "+ Folder on server",
+        SyncOp::MkdirLocal => "+ Folder here",
+        SyncOp::Conflict => "⚠ Skip",
+    }
+}
+
+/// The rows of the dialog's table and the message under the form.
+pub fn plan_json(plan: &[SyncAction], rejected: &[Vec<u8>]) -> (J, &'static str, String) {
+    let rows: Vec<J> = plan
+        .iter()
+        .map(|a| {
+            let copy = matches!(a.op, SyncOp::Upload | SyncOp::Download);
+            json!({
+                "op": a.op.as_str(),
+                "opLabel": op_label(a.op),
+                "rel": display_name(&a.rel),
+                "size": if copy { human_size(a.size) } else { String::new() },
+                "reason": a.reason,
+                "checkable": a.op != SyncOp::Conflict,
+                // A copy over a newer file starts unticked.
+                "checked": a.op != SyncOp::Conflict && !a.replaces_newer(),
+                "risky": a.replaces_newer(),
+                "replaces": a.replaces_existing(),
+            })
+        })
+        .collect();
+    let copies = plan
+        .iter()
+        .filter(|a| matches!(a.op, SyncOp::Upload | SyncOp::Download))
+        .count();
+    let conflicts = plan.iter().filter(|a| a.op == SyncOp::Conflict).count();
+    let older = plan.iter().filter(|a| a.replaces_newer()).count();
+    let (mut level, mut text) = if plan.is_empty() {
+        ("positive", "Both folders are already in sync.".to_owned())
+    } else {
+        (
+            if conflicts > 0 || older > 0 {
+                "warning"
+            } else {
+                "info"
+            },
+            format!(
+                "{copies} file(s) to copy{}{} — untick what should not be copied.",
+                if conflicts > 0 {
+                    format!(", {conflicts} conflict(s) left alone")
+                } else {
+                    String::new()
+                },
+                if older > 0 {
+                    format!(", {older} would replace a newer file (unticked)")
+                } else {
+                    String::new()
+                }
+            ),
+        )
+    };
+    if let Some(first) = rejected.first() {
+        // Never silently — the server sent paths that leave the folder.
+        level = "error";
+        text = format!(
+            "The server listed {} path(s) that point outside the folder (e.g. {}) — left out.",
+            rejected.len(),
+            quote_repr(&display_name(first))
+        );
+    }
+    (json!({"rows": rows}), level, text)
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -519,5 +642,146 @@ mod windows_tests {
             local_target(unc, b"f"),
             Some(PathBuf::from(r"\\srv\share\dst\f"))
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::ssh::Env;
+    use crate::remote::listing::REMOTE_OS_KEY;
+
+    fn record(kind: &[u8], size: &[u8], mtime: &[u8], rel: &[u8]) -> Vec<u8> {
+        [kind, b"\0", size, b"\0", mtime, b"\0", rel, b"\0"].concat()
+    }
+
+    fn action(op: SyncOp, rel: &[u8], reason: &'static str, size: i64) -> SyncAction {
+        SyncAction {
+            op,
+            rel: rel.to_vec(),
+            reason,
+            size,
+        }
+    }
+
+    /// Only the three words the dialog sends are directions; `as_str` gives them back.
+    #[test]
+    fn only_the_known_directions_parse() {
+        assert_eq!(Direction::parse("upload"), Some(Direction::Upload));
+        assert_eq!(Direction::parse("download"), Some(Direction::Download));
+        assert_eq!(Direction::parse("both"), Some(Direction::Both));
+        assert_eq!(Direction::parse(""), None);
+        assert_eq!(Direction::parse("Both"), None, "no case folding");
+        assert_eq!(Direction::parse("both "), None, "no trimming");
+        let names: Vec<&str> = [
+            SyncOp::Upload,
+            SyncOp::Download,
+            SyncOp::MkdirRemote,
+            SyncOp::MkdirLocal,
+            SyncOp::Conflict,
+        ]
+        .iter()
+        .map(|op| op.as_str())
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "upload",
+                "download",
+                "mkdir-remote",
+                "mkdir-local",
+                "conflict"
+            ]
+        );
+    }
+
+    /// A Windows host gets a clear refusal, not a `find` command it cannot run.
+    #[test]
+    fn a_windows_host_has_no_folder_sync() {
+        let conn = Value::Map(vec![
+            (Value::Str("host".into()), Value::Str("srv".into())),
+            (Value::Str("user".into()), Value::Str("u".into())),
+            (
+                Value::Str(REMOTE_OS_KEY.into()),
+                Value::Str("windows".into()),
+            ),
+        ]);
+        let launch = Value::Map(Vec::new());
+        let env = Env {
+            which: Box::new(|_| None),
+            control_dir: None,
+            home: None,
+        };
+        let ops = RemoteOps {
+            conn: &conn,
+            launch: &launch,
+            env: &env,
+        };
+        assert_eq!(
+            remote_tree_argv(&ops, b"/x"),
+            Err("Folder sync is not available for Windows hosts yet.".to_owned())
+        );
+    }
+
+    /// Output without the marker (a failing shell, login noise) is an empty tree, not an error.
+    #[test]
+    fn output_without_the_marker_is_an_empty_tree() {
+        let (tree, rejected) = parse_remote_tree(b"sh: petname: command not found\n");
+        assert!(tree.is_empty());
+        assert!(rejected.is_empty());
+    }
+
+    /// Records with an unknown type, a non-numeric size or an inf / nan mtime are skipped
+    /// silently; only the paths that leave the folder are reported.
+    #[test]
+    fn records_with_unusable_fields_are_skipped() {
+        let mut out = [SYNC_MARKER.as_bytes(), b"\n"].concat();
+        out.extend(record(b"f", b"3", b"1700000000.5", b"keep.txt"));
+        out.extend(record(b"d", b"0", b"1700000000", b"dir"));
+        out.extend(record(b"f", b"3", b"inf", b"inf.txt"));
+        out.extend(record(b"f", b"3", b"nan", b"nan.txt"));
+        out.extend(record(b"f", b"x", b"1700000000", b"size.txt"));
+        out.extend(record(b"l", b"3", b"1700000000", b"link"));
+        out.extend(record(b"f", b"3", b"1700000000", b"../up"));
+        let (tree, rejected) = parse_remote_tree(&out);
+        let keys: Vec<&[u8]> = tree.keys().map(Vec::as_slice).collect();
+        assert_eq!(keys, [b"dir".as_slice(), b"keep.txt"]);
+        assert_eq!(tree[b"keep.txt".as_slice()].mtime, 1_700_000_000);
+        assert_eq!(rejected, [b"../up".to_vec()]);
+    }
+
+    /// A copy over a newer file starts unticked and says so; plain copies are an "info" note.
+    #[test]
+    fn a_copy_over_a_newer_file_is_risky_and_unticked() {
+        let risky = [action(SyncOp::Upload, b"a.txt", OLDER_HERE, 7)];
+        let (rows, level, text) = plan_json(&risky, &[]);
+        assert_eq!(level, "warning");
+        assert_eq!(
+            text,
+            "1 file(s) to copy, 1 would replace a newer file (unticked) — untick what should not \
+             be copied."
+        );
+        let row = &rows["rows"][0];
+        assert_eq!(row["checked"], J::Bool(false));
+        assert_eq!(row["risky"], J::Bool(true));
+        assert_eq!(row["replaces"], J::Bool(true));
+        assert_eq!(row["size"], "7 B");
+
+        let plain = [action(SyncOp::Upload, b"b.txt", MISSING_THERE, 0)];
+        let (rows, level, text) = plan_json(&plain, &[]);
+        assert_eq!(level, "info");
+        assert_eq!(
+            text,
+            "1 file(s) to copy — untick what should not be copied."
+        );
+        assert_eq!(rows["rows"][0]["replaces"], J::Bool(false));
+
+        let (_, level, text) = plan_json(&risky, &[b"../x".to_vec(), b"/abs".to_vec()]);
+        assert_eq!(level, "error");
+        assert!(
+            text.starts_with("The server listed 2 path(s) that point outside the folder"),
+            "{text}"
+        );
+        assert!(text.contains("'../x'"), "{text}");
     }
 }

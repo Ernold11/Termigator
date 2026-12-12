@@ -47,13 +47,13 @@ Item {
     function rows() {
         const out = [];
         for (let r = 0; r < panel.list.count; ++r)
-            out.push(JSON.parse(panel.hosts.rowJson(r)).label);
+            out.push(panel.hosts.row(r).label);
         return out.join(",");
     }
 
     function rowOf(label) {
         for (let r = 0; r < panel.list.count; ++r)
-            if (JSON.parse(panel.hosts.rowJson(r)).label === label)
+            if (panel.hosts.row(r).label === label)
                 return r;
         return -1;
     }

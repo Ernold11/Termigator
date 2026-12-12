@@ -966,10 +966,10 @@ Item {
             "fn": () => {
                 expect(files.cwd === remote + "/lfolder" && !files.busy, "followed while off");
                 panel.followButton.toggle();
-                panel.followDirectory(remote);
+                files.terminalReported(remote);
                 expect(files.cwd === remote + "/lfolder", "button off ignored? " + files.cwd);
                 panel.followButton.toggle();
-                panel.followDirectory(remote);
+                files.terminalReported(remote);
             }
         },
         // Going elsewhere by hand pauses following (the button shows off); a prompt in the same
@@ -979,7 +979,7 @@ Item {
             "fn": () => {
                 if (!inDir(remote))
                     return false;
-                expect(panel.followButton.checked && !panel.followPaused, "following before the pause");
+                expect(files.followOn && !files.followPaused, "following before the pause");
                 files.navigate(remote + "/lfolder");
             }
         },
@@ -988,10 +988,10 @@ Item {
             "fn": () => {
                 if (!inDir(remote + "/lfolder"))
                     return false;
-                expect(!panel.followButton.checked && panel.followPaused, "not paused by going elsewhere");
-                panel.followDirectory(remote); // the same folder again: a new prompt, no cd
-                expect(files.cwd === remote + "/lfolder" && panel.followPaused, "a prompt ended the pause");
-                panel.setFollow(true);
+                expect(!files.followOn && files.followPaused, "not paused by going elsewhere");
+                files.terminalReported(remote); // the same folder again: a new prompt, no cd
+                expect(files.cwd === remote + "/lfolder" && files.followPaused, "a prompt ended the pause");
+                files.setFollow(true);
             }
         },
         {
@@ -999,7 +999,7 @@ Item {
             "fn": () => {
                 if (!inDir(remote))
                     return false;
-                expect(panel.followButton.checked && !panel.followPaused, "the button did not resume");
+                expect(files.followOn && !files.followPaused, "the button did not resume");
                 files.goUp();
             }
         },
@@ -1008,8 +1008,8 @@ Item {
             "fn": () => {
                 if (files.busy || files.cwd === remote)
                     return false;
-                expect(panel.followPaused, "going up did not pause");
-                panel.followDirectory(remote + "/lfolder"); // a cd in the terminal
+                expect(files.followPaused, "going up did not pause");
+                files.terminalReported(remote + "/lfolder"); // a cd in the terminal
             }
         },
         {
@@ -1017,8 +1017,8 @@ Item {
             "fn": () => {
                 if (!inDir(remote + "/lfolder"))
                     return false;
-                expect(panel.followButton.checked && !panel.followPaused, "a cd did not resume");
-                panel.followDirectory(remote);
+                expect(files.followOn && !files.followPaused, "a cd did not resume");
+                files.terminalReported(remote);
             }
         },
         {
@@ -1469,7 +1469,7 @@ Item {
                 const hosts = find("hostsPanel", shell.contentItem);
                 let row = -1;
                 for (let r = 0; r < hosts.list.count; ++r) {
-                    const i = JSON.parse(hosts.hosts.rowJson(r));
+                    const i = hosts.hosts.row(r);
                     if (i.kind === "connection" && i.label === "box")
                         row = r;
                 }
@@ -1637,6 +1637,8 @@ Item {
                     return false;
                 expect(panel.asUser.user !== "" && find("filesAsUserText", panel).text.indexOf("Files works as " + panel.asUser.user) === 0, "frame " + find("filesAsUserText", panel).text);
                 expect(names().indexOf("f1.txt") >= 0, "listing " + names());
+                // No user switch in this tab's terminal: nothing to follow.
+                expect(!find("filesAsUserFollow", panel).visible, "follow offered without a user switch");
                 // The stand-in ssh refuses SFTP to this host: the upload has to go through the shell.
                 panel.uploadPaths([local + "/up1.txt"], -1);
             }

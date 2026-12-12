@@ -141,6 +141,39 @@ fn cached_lookup(
     hit
 }
 
+/// OS error text in the `[Errno 13] Permission denied: '/path'` style.
+pub fn os_error_text(e: &std::io::Error, path: &std::path::Path) -> String {
+    match e.raw_os_error() {
+        Some(n) => {
+            let text = std::io::Error::from_raw_os_error(n).to_string();
+            let text = text.split(" (os error").next().unwrap_or(&text);
+            format!("[Errno {n}] {text}: '{}'", path.display())
+        }
+        None => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod error_text_tests {
+    use super::os_error_text;
+    use std::path::Path;
+
+    #[test]
+    fn os_errors_read_like_golden() {
+        // "Permission denied" is errno 13 on Unix, ERROR_ACCESS_DENIED (5) on Windows.
+        let (n, text) = if cfg!(windows) {
+            (5, "Access is denied.")
+        } else {
+            (13, "Permission denied")
+        };
+        let e = std::io::Error::from_raw_os_error(n);
+        assert_eq!(
+            os_error_text(&e, Path::new("/x/y.log")),
+            format!("[Errno {n}] {text}: '/x/y.log'")
+        );
+    }
+}
+
 #[cfg(test)]
 mod path_cache_tests {
     use super::cached_lookup;

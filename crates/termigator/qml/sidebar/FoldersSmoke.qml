@@ -35,13 +35,13 @@ Item {
     function rows() {
         const out = [];
         for (let r = 0; r < panel.list.count; ++r)
-            out.push(JSON.parse(panel.hosts.rowJson(r)).label);
+            out.push(panel.hosts.row(r).label);
         return out.join(",");
     }
 
     function rowOf(label) {
         for (let r = 0; r < panel.list.count; ++r)
-            if (JSON.parse(panel.hosts.rowJson(r)).label === label)
+            if (panel.hosts.row(r).label === label)
                 return r;
         return -1;
     }
@@ -56,7 +56,7 @@ Item {
             panel = find("hostsPanel", shell.contentItem);
             if (!expect(panel !== null, "no hosts panel"))
                 return;
-            if (JSON.parse(panel.hosts.rowJson(rowOf("lab"))).expanded) {
+            if (panel.hosts.row(rowOf("lab")).expanded) {
                 expect(rows() === "Recent,c,lab,inner,a,c", "restored " + rows());
                 toggle("inner");
                 expect(rows() === "Recent,c,lab,inner,d,a,c", "inner opened " + rows());

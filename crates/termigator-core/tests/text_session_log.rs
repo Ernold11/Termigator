@@ -2,7 +2,10 @@
 
 mod common;
 
-use termigator_core::text::session_log::{LocalTime, LogFormatter, render_log_path_with_home};
+use termigator_core::config::doc::Value;
+use termigator_core::text::session_log::{
+    LocalTime, LogFormatter, auto_log_path_with_home, render_log_path_with_home,
+};
 
 const NOW: LocalTime = LocalTime {
     year: 2026,
@@ -158,4 +161,84 @@ fn k1_c1_csi_eats_polish_s_acute() {
     // Known defect kept: C5 9B ("ś") loses its second byte to the C1 CSI rule, which then swallows
     // the following bytes up to a CSI final byte (here the "o" of "ok").
     assert_eq!(fmt(true, false).feed("ś ok m!\n".as_bytes()), b"\xc5k m!\n");
+}
+
+fn launch_value(pairs: &[(&str, Value)]) -> Value {
+    Value::Map(
+        pairs
+            .iter()
+            .map(|(k, v)| (Value::Str((*k).to_owned()), v.clone()))
+            .collect(),
+    )
+}
+
+fn conn_value(pairs: &[(&str, &str)]) -> Value {
+    Value::Map(
+        pairs
+            .iter()
+            .map(|(k, v)| (Value::Str((*k).to_owned()), Value::Str((*v).to_owned())))
+            .collect(),
+    )
+}
+
+#[test]
+fn auto_log_is_none_when_disabled_or_local() {
+    let conn = conn_value(&[("host", "h"), ("user", "u")]);
+    for opts in [
+        launch_value(&[]),
+        launch_value(&[("session_log_auto", Value::Bool(false))]),
+        launch_value(&[("session_log_auto", Value::Str(String::new()))]),
+    ] {
+        assert_eq!(
+            auto_log_path_with_home(&opts, Some(&conn), "title", NOW, Some("/home/u")),
+            None
+        );
+    }
+    let on = launch_value(&[("session_log_auto", Value::Bool(true))]);
+    assert_eq!(
+        auto_log_path_with_home(&on, None, "title", NOW, Some("/home/u")),
+        None
+    );
+}
+
+#[test]
+fn auto_log_expands_the_template_with_the_entry() {
+    let conn = conn_value(&[("host", "10.0.0.5"), ("user", "root")]);
+    let on = launch_value(&[
+        ("session_log_auto", Value::Bool(true)),
+        (
+            "session_log_template",
+            Value::Str("~/logs/{label}/{host}-{user}-{date}_{time}.log".to_owned()),
+        ),
+    ]);
+    assert_eq!(
+        auto_log_path_with_home(&on, Some(&conn), "prod db", NOW, Some("/home/u")),
+        Some("/home/u/logs/prod_db/10.0.0.5-root-2026-10-21_090507.log".to_owned())
+    );
+}
+
+#[test]
+fn auto_log_with_an_empty_template_uses_the_default() {
+    let conn = conn_value(&[("host", "h"), ("user", "u")]);
+    let on = launch_value(&[
+        ("session_log_auto", Value::Bool(true)),
+        ("session_log_template", Value::Str(String::new())),
+    ]);
+    assert_eq!(
+        auto_log_path_with_home(&on, Some(&conn), "My Title", NOW, Some("/home/u")),
+        Some("/home/u/termigator-logs/My_Title/2026-10-21_090507.log".to_owned())
+    );
+}
+
+#[test]
+fn auto_log_with_a_null_template_uses_the_default() {
+    let conn = conn_value(&[("host", "h"), ("user", "u")]);
+    let on = launch_value(&[
+        ("session_log_auto", Value::Bool(true)),
+        ("session_log_template", Value::Null),
+    ]);
+    assert_eq!(
+        auto_log_path_with_home(&on, Some(&conn), "My Title", NOW, Some("/home/u")),
+        Some("/home/u/termigator-logs/My_Title/2026-10-21_090507.log".to_owned())
+    );
 }

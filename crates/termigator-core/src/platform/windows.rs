@@ -321,11 +321,6 @@ pub fn exit_signal(_s: &ExitStatus) -> Option<i32> {
     None
 }
 
-pub fn exit_status_success() -> ExitStatus {
-    use std::os::windows::process::ExitStatusExt;
-    ExitStatus::from_raw(0)
-}
-
 /// Windows reads and writes the ConPTY through streams the app takes from the master (feed mode),
 /// not through a descriptor, so this has nothing to read.
 pub struct PtyIo;
@@ -392,10 +387,6 @@ pub fn hostname() -> Option<String> {
 /// A directory cannot be opened for fsync on Windows (access denied); NTFS journals the rename.
 pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
-}
-
-pub fn use_feed() -> bool {
-    true
 }
 
 /// Installed WSL distributions from the registry (`HKCU\...\Lxss`), the default one first.

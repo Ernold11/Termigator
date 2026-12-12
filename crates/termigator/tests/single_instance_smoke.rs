@@ -54,11 +54,16 @@ fn second_start(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    (
-        status,
-        fs::read_to_string(&log_path).unwrap_or_default(),
-        started.elapsed(),
-    )
+    let log = fs::read_to_string(&log_path).unwrap_or_default();
+    // A start that ran its own window must not hide a JavaScript error either; a handover quits
+    // before any QML, so its log is empty.
+    let errors = common::qml_errors(&log);
+    assert!(
+        errors.is_empty(),
+        "JavaScript error(s) in the app's QML:\n{}\n\nstderr:\n{log}",
+        errors.join("\n")
+    );
+    (status, log, started.elapsed())
 }
 
 fn assert_handed_over(what: &str, (status, log, took): &(ExitStatus, String, Duration)) {

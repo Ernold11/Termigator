@@ -18,13 +18,13 @@ struct Reaper {
 }
 
 impl PtyEvents for Reaper {
-    fn output(&mut self, _id: u64, _data: &[u8]) {}
+    fn output(&mut self, _id: u64, _epoch: u64, _data: &[u8]) {}
 
-    fn write(&mut self, _id: u64, data: &[u8]) {
+    fn write(&mut self, _id: u64, _epoch: u64, data: &[u8]) {
         self.writer.send(data);
     }
 
-    fn eof(&mut self, _id: u64) {
+    fn eof(&mut self, _id: u64, _epoch: u64) {
         if let Some(mut pty) = self.pty.borrow_mut().take() {
             let _ = pty.try_wait();
         }

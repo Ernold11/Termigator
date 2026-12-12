@@ -1,45 +1,42 @@
 //! Tunnels, snippets, bulk edit and the connection probes of the notice: `ToolsBackend`,
-//! the Rust half of `qml/tools/`.
+//! the Rust half of `qml/tools/`, a thin adapter over `termigator_core::tools`.
 //!
-//! * Tunnels: the saved list is `tunnels` in the config; the
-//!   running state lives here. A tunnel is a supervised `ssh -N`; `poll()` (a QML timer) turns
-//!   its events into `tunnel_changed(name)`. Resolving the ssh command for a tunnel uses
-//!   the SSH entry named by `via` with its credential, the password
-//!   revealed with the vault's session key. A locked vault answers "locked" from `start_tunnel`;
-//!   the dialog asks for the master password through `panes.unlockVault` and tries again.
+//! * Tunnels: the saved list is `tunnels` in the config; the running state lives in the
+//!   core [`Runs`]. A tunnel is a supervised `ssh -N`; `poll()` (a QML timer) turns its
+//!   events into `tunnel_changed(name)`. Starting a saved tunnel resolves the ssh command
+//!   through the SSH entry named by `via` with its credential, the password revealed with
+//!   the vault's session key. A locked vault answers "locked" from `start_tunnel`; the
+//!   dialog asks for the master password through `panes.unlockVault` and tries again.
 //!   A tunnel's own `identity_file` (optional) replaces the entry's key.
 //! * Snippets: the list, the questions and the text
 //!   typed for one session (`text::snippets`).
 //! * The probe of "Test connection…" from a tab and of the disconnect notice,
 //!   on a worker thread, answered with `test_finished(token, report)` (same shape as the editors').
 
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
 use std::pin::Pin;
 use std::time::Duration;
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QString, QVariant};
 use serde_json::{Value as J, json};
 use termigator_core::config::doc::Value;
-use termigator_core::config::environments;
-use termigator_core::config::model::{section, truthy, value_str};
 use termigator_core::connectivity::probe_connection;
-use termigator_core::credentials::{apply_credential, reveal_with_credential};
-use termigator_core::proc::tunnel::{SETTLE, Tunnel, TunnelEvent};
-use termigator_core::proto::gateway::find_gateway;
-use termigator_core::proto::ssh::{Env, ssh_password_env};
-use termigator_core::proto::tunnels::{
-    Tunnel as SavedTunnel, forwards_summary, normalize_tunnels, parse_forwards, tunnel_argv,
+use termigator_core::hosts::editor::{
+    key_file_problem, key_locked, key_path, report_json, ssh_entry_labels, thread_failure_report,
 };
-use termigator_core::text::snippets::{
-    SnippetConn, expand, normalize_snippets, questions, text_to_send,
+use termigator_core::hosts::probe_timeout;
+use termigator_core::proc::tunnel::SETTLE;
+use termigator_core::text::snippets::{expand, questions, text_to_send};
+use termigator_core::tools::saved_tunnels;
+use termigator_core::tools::{
+    Runs, StartOutcome, answers_from_json, autostart_names, credential_names, delete_tunnel,
+    environments_value, save_snippets, save_tunnel, set_autostart, snippet_conn, snippet_list,
+    tunnel_error, tunnels_view,
 };
-use termigator_core::vault::{self, Secret};
+use termigator_core::vault;
 
-use crate::editors_qobj::{key_file_problem, key_locked, key_path, report_json, ssh_entry_labels};
-use crate::shell_qobj::{set_in, with_app};
-use crate::sidebar_qobj::probe_timeout;
+use crate::shell_qobj::{self, AppState, AppStateHandle};
+use termigator_core::config::doc::set_in;
 
 /// The notice probes the host quickly and without ping.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -49,6 +46,8 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
     }
 
     #[auto_cxx_name]
@@ -130,25 +129,25 @@ pub mod qobject {
         #[qinvokable]
         fn running_count(self: &ToolsBackend) -> i32;
 
-        /// Names of the tunnels with autostart on, as JSON.
+        /// Names of the tunnels with autostart on, as a `QVariant` list.
         #[qinvokable]
-        fn autostart_json(self: &ToolsBackend) -> QString;
+        fn autostart(self: &ToolsBackend) -> QVariant;
 
         /// Applies the events of the tunnel processes (called by a timer).
         #[qinvokable]
         fn poll(self: Pin<&mut ToolsBackend>);
 
-        /// The snippets (normalized) as JSON `[{name, command, enter}]`.
+        /// The snippets (normalized) as a `QVariant` list `[{name, command, enter}]`.
         #[qinvokable]
-        fn snippets_json(self: &ToolsBackend) -> QString;
+        fn snippets(self: &ToolsBackend) -> QVariant;
 
         /// Stores the edited list (normalized like `SnippetsDialog.snippets()`); the caller persists.
         #[qinvokable]
         fn save_snippets(self: &ToolsBackend, list_json: &QString);
 
-        /// The `{?Question}` prompts of a command, as JSON.
+        /// The `{?Question}` prompts of a command, as a `QVariant` list.
         #[qinvokable]
-        fn snippet_questions(self: &ToolsBackend, command: &QString) -> QString;
+        fn snippet_questions(self: &ToolsBackend, command: &QString) -> QVariant;
 
         /// What is typed into one session: the command expanded for `conn_json` (the tab's
         /// entry, or "" / "null"), `title` as the label when the entry has none.
@@ -164,11 +163,11 @@ pub mod qobject {
 
         /// Names of the named credentials (bulk edit).
         #[qinvokable]
-        fn credential_names_json(self: &ToolsBackend) -> QString;
+        fn credential_names(self: &ToolsBackend) -> QVariant;
 
         /// Environment categories for the bulk-edit combo: `[{id, name, color}, …]`.
         #[qinvokable]
-        fn environments_json(self: &ToolsBackend) -> QString;
+        fn environments(self: &ToolsBackend) -> QVariant;
 
         /// `window.notify_on_disconnect` off ("Don't notify me…"); the caller persists.
         #[qinvokable]
@@ -184,11 +183,15 @@ pub mod qobject {
     }
 
     impl cxx_qt::Threading for ToolsBackend {}
+    impl cxx_qt::Initialize for ToolsBackend {}
 }
 
 #[derive(Default)]
 pub struct ToolsBackendRust {
     runs: Runs,
+    /// The handed-over application state, shared with the shell (injected in `initialize`):
+    /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
+    app: Option<AppStateHandle>,
 }
 
 fn qs(s: &str) -> QString {
@@ -199,83 +202,81 @@ fn parse_json(invokable: &str, text: &QString) -> J {
     crate::qml_json::value(invokable, &text.to_string()).unwrap_or(J::Null)
 }
 
+impl cxx_qt::Initialize for qobject::ToolsBackend {
+    fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the helper: the same state `AppController` reads
+        // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
+        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+    }
+}
+
+impl ToolsBackendRust {
+    /// Runs `f` with the injected shared state (the config `AppController` persists). The
+    /// borrow is held only inside `f` — no Qt call, signal emission or reentrant invokable
+    /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
+    /// follows after it ends.
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "ToolsBackend");
+        f(&mut app)
+    }
+}
+
 impl qobject::ToolsBackend {
     fn tunnels_json(&self) -> QString {
-        let saved = with_app(|app| saved_tunnels(&app.cfg));
+        let saved = self.with_state(|app| saved_tunnels(&app.cfg));
         qs(&tunnels_view(&saved, &self.runs).to_string())
     }
 
     fn ssh_labels_json(&self) -> QString {
-        qs(&json!(with_app(|app| ssh_entry_labels(&app.cfg))).to_string())
+        qs(&json!(self.with_state(|app| ssh_entry_labels(&app.cfg))).to_string())
     }
 
     fn tunnel_error(&self, original: &QString, form_json: &QString) -> QString {
-        let taken: Vec<String> = with_app(|app| saved_tunnels(&app.cfg))
-            .into_iter()
-            .map(|t| t.name)
-            .filter(|n| *n != original.to_string())
-            .collect();
-        qs(&form_error(&parse_json("tunnel_error", form_json), &taken).unwrap_or_default())
+        let form = parse_json("tunnel_error", form_json);
+        let original = original.to_string();
+        qs(&self
+            .with_state(|app| tunnel_error(&app.cfg, &original, &form))
+            .unwrap_or_default())
     }
 
     fn save_tunnel(&self, original: &QString, form_json: &QString) {
-        let form = form_tunnel(&parse_json("save_tunnel", form_json));
+        let form = parse_json("save_tunnel", form_json);
         let original = original.to_string();
-        with_app(|app| {
-            let mut all = saved_tunnels(&app.cfg);
-            match all.iter_mut().find(|t| t.name == original) {
-                Some(slot) if !original.is_empty() => *slot = form,
-                _ => all.push(form),
-            }
-            store_tunnels(&mut app.cfg, &all);
-        });
+        self.with_state(|app| save_tunnel(&mut app.cfg, &original, &form));
     }
 
     fn delete_tunnel(mut self: Pin<&mut Self>, name: &QString) {
         let name = name.to_string();
-        with_app(|app| {
-            let mut all = saved_tunnels(&app.cfg);
-            all.retain(|t| t.name != name);
-            store_tunnels(&mut app.cfg, &all);
-        });
+        self.with_state(|app| delete_tunnel(&mut app.cfg, &name));
         self.as_mut().rust_mut().runs.forget(&name);
-        self.tunnel_changed(qs(&name));
+        self.as_mut().tunnel_changed(qs(&name));
     }
 
     fn set_autostart(&self, name: &QString, on: bool) {
         let name = name.to_string();
-        with_app(|app| {
-            let mut all = saved_tunnels(&app.cfg);
-            for t in all.iter_mut().filter(|t| t.name == name) {
-                t.autostart = on;
-            }
-            store_tunnels(&mut app.cfg, &all);
-        });
+        self.with_state(|app| set_autostart(&mut app.cfg, &name, on));
     }
 
     fn start_tunnel(mut self: Pin<&mut Self>, name: &QString) -> QString {
         let name = name.to_string();
-        if self.runs.live(&name) {
-            return QString::default();
-        }
         let key = vault::session_key();
-        let resolved = with_app(|app| {
-            let saved = saved_tunnels(&app.cfg).into_iter().find(|t| t.name == name);
-            match saved {
-                Some(t) => resolve_tunnel(&app.cfg, &tunnel_value(&t), key.as_ref()),
-                None => Err(Resolve::Failed(format!("No tunnel named {name:?}."))),
+        // The borrow spans the core vault reads in `start_saved` (`key`, from
+        // `vault::session_key()` above); they touch core-global vault state, not the borrowed
+        // config, and call no Qt or state borrow back — the borrow ends before any signal fires.
+        // The struct is borrowed apart (`with_state` would hold the whole `ToolsBackendRust`),
+        // since `start_saved` resolves against the config and starts on `runs`.
+        let outcome = {
+            let ToolsBackendRust { runs, app } = &mut *self.as_mut().rust_mut();
+            let app = shell_qobj::borrow_app(app, "ToolsBackend");
+            runs.start_saved(&app.cfg, &name, key.as_ref(), SETTLE)
+        };
+        match outcome {
+            StartOutcome::Locked => return qs("locked"),
+            StartOutcome::Live => {}
+            StartOutcome::Started | StartOutcome::Failed => {
+                self.as_mut().tunnel_changed(qs(&name));
             }
-        });
-        match resolved {
-            Err(Resolve::Locked) => return qs("locked"),
-            Err(Resolve::Failed(text)) => self.as_mut().rust_mut().runs.fail(&name, &text),
-            Ok((argv, env)) => self
-                .as_mut()
-                .rust_mut()
-                .runs
-                .start(&name, &argv, &env, SETTLE),
         }
-        self.tunnel_changed(qs(&name));
         QString::default()
     }
 
@@ -284,19 +285,19 @@ impl qobject::ToolsBackend {
             .rust_mut()
             .runs
             .fail(&name.to_string(), &text.to_string());
-        self.tunnel_changed(name.clone());
+        self.as_mut().tunnel_changed(name.clone());
     }
 
     fn stop_tunnel(mut self: Pin<&mut Self>, name: &QString) {
         let changed = self.as_mut().rust_mut().runs.stop(&name.to_string());
         if changed {
-            self.tunnel_changed(name.clone());
+            self.as_mut().tunnel_changed(name.clone());
         }
     }
 
     fn forget_tunnel(mut self: Pin<&mut Self>, name: &QString) {
         self.as_mut().rust_mut().runs.forget(&name.to_string());
-        self.tunnel_changed(name.clone());
+        self.as_mut().tunnel_changed(name.clone());
     }
 
     fn key_file_problem(&self, path: &QString) -> QString {
@@ -312,8 +313,7 @@ impl qobject::ToolsBackend {
     }
 
     fn stop_all(mut self: Pin<&mut Self>) {
-        let names = self.as_mut().rust_mut().runs.stop_all();
-        for n in names {
+        for n in self.as_mut().rust_mut().runs.stop_all() {
             self.as_mut().tunnel_changed(qs(&n));
         }
     }
@@ -322,33 +322,27 @@ impl qobject::ToolsBackend {
         i32::try_from(self.runs.running_count()).unwrap_or(i32::MAX)
     }
 
-    fn autostart_json(&self) -> QString {
-        let names: Vec<String> = with_app(|app| saved_tunnels(&app.cfg))
-            .into_iter()
-            .filter(|t| t.autostart)
-            .map(|t| t.name)
-            .collect();
-        qs(&json!(names).to_string())
+    fn autostart(&self) -> QVariant {
+        crate::qml_variant::from_json(&json!(self.with_state(|app| autostart_names(&app.cfg))))
     }
 
     fn poll(mut self: Pin<&mut Self>) {
-        let changed = self.as_mut().rust_mut().runs.poll();
-        for n in changed {
+        for n in self.as_mut().rust_mut().runs.poll() {
             self.as_mut().tunnel_changed(qs(&n));
         }
     }
 
-    fn snippets_json(&self) -> QString {
-        qs(&snippet_list(&with_app(|app| app.cfg.to_json())).to_string())
+    fn snippets(&self) -> QVariant {
+        crate::qml_variant::from_json(&snippet_list(&self.with_state(|app| app.cfg.to_json())))
     }
 
     fn save_snippets(&self, list_json: &QString) {
-        let list = snippet_list(&json!({"snippets": parse_json("save_snippets", list_json)}));
-        with_app(|app| set_in(&mut app.cfg, &["snippets"], Value::from_json(&list)));
+        let list = parse_json("save_snippets", list_json);
+        self.with_state(|app| save_snippets(&mut app.cfg, &list));
     }
 
-    fn snippet_questions(&self, command: &QString) -> QString {
-        qs(&json!(questions(&command.to_string())).to_string())
+    fn snippet_questions(&self, command: &QString) -> QVariant {
+        crate::qml_variant::from_json(&json!(questions(&command.to_string())))
     }
 
     fn snippet_text(
@@ -359,13 +353,7 @@ impl qobject::ToolsBackend {
         title: &QString,
         answers_json: &QString,
     ) -> QString {
-        let answers: HashMap<String, String> = match parse_json("snippet_text", answers_json) {
-            J::Object(o) => o
-                .into_iter()
-                .map(|(k, v)| (k, v.as_str().unwrap_or_default().to_owned()))
-                .collect(),
-            _ => HashMap::new(),
-        };
+        let answers = answers_from_json(parse_json("snippet_text", answers_json));
         let conn = snippet_conn(&parse_json("snippet_text", conn_json), &title.to_string());
         qs(&text_to_send(
             &expand(&command.to_string(), &conn, &answers),
@@ -373,24 +361,16 @@ impl qobject::ToolsBackend {
         ))
     }
 
-    fn credential_names_json(&self) -> QString {
-        let names: Vec<String> = with_app(|app| match app.cfg.get("credentials") {
-            Some(Value::Seq(items)) => items
-                .iter()
-                .filter(|c| matches!(c, Value::Map(_)))
-                .filter_map(|c| c.get("name").filter(|n| truthy(n)).map(value_str))
-                .collect(),
-            _ => Vec::new(),
-        });
-        qs(&json!(names).to_string())
+    fn credential_names(&self) -> QVariant {
+        crate::qml_variant::from_json(&json!(self.with_state(|app| credential_names(&app.cfg))))
     }
 
-    fn environments_json(&self) -> QString {
-        with_app(|app| qs(&environments::to_json(&environments::list(&app.cfg)).to_string()))
+    fn environments(&self) -> QVariant {
+        self.with_state(|app| crate::qml_variant::from_json(&environments_value(&app.cfg)))
     }
 
     fn mute_disconnect_notices(&self) {
-        with_app(|app| {
+        self.with_state(|app| {
             set_in(
                 &mut app.cfg,
                 &["window", "notify_on_disconnect"],
@@ -400,7 +380,7 @@ impl qobject::ToolsBackend {
     }
 
     fn start_test(&self, token: &QString, conn_json: &QString) {
-        let timeout = with_app(|app| probe_timeout(&app.cfg));
+        let timeout = self.with_state(|app| probe_timeout(&app.cfg));
         self.probe(token, conn_json, timeout, true);
     }
 
@@ -417,320 +397,22 @@ impl qobject::ToolsBackend {
         }
         let token = token.to_string();
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
-            let report = report_json(&probe_connection(&conn, timeout, ping)).to_string();
-            let _ = thread.queue(move |t: Pin<&mut qobject::ToolsBackend>| {
-                t.test_finished(qs(&token), qs(&report));
+        let reply = thread.clone();
+        let answer_token = token.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("termigator-probe".to_owned())
+            .spawn(move || {
+                let report = report_json(&probe_connection(&conn, timeout, ping)).to_string();
+                let _ = thread.queue(move |t: Pin<&mut qobject::ToolsBackend>| {
+                    t.test_finished(qs(&token), qs(&report));
+                });
+            })
+        {
+            // The dialog must not wait forever: a failed report carries the error text (P4-5).
+            let report = report_json(&thread_failure_report(&e)).to_string();
+            let _ = reply.queue(move |t: Pin<&mut qobject::ToolsBackend>| {
+                t.test_finished(qs(&answer_token), qs(&report));
             });
-        });
-    }
-}
-
-// ---- Pure logic (unit-tested below) ------------------------------------------------------
-
-/// `normalize_tunnels(cfg["tunnels"])`.
-fn saved_tunnels(cfg: &Value) -> Vec<SavedTunnel> {
-    normalize_tunnels(cfg.get("tunnels").unwrap_or(&Value::Null))
-}
-
-/// A tunnel as the mapping the config and `tunnel_argv` use.
-fn tunnel_value(t: &SavedTunnel) -> Value {
-    let s = |text: &str| Value::Str(text.to_owned());
-    let mut pairs = vec![
-        (s("name"), s(&t.name)),
-        (s("via"), s(&t.via)),
-        (
-            s("forwards"),
-            Value::Seq(t.forwards.iter().map(|f| s(f)).collect()),
-        ),
-        (s("autostart"), Value::Bool(t.autostart)),
-    ];
-    // Only when set, so the tunnels saved before the field existed are written unchanged.
-    if !t.identity_file.is_empty() {
-        pairs.push((s("identity_file"), s(&t.identity_file)));
-    }
-    Value::Map(pairs)
-}
-
-/// An empty list removes the key.
-fn store_tunnels(cfg: &mut Value, all: &[SavedTunnel]) {
-    if all.is_empty() {
-        if let Value::Map(pairs) = cfg {
-            pairs.retain(|(k, _)| !matches!(k, Value::Str(s) if s == "tunnels"));
-        }
-    } else {
-        let list = Value::Seq(all.iter().map(tunnel_value).collect());
-        set_in(cfg, &["tunnels"], list);
-    }
-}
-
-/// `TunnelEditDialog.tunnel()`: the form's trimmed fields.
-fn form_tunnel(form: &J) -> SavedTunnel {
-    let text = |k: &str| form[k].as_str().unwrap_or_default().trim().to_owned();
-    SavedTunnel {
-        name: text("name"),
-        via: text("via"),
-        forwards: form["forwards"]
-            .as_str()
-            .unwrap_or_default()
-            .lines()
-            .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .collect(),
-        autostart: form["autostart"].as_bool() == Some(true),
-        identity_file: text("identityFile"),
-    }
-}
-
-/// `TunnelEditDialog._accept`: the first problem with the form.
-fn form_error(form: &J, taken: &[String]) -> Option<String> {
-    let t = form_tunnel(form);
-    if t.name.is_empty() || taken.contains(&t.name) {
-        return Some("Give the tunnel a name not used by another tunnel.".to_owned());
-    }
-    if t.via.is_empty() {
-        return Some("Pick the SSH entry to tunnel through (add one first).".to_owned());
-    }
-    let lines = Value::Str(form["forwards"].as_str().unwrap_or_default().to_owned());
-    parse_forwards(Some(&lines)).err()
-}
-
-/// The ssh argv and the environment (the password) of a tunnel.
-type Resolved = (Vec<String>, Vec<(String, Secret)>);
-
-enum Resolve {
-    Locked,
-    Failed(String),
-}
-
-/// The ssh argv and environment of a tunnel.
-fn resolve_tunnel(cfg: &Value, tunnel: &Value, key: Option<&Secret>) -> Result<Resolved, Resolve> {
-    let list = |k: &str| match cfg.get(k) {
-        Some(Value::Seq(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let creds = list("credentials");
-    let via =
-        find_gateway(&list("connections"), tunnel.get("via")).map(|v| apply_credential(v, &creds));
-    let argv = tunnel_argv(tunnel, via.as_ref(), section(cfg, "launch"), &Env::system())
-        .map_err(Resolve::Failed)?;
-    let Some(via) = via else {
-        return Err(Resolve::Failed(
-            "Could not build the ssh command.".to_owned(),
-        ));
-    };
-    let sealed = via.get("password").is_some_and(vault::is_sealed);
-    if sealed && key.is_none() && cfg.get("vault").is_some_and(vault::is_configured) {
-        return Err(Resolve::Locked);
-    }
-    let revealed = reveal_with_credential(&via, &creds, key)
-        .map_err(|e| Resolve::Failed(format!("Cannot decrypt the saved password: {e}")))?;
-    let env = ssh_password_env(&revealed).map_err(|e| Resolve::Failed(e.to_string()))?;
-    Ok((argv, env))
-}
-
-const LOOK: [(&str, &str, &str); 4] = [
-    ("running", "Running", "#27ae60"),
-    ("starting", "Starting…", "#f67400"),
-    ("failed", "Failed", "#da4453"),
-    ("stopped", "Stopped", "#7f8c8d"),
-];
-
-/// The rows of the Tunnels window.
-fn tunnels_view(saved: &[SavedTunnel], runs: &Runs) -> J {
-    let rows: Vec<J> = saved
-        .iter()
-        .map(|t| {
-            let (status, detail) = runs.state(&t.name);
-            let (_, text, color) = LOOK
-                .iter()
-                .find(|(k, _, _)| *k == status)
-                .copied()
-                .unwrap_or(("", status, "#7f8c8d"));
-            json!({
-                "name": t.name, "via": t.via, "forwards": t.forwards, "autostart": t.autostart,
-                "identityFile": t.identity_file,
-                "summary": forwards_summary(&tunnel_value(t)),
-                "status": status, "statusText": text, "color": color, "detail": detail,
-            })
-        })
-        .collect();
-    J::Array(rows)
-}
-
-/// The config's snippets, normalized, as JSON.
-fn snippet_list(cfg: &J) -> J {
-    let list = normalize_snippets(&cfg["snippets"]);
-    J::Array(
-        list.iter()
-            .map(|s| json!({"name": s.name, "command": s.command, "enter": s.enter}))
-            .collect(),
-    )
-}
-
-/// The placeholders' values for one session: `str(conn.get(f) or "")`, the label falling back to
-/// the tab title when the entry has none.
-fn snippet_conn(conn: &J, title: &str) -> SnippetConn {
-    let conn = Value::from_json(conn);
-    let field = |k: &str| match conn.get(k) {
-        Some(v) if truthy(v) => value_str(v),
-        _ => String::new(),
-    };
-    SnippetConn {
-        host: field("host"),
-        user: field("user"),
-        label: if conn.get("label").is_some() {
-            field("label")
-        } else {
-            title.to_owned()
-        },
-        port: field("port"),
-    }
-}
-
-/// One tunnel's live state.
-#[derive(Default)]
-struct Run {
-    tunnel: Option<Tunnel>,
-    status: &'static str,
-    detail: String,
-}
-
-/// The running tunnels (no Qt).
-#[derive(Default)]
-pub struct Runs {
-    map: HashMap<String, Run>,
-}
-
-impl Runs {
-    fn state(&self, name: &str) -> (&'static str, &str) {
-        self.map
-            .get(name)
-            .map_or(("stopped", ""), |r| (r.status, r.detail.as_str()))
-    }
-
-    fn live(&self, name: &str) -> bool {
-        matches!(self.state(name).0, "starting" | "running")
-    }
-
-    fn running_count(&self) -> usize {
-        self.map
-            .values()
-            .filter(|r| matches!(r.status, "starting" | "running"))
-            .count()
-    }
-
-    fn set(&mut self, name: &str, status: &'static str, detail: &str) {
-        let run = self.map.entry(name.to_owned()).or_default();
-        run.status = status;
-        run.detail = detail.to_owned();
-    }
-
-    fn fail(&mut self, name: &str, text: &str) {
-        self.map.entry(name.to_owned()).or_default().tunnel = None;
-        self.set(name, "failed", text);
-    }
-
-    fn start(&mut self, name: &str, argv: &[String], env: &[(String, Secret)], settle: Duration) {
-        let mut env: BTreeMap<OsString, OsString> = env
-            .iter()
-            .map(|(k, v)| {
-                (
-                    OsString::from(k),
-                    termigator_core::platform::os_string_from_vec(v.expose().to_vec()),
-                )
-            })
-            .collect();
-        let tunnel = Tunnel::start_with_settle(argv, &env, settle);
-        vault::wipe_env(&mut env);
-        self.set(name, "starting", "connecting…");
-        if let Some(run) = self.map.get_mut(name) {
-            run.tunnel = Some(tunnel);
         }
     }
-
-    /// Asks the process to end. True when the status changed at once (nothing was running).
-    fn stop(&mut self, name: &str) -> bool {
-        match self.map.get(name).and_then(|r| r.tunnel.as_ref()) {
-            Some(t) => {
-                t.stop();
-                false
-            }
-            None if self.state(name).0 != "stopped" => {
-                self.set(name, "stopped", "");
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Dropping a `Tunnel` stops it.
-    fn forget(&mut self, name: &str) {
-        self.map.remove(name);
-    }
-
-    /// Ends every process and waits for the supervisors (SIGTERM, SIGKILL after 500 ms), so no
-    /// `ssh -N` outlives the application. Returns the names whose status changed.
-    fn stop_all(&mut self) -> Vec<String> {
-        let mut changed = Vec::new();
-        for run in self.map.values() {
-            if let Some(t) = &run.tunnel {
-                t.stop();
-            }
-        }
-        for (name, run) in &mut self.map {
-            if let Some(t) = run.tunnel.take() {
-                while let Ok(ev) = t.events().recv_timeout(Duration::from_secs(3)) {
-                    if matches!(ev, TunnelEvent::Stopped | TunnelEvent::Failed { .. }) {
-                        break;
-                    }
-                }
-            }
-            if run.status != "stopped" {
-                run.status = "stopped";
-                run.detail.clear();
-                changed.push(name.clone());
-            }
-        }
-        changed
-    }
-
-    /// Applies the pending events; the names that changed.
-    fn poll(&mut self) -> Vec<String> {
-        let mut changed = Vec::new();
-        for (name, run) in &mut self.map {
-            let Some(t) = &run.tunnel else { continue };
-            let events: Vec<TunnelEvent> = t.events().try_iter().collect();
-            for ev in events {
-                match &ev {
-                    TunnelEvent::Starting => {
-                        run.status = "starting";
-                        run.detail = "connecting…".to_owned();
-                    }
-                    TunnelEvent::Running => {
-                        run.status = "running";
-                        run.detail.clear();
-                    }
-                    TunnelEvent::Failed { .. } => {
-                        run.status = "failed";
-                        run.detail = ev.detail().unwrap_or_default();
-                        run.tunnel = None;
-                    }
-                    TunnelEvent::Stopped => {
-                        run.status = "stopped";
-                        run.detail.clear();
-                        run.tunnel = None;
-                    }
-                }
-                changed.push(name.clone());
-                if run.tunnel.is_none() {
-                    break;
-                }
-            }
-        }
-        changed
-    }
 }
-
-#[cfg(test)]
-mod tests;

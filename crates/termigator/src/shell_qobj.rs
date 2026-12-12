@@ -1,35 +1,54 @@
 //! Application shell: `AppController`, exposed to QML as `Termigator.AppController`.
 //!
 //! The merged config ([`Value`]) and the layout of the whole UI live in one shared [`AppState`]
-//! (GUI thread only). The controller's typed invokables read and change it and `persist()` writes
-//! it; area QObjects (`<area>_qobj.rs`) use [`with_app`] and leave saving
+//! (GUI thread only; owned by `run()`, which loads it and calls [`hand_over`] once before QML
+//! starts — there is no fallback that would construct a default config implicitly).
+//! The controller's typed invokables read and change it and `persist()` writes
+//! it; every QObject (the controller and the areas in `<area>_qobj.rs`) holds an injected
+//! [`AppStateHandle`] and borrows it through [`borrow_app`] for one call, and leaves saving
 //! to `controller.persist()` in QML, which also emits `configChanged`. It also runs the control socket (`--toggle` / `--show`),
-//! registers the KGlobalAccel "Show / hide Termigator" action and hands QML the action table as JSON.
+//! registers the KGlobalAccel "Show / hide Termigator" action and hands QML the action table
+//! as a QVariant.
 //! The other areas add their own `<area>_qobj.rs` rather than growing this object.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
-use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QSize, QString, QStringList, QUrl};
+use cxx_qt::{CxxQtThread, CxxQtType, Threading};
+use cxx_qt_lib::{QSize, QString, QStringList, QUrl, QVariant};
 use serde_json::json;
-use termigator_core::actions::{self, Context};
+use termigator_core::actions;
 use termigator_core::close_action::{self, CloseAction};
-use termigator_core::config::doc::Value;
+use termigator_core::config::doc::{Value, set_in};
 use termigator_core::config::environments;
-use termigator_core::config::model::{section, truthy, value_int};
-use termigator_core::config::save::{self, ConfigError, merge_defaults, merge_defaults_owned};
-use termigator_core::hosttree::entry_label;
+use termigator_core::config::model::section;
+use termigator_core::config::save::{self, ConfigError, merge_defaults_owned};
 use termigator_core::paths::{Layout, Paths, ProcessEnv};
 use termigator_core::proc::external::follow_window;
+use termigator_core::proc::supervisor::{SupEvent, Supervisor};
 use termigator_core::proto::ssh::which;
+use termigator_core::proto::ssh_master;
 use termigator_core::quick_history;
 use termigator_core::single_instance::{ControlServer, control_socket_path};
 use termigator_core::update_check;
 use termigator_core::vault;
+use termigator_core::vault_config::{Seal, seal_pending};
+use termigator_core::window::{
+    THEME_ICON_NAME, TrayIcon, about_html, about_update_html, actions_json_value, choose_tray_icon,
+    close_choice_details, close_question, conflicts_json, dialog_size, first_run_message,
+    follow_interval_ms, follow_target, follow_wanted, qt_at_least, quick_completions,
+    save_window_state, set_dialog_size, set_window_placement, shortcuts_json_value, window_bool,
+    window_int,
+};
 
-use crate::vault_qobj;
+use crate::app::cm_gate::{Budgets, GateKey, ProbeOutcome, ProbeToken};
+use crate::app::gates::{GateRegistry, ProbeCmd, Release};
 
 /// Smoke-test mode: when set, the window runs `SmokeCheck.qml`, saves a grab to this path and
 /// quits with a status code. Used only by `tests/smoke.rs`.
@@ -38,6 +57,13 @@ pub const SMOKE_TEST_ENV: &str = "TERMIGATOR_SMOKE_TEST";
 /// Tests only: the update check reads this URL (a `file://` JSON) instead of GitHub, also in
 /// smoke-test mode and without the once-a-day limit.
 pub const UPDATE_URL_ENV: &str = "TERMIGATOR_UPDATE_URL";
+
+/// How long the gate pump thread waits between supervisor events before it
+/// offers the GUI a periodic pump (overdue waiters, due probes) — F4.
+const GATE_PUMP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long one off-thread control-path probe (`ssh -O check`) may take — F5.
+const GATE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -50,6 +76,8 @@ pub mod qobject {
         type QSize = cxx_qt_lib::QSize;
         include!("cxx-qt-lib/qurl.h");
         type QUrl = cxx_qt_lib::QUrl;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
     }
 
     #[namespace = "termigator::shell"]
@@ -82,7 +110,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, version, READ, CONSTANT)]
-        #[qproperty(QString, actions_json, READ, CONSTANT)]
+        #[qproperty(QVariant, actions_table, READ, CONSTANT)]
         #[qproperty(QString, first_run_message, READ, CONSTANT)]
         #[qproperty(QString, about_text, READ, CONSTANT)]
         #[qproperty(QUrl, tray_icon_url, READ, CONSTANT)]
@@ -145,9 +173,9 @@ pub mod qobject {
         fn sidebar_on_right(self: &AppController) -> bool;
 
         /// The terminal background for the windows: `{"opacity": 0.3..1, "blur": bool}`
-        /// (`termigator_core::terminal_background`).
+        /// (`termigator_core::terminal_background`) as a `QVariant`.
         #[qinvokable]
-        fn terminal_background_json(self: &AppController) -> QString;
+        fn terminal_background(self: &AppController) -> QVariant;
 
         /// The colour of environment `name` (an id or display name), `""` when unknown.
         #[qinvokable]
@@ -161,19 +189,20 @@ pub mod qobject {
         #[qinvokable]
         fn persist(self: Pin<&mut AppController>) -> bool;
 
-        /// Settings → Configure Keyboard Shortcuts and the live keys, with the user's bindings: see
-        /// [`shortcuts_json`](super::shortcuts_json).
+        /// Settings → Configure Keyboard Shortcuts and the live keys, with the user's bindings:
+        /// [`shortcuts_json_value`](super::shortcuts_json_value) as a `QVariant`.
         #[qinvokable]
-        fn shortcuts_json(self: &AppController) -> QString;
+        fn shortcuts(self: &AppController) -> QVariant;
 
-        /// The conflicts of a draft `{id: [keys]}`:
+        /// The conflicts of a draft `{id: [keys]}` (`conflicts_json` as a `QVariant`):
         /// `[{key, first, second, firstKey, secondKey, firstText, secondText}]`.
         #[qinvokable]
-        fn shortcut_conflicts(self: &AppController, draft: &QString) -> QString;
+        fn shortcut_conflicts(self: &AppController, draft: &QString) -> QVariant;
 
-        /// `{error, note}` for one key or gesture: why it cannot be bound, what it takes over.
+        /// `{error, note}` for one key or gesture: why it cannot be bound, what it takes over,
+        /// as a `QVariant`.
         #[qinvokable]
-        fn shortcut_problem(self: &AppController, seq: &QString) -> QString;
+        fn shortcut_problem(self: &AppController, seq: &QString) -> QVariant;
 
         /// Stores a draft `{id: [keys]}` (the differences from the defaults) and saves the config;
         /// emits `shortcutsChanged` when something changed. False when saving failed.
@@ -195,25 +224,26 @@ pub mod qobject {
         fn update_check_etag(self: &AppController) -> QString;
 
         /// The answer to that request (`status` 0 = no connection, `headers` as
-        /// `getAllResponseHeaders()`): `{"version", "url", "body"}` of a newer, not skipped release
-        /// as JSON (`body`: the answer to read it from, the stored one on a 304), else `""` (an
-        /// error page, a rate limit or a 404 while the repository is private included).
+        /// `getAllResponseHeaders()`): `{version, url, body}` of a newer, not skipped release
+        /// as a `QVariant` (`body`: the answer to read it from, the stored one on a 304), else
+        /// nothing (an error page, a rate limit or a 404 while the repository is private
+        /// included).
         #[qinvokable]
         fn update_check_result(
             self: &AppController,
             status: i32,
             headers: &QString,
             body: &QString,
-        ) -> QString;
+        ) -> QVariant;
 
         /// "Skip this version": the banner does not come back for `version`.
         #[qinvokable]
         fn skip_update(self: &AppController, version: &QString);
 
-        /// The status bar's corner: `{"current", "latest", "url", "newer"}` from the last
-        /// successful check (`latest` "" before any, or with the check turned off).
+        /// The status bar's corner: `{current, latest, url, newer}` from the last successful
+        /// check (`latest` "" before any, or with the check turned off), as a `QVariant`.
         #[qinvokable]
-        fn update_status(self: &AppController) -> QString;
+        fn update_status(self: &AppController) -> QVariant;
 
         /// On exit: window size and sidebar width (and `last_session` dropped unless
         /// `session_restore`); a failed write never blocks closing.
@@ -248,6 +278,20 @@ pub mod qobject {
         /// What the close button does (`termigator_core::close_action`): "ask", "tray" or "exit".
         #[qinvokable]
         fn close_action(self: &AppController) -> QString;
+
+        /// Which branch of `requestClose()` runs now
+        /// ([`close_action::close_step`](super::close_step), the exact order of the close
+        /// request): "ignore" (already closing), "finish" (a session end: close without
+        /// asking), "raise" (a close dialog is open: bring the window forward), "tray" (hide in
+        /// the tray), "exit" (quit) or "ask" (the close dialog).
+        #[qinvokable]
+        fn close_step(
+            self: &AppController,
+            closed_for_good: bool,
+            session_ending: bool,
+            dialog_open: bool,
+            tray_ready: bool,
+        ) -> QString;
 
         /// Stores the close button's choice (not saved; call `persist`); unknown text is ignored.
         #[qinvokable]
@@ -313,13 +357,34 @@ pub mod qobject {
     impl cxx_qt::Initialize for AppController {}
 }
 
-/// The layout and the merged config: prepared by `run()` before the QApplication exists, then
-/// shared by every QObject through [`with_app`].
+/// The layout and the merged config: owned by `run()`, which loads it before the QApplication
+/// exists and hands it over before the QML engine starts ([`hand_over`], which replaces the
+/// stored state), then shared by every QObject through the [`AppStateHandle`] injected in its
+/// `initialize()` for the rest of the event loop.
 pub struct AppState {
     pub paths: Paths,
     pub cfg: Value,
     /// Pid of the last external terminal started for follow mode.
     pub last_konsole_pid: Option<u32>,
+    /// The one supervisor of this app instance, born with the state and handed out only as
+    /// `Arc` clones (never a global, never a second instance): the Files QObjects inject a
+    /// clone at construction and report every SSH helper attempt's lifecycle to it. Workers
+    /// receive only the `Arc`, never this handle or any borrow of the state.
+    pub supervisor: std::sync::Arc<Supervisor>,
+    /// The ControlMaster gate registry (Stage 2.1f, F1): GUI thread only — it
+    /// stores `FnOnce` callbacks and is therefore not `Send` — created here
+    /// with the default budgets and driven by `AppController`'s gate methods.
+    pub gates: GateRegistry,
+    /// The terminal lines whose folder-tracking start already failed in this run
+    /// (`Effect::RetryPlain`): later tabs of the same line start plainly at once
+    /// (`crate::terminal_qobj::needs_plain_shell`). GUI thread only, like the rest.
+    pub plain_shell_lines: Vec<String>,
+    /// The transfer queues registered by name (`TransfersCore.registerQueue`): the thread-safe
+    /// way onto each object, so other QObjects hand a job to a queue
+    /// (`crate::transfers_qobj::queue_scp`) without holding a reference to it. An entry is not
+    /// removed on close: `queue()` on a dead object only returns `Err`. GUI thread only.
+    pub transfer_queues:
+        HashMap<String, CxxQtThread<crate::transfers_qobj::qobject::TransfersCore>>,
 }
 
 impl AppState {
@@ -333,11 +398,23 @@ impl AppState {
             paths,
             cfg,
             last_konsole_pid: None,
+            supervisor: std::sync::Arc::new(Supervisor::new()),
+            gates: GateRegistry::new(Budgets::default()),
+            plain_shell_lines: Vec::new(),
+            transfer_queues: HashMap::new(),
         })
     }
 }
 
 /// The config layout of the app (ADR-13).
+/// Set by `requestRestart`: `main` starts a new process after the event loop ends.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+/// Whether the user asked for a restart in this run (the session is kept for the new process).
+pub fn restarting() -> bool {
+    RESTART.load(Ordering::SeqCst)
+}
+
 pub(crate) fn app_paths() -> Paths {
     Paths::resolve(
         Layout::ACTIVE,
@@ -347,7 +424,7 @@ pub(crate) fn app_paths() -> Paths {
 }
 
 thread_local! {
-    static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    static APP: RefCell<Option<AppStateHandle>> = const { RefCell::new(None) };
     static CONTROL: RefCell<Option<ControlServer>> = const { RefCell::new(None) };
 }
 
@@ -367,50 +444,55 @@ pub fn release_control() {
     drop(CONTROL.with(|c| c.borrow_mut().take()));
 }
 
-/// Hands the loaded config to the QObjects that `ShellWindow.qml` creates.
+/// A shared handle to the handed-over [`AppState`]: clones all borrow the one state the shell
+/// saves (`Rc`, GUI thread only, like the state itself). Injected into every QObject that needs
+/// it in `initialize()`; a handle is never a copy — mutations through it are exactly the ones
+/// [`borrow_app`] hands out and `persist()` saves.
+pub(crate) type AppStateHandle = Rc<RefCell<AppState>>;
+
+/// Hands the loaded config to the QObjects that `ShellWindow.qml` creates. `run()` calls this
+/// once before QML starts; calling it again replaces the stored state (what
+/// [`app_state_handle`] then sees), it is not an error.
 pub fn hand_over(state: AppState) {
-    APP.with(|s| *s.borrow_mut() = Some(state));
+    APP.with(|s| *s.borrow_mut() = Some(Rc::new(RefCell::new(state))));
 }
 
-/// Runs `f` on the shared config and layout (loaded here when `run()` did not, e.g. in tests).
-/// `f` must not call into QML or `with_app` again: the state is borrowed while it runs.
-pub(crate) fn with_app<R>(f: impl FnOnce(&mut AppState) -> R) -> R {
+/// A clone of the handle to the handed-over state ([`AppStateHandle`]): the state itself is
+/// shared, never copied. Fails loudly before [`hand_over`] — there is no fallback that would
+/// construct a default config implicitly.
+pub(crate) fn app_state_handle() -> AppStateHandle {
     APP.with(|s| {
-        let mut s = s.borrow_mut();
-        f(s.get_or_insert_with(|| {
-            AppState::load().unwrap_or_else(|_| AppState {
-                paths: app_paths(),
-                cfg: merge_defaults(&Value::Map(Vec::new())),
-                last_konsole_pid: None,
-            })
-        }))
+        s.borrow().as_ref().map(Rc::clone).expect(
+            "AppState is not handed over: run() must load it and call hand_over() before the QML \
+             engine starts; tests construct AppState and call hand_over() on the current thread",
+        )
     })
 }
 
-const THEME_ICON_NAME: &str = "termigator";
+/// The checked handle of an injected state: a QObject that `initialize()` did not give a
+/// handle fails loudly here instead of silently working on a default config (audit L-2).
+pub(crate) fn injected_app<'a>(app: &'a Option<AppStateHandle>, owner: &str) -> &'a AppStateHandle {
+    app.as_ref().unwrap_or_else(|| {
+        panic!(
+            "{owner} has no AppState: initialize() must inject the handed-over state \
+             (run() calls hand_over() before the QML engine starts)"
+        )
+    })
+}
 
-/// Where the tray icon comes from: the installed theme icon first, then the build tree's file
-/// (development run), else nothing (QML falls back to `utilities-terminal`).
-#[derive(Debug, PartialEq, Eq)]
-enum TrayIcon {
-    Theme(&'static str),
-    File(PathBuf),
-    /// The PNG compiled into the binary (build.rs): an installed build without the hicolor
-    /// theme icon, e.g. on Windows.
-    Bundled,
+/// The injected state, borrowed for one call (audit L-2). Fails loudly when `initialize()`
+/// did not inject it or when a borrow is held across a callback (an invokable reentering).
+pub(crate) fn borrow_app<'a>(app: &'a Option<AppStateHandle>, owner: &str) -> RefMut<'a, AppState> {
+    borrow_handle(injected_app(app, owner))
+}
+
+/// [`borrow_app`] for a handle the caller already holds.
+pub(crate) fn borrow_handle(app: &AppStateHandle) -> RefMut<'_, AppState> {
+    app.try_borrow_mut()
+        .expect("AppState borrow held across a callback")
 }
 
 const BUNDLED_TRAY_ICON: &str = "qrc:/qt/qml/Termigator/qml/assets/icons/termigator-64.png";
-
-fn choose_tray_icon(theme_has_icon: bool, dev_file: &Path) -> TrayIcon {
-    if theme_has_icon {
-        TrayIcon::Theme(THEME_ICON_NAME)
-    } else if dev_file.is_file() {
-        TrayIcon::File(dev_file.to_path_buf())
-    } else {
-        TrayIcon::Bundled
-    }
-}
 
 /// The source tree of a development build, the base of `assets/` there. A release build has
 /// none: the building machine's path must not end up in the binary.
@@ -425,9 +507,12 @@ fn source_root() -> Option<PathBuf> {
 }
 
 pub struct AppControllerRust {
+    /// The handed-over application state, injected in `initialize` (audit L-2): the one state
+    /// every invokable reads and `persist()` saves.
+    app: Option<AppStateHandle>,
     control: Option<ControlServer>,
     version: QString,
-    actions_json: QString,
+    actions_table: QVariant,
     first_run_message: QString,
     about_text: QString,
     tray_icon_url: QUrl,
@@ -437,7 +522,11 @@ pub struct AppControllerRust {
 
 impl Default for AppControllerRust {
     fn default() -> Self {
-        let first_run = with_app(|app| first_run_message(&app.paths)).unwrap_or_default();
+        // The first-run message only needs the config paths, not the handed-over config:
+        // constructed while QML loads, after `run()` called `hand_over`; the state itself is
+        // injected in `initialize`, and the controller takes what it uses instead of the whole
+        // application state.
+        let first_run = first_run_message(&app_paths()).unwrap_or_default();
         let version = env!("CARGO_PKG_VERSION");
         let tray = choose_tray_icon(
             qobject::has_theme_icon(&QString::from(THEME_ICON_NAME)),
@@ -448,10 +537,11 @@ impl Default for AppControllerRust {
         let shot = std::env::var_os(SMOKE_TEST_ENV).unwrap_or_default();
         let resolve_icon = |names: &str| qobject::theme_icon(&QString::from(names)).to_string();
         Self {
+            app: None,
             first_run_message: QString::from(first_run.as_str()),
             control: None,
             version: QString::from(version),
-            actions_json: QString::from(actions_json(&resolve_icon).as_str()),
+            actions_table: crate::qml_variant::from_json(&actions_json_value(&resolve_icon)),
             about_text: QString::from(
                 about_html(version, &qobject::qt_version().to_string()).as_str(),
             ),
@@ -473,6 +563,10 @@ impl Default for AppControllerRust {
 
 impl cxx_qt::Initialize for qobject::AppController {
     fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the controller: the one state every invokable
+        // reads and `persist()` saves. There is no fallback — a missing `hand_over` fails here,
+        // loudly.
+        self.as_mut().rust_mut().app = Some(app_state_handle());
         // The source tree's assets in a development build, else the copy compiled into the app
         // (an installed build without the hicolor theme icon, e.g. on Windows).
         let assets = match source_root().map(|r| r.join("assets")) {
@@ -495,6 +589,61 @@ impl cxx_qt::Initialize for qobject::AppController {
                 let _ = thread.queue(|c| c.remote_command(QString::from("toggle")));
             }));
         }
+        // Stage 2.1f (F3): the supervisor's event receiver goes to exactly one
+        // consumer — this controller, through `queue` into the GUI thread. The
+        // old drain thread is gone; `gate_event` now drives the ControlMaster
+        // gate. Without this object (a smoke run without `ShellWindow`) nobody
+        // takes the receiver: the events wait in the channel until the process
+        // ends, which is short and acceptable.
+        let receiver = borrow_app(&self.app, "AppController")
+            .supervisor
+            .take_receiver();
+        if let Some(rx) = receiver {
+            // The busy flag lives in the registry (C4): published at the end of
+            // every state-changing method, so an `acquire` from Files wakes
+            // this pump too.
+            let busy = borrow_app(&self.app, "AppController").gates.busy_flag();
+            let thread = self.qt_thread();
+            let started = std::thread::Builder::new()
+                .name("termigator-gate-pump".to_owned())
+                .spawn(move || {
+                    loop {
+                        match rx.recv_timeout(GATE_PUMP_INTERVAL) {
+                            Ok(event) => {
+                                if thread.queue(move |c| c.gate_event(event)).is_err() {
+                                    break; // the object is gone: nothing to feed
+                                }
+                            }
+                            Err(RecvTimeoutError::Timeout) => {
+                                // Only wake the GUI when the registry has work:
+                                // otherwise the thread just waits again (F4).
+                                if busy.load(Ordering::Acquire)
+                                    && thread.queue(|c| c.gate_pump()).is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                });
+            if let Err(e) = started {
+                // The receiver is gone with the closure: later events count as
+                // undelivered.
+                eprintln!("termigator: cannot start the gate pump thread: {e}");
+            }
+        }
+    }
+}
+
+impl AppControllerRust {
+    /// Runs `f` with the injected shared state (the config every invokable reads and
+    /// `persist()` saves). The borrow is held only inside `f` — no Qt call, signal emission or
+    /// reentrant invokable happens while it is held (a violation panics on the
+    /// `try_borrow_mut` guard); Qt work follows after it ends.
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = borrow_app(&self.app, "AppController");
+        f(&mut app)
     }
 }
 
@@ -505,11 +654,11 @@ impl qobject::AppController {
 
     fn follow_enabled(&self) -> bool {
         let found = which("xdotool", std::env::var("PATH").ok().as_deref()).is_some();
-        with_app(|app| follow_wanted(&app.cfg, found))
+        self.with_state(|app| follow_wanted(&app.cfg, found))
     }
 
     fn follow_poll_ms(&self) -> i32 {
-        with_app(|app| follow_interval_ms(&app.cfg))
+        self.with_state(|app| follow_interval_ms(&app.cfg))
     }
 
     fn follow_tick(&self, frame_width: i32) {
@@ -518,51 +667,139 @@ impl qobject::AppController {
         if BUSY.swap(true, Ordering::AcqRel) {
             return;
         }
-        let pid = with_app(|app| app.last_konsole_pid).unwrap_or(0);
+        let pid = self.with_state(|app| app.last_konsole_pid).unwrap_or(0);
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
-            let target = follow_window(pid).and_then(|geo| follow_target(geo, frame_width));
-            if let Some((x, y)) = target {
-                let _ = thread.queue(move |c| c.follow_move(x, y));
-            }
+        if let Err(e) = std::thread::Builder::new()
+            .name("termigator-follow".to_owned())
+            .spawn(move || {
+                let target = follow_window(pid).and_then(|geo| follow_target(geo, frame_width));
+                if let Some((x, y)) = target {
+                    let _ = thread.queue(move |c| c.follow_move(x, y));
+                }
+                BUSY.store(false, Ordering::Release);
+            })
+        {
+            // The tick must not stay busy forever: release and go on (P4-5).
             BUSY.store(false, Ordering::Release);
+            eprintln!("termigator: cannot start the follow thread: {e}");
+        }
+    }
+
+    // ---- ControlMaster gate (Stage 2.1f) ------------------------------------------------
+    //
+    // Ordinary Rust methods (not invokables, not in the bridge): the pump thread
+    // reaches them through `qt_thread().queue`. Each runs its registry operation
+    // under one `with_state` borrow, publishes `busy` for the pump thread, and only
+    // then — outside the borrow (F2) — fires the releases and starts the probe
+    // threads. A probe result re-enters here through `gate_probe_result`.
+
+    /// One supervisor event reached the GUI thread: hand it to the registry,
+    /// then run the pump logic (due probes go out at once, not after 100 ms).
+    fn gate_event(self: Pin<&mut Self>, event: SupEvent) {
+        self.gate_step(move |registry, now| registry.on_event(&event, now));
+    }
+
+    /// The pump thread's periodic tick: overdue waiters are released and due
+    /// probes are asked for.
+    fn gate_pump(self: Pin<&mut Self>) {
+        self.gate_step(|_, _| Vec::new());
+    }
+
+    /// A control-path probe answered off-thread: hand the outcome to its gate,
+    /// then run the pump logic.
+    fn gate_probe_result(
+        self: Pin<&mut Self>,
+        key: GateKey,
+        token: ProbeToken,
+        outcome: ProbeOutcome,
+    ) {
+        self.gate_step(move |registry, now| registry.probe_result(&key, token, outcome, now));
+    }
+
+    /// The shared body of the gate methods: one registry operation plus the
+    /// pump, `busy` published for the pump thread, releases fired outside the
+    /// `with_state` borrow, every probe run on its own short thread (F5).
+    fn gate_step(
+        mut self: Pin<&mut Self>,
+        op: impl FnOnce(&mut GateRegistry, u64) -> Vec<Release>,
+    ) {
+        let (releases, probes) = self.with_state(|app| {
+            let now = app.gates.now_ms();
+            let mut releases = op(&mut app.gates, now);
+            // Every step pumps: a state change (holder exited, probe answered) sends its
+            // probe now, not on the next 100 ms tick. `pump` publishes `busy` (C4).
+            let (overdue, probes) = app.gates.pump(now);
+            releases.extend(overdue);
+            (releases, probes)
         });
+        for release in releases {
+            release.fire();
+        }
+        for (key, token, cmd) in probes {
+            self.as_mut().gate_probe(key, token, cmd);
+        }
+    }
+
+    /// Runs one control-path probe off-thread and queues its answer back into
+    /// `gate_probe_result`. A probe thread that cannot even start is answered
+    /// at once with `Inconclusive`: it frees the gate's "in flight" slot
+    /// without claiming anything about the master.
+    fn gate_probe(mut self: Pin<&mut Self>, key: GateKey, token: ProbeToken, cmd: ProbeCmd) {
+        let thread = self.qt_thread();
+        let fallback_key = key.clone();
+        let run = move || {
+            let outcome = GateRegistry::probe_outcome(ssh_master::master_check(
+                &cmd.argv,
+                &cmd.env,
+                GATE_PROBE_TIMEOUT,
+            ));
+            let _ = thread.queue(move |c| c.gate_probe_result(key, token, outcome));
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("termigator-gate-probe".to_owned())
+            .spawn(run)
+        {
+            eprintln!("termigator: cannot start the gate probe thread: {e}");
+            self.as_mut()
+                .gate_probe_result(fallback_key, token, ProbeOutcome::Inconclusive);
+        }
     }
 
     fn window_bool(&self, key: &QString, fallback: bool) -> bool {
-        with_app(|app| window_bool(&app.cfg, &key.to_string(), fallback))
+        self.with_state(|app| window_bool(&app.cfg, &key.to_string(), fallback))
     }
 
     fn window_int(&self, key: &QString, fallback: i32) -> i32 {
-        let v = with_app(|app| window_int(&app.cfg, &key.to_string(), i64::from(fallback)));
+        let v = self.with_state(|app| window_int(&app.cfg, &key.to_string(), i64::from(fallback)));
         i32::try_from(v).unwrap_or(fallback)
     }
 
     fn sidebar_on_right(&self) -> bool {
-        with_app(|app| crate::preferences_qobj::sidebar_side(&app.cfg) == "right")
+        self.with_state(|app| crate::preferences_qobj::sidebar_side(&app.cfg) == "right")
     }
 
-    fn terminal_background_json(&self) -> QString {
-        let bg = with_app(|app| {
+    fn terminal_background(&self) -> QVariant {
+        let bg = self.with_state(|app| {
             termigator_core::terminal_background::configured(
                 termigator_core::config::model::section(&app.cfg, "launch"),
                 &termigator_core::konsole::XdgDirs::from_env(),
             )
         });
-        QString::from(
-            json!({ "opacity": bg.opacity as f64 / 100.0, "blur": bg.blur })
-                .to_string()
-                .as_str(),
+        crate::qml_variant::from_json(
+            &json!({ "opacity": bg.opacity as f64 / 100.0, "blur": bg.blur }),
         )
     }
 
     fn environment_color(&self, name: &QString) -> QString {
-        QString::from(with_app(|app| environments::color(&app.cfg, &name.to_string())).as_str())
+        QString::from(
+            self.with_state(|app| environments::color(&app.cfg, &name.to_string()))
+                .as_str(),
+        )
     }
 
     fn set_window_bool(&self, key: &QString, value: bool) {
         let key = key.to_string();
-        with_app(|app| set_in(&mut app.cfg, &["window", &key], Value::Bool(value)));
+        self.with_state(|app| set_in(&mut app.cfg, &["window", &key], Value::Bool(value)));
     }
 
     fn update_check_url(&self) -> QString {
@@ -571,7 +808,7 @@ impl qobject::AppController {
         if forced.is_none() && std::env::var_os(SMOKE_TEST_ENV).is_some() {
             return QString::default();
         }
-        let url = with_app(|app| {
+        let url = self.with_state(|app| {
             if !window_bool(&app.cfg, "check_updates", true) {
                 return None;
             }
@@ -596,7 +833,7 @@ impl qobject::AppController {
     }
 
     fn update_check_etag(&self) -> QString {
-        let etag = with_app(|app| {
+        let etag = self.with_state(|app| {
             update_check::State::load(&app.paths.config_dir)
                 .etag()
                 .to_owned()
@@ -604,11 +841,11 @@ impl qobject::AppController {
         QString::from(etag.as_str())
     }
 
-    fn update_check_result(&self, status: i32, headers: &QString, body: &QString) -> QString {
+    fn update_check_result(&self, status: i32, headers: &QString, body: &QString) -> QVariant {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let found = with_app(|app| {
+        let found = self.with_state(|app| {
             let dir = &app.paths.config_dir;
             let mut state = update_check::State::load(dir);
             let used = state.answer(now, status, &headers.to_string(), &body.to_string());
@@ -620,29 +857,27 @@ impl qobject::AppController {
             }
             let body = used?;
             update_check::newer_release(&body, env!("CARGO_PKG_VERSION"), &state.skipped)
-                .map(|r| json!({"version": r.version, "url": r.url, "body": body}).to_string())
+                .map(|r| json!({"version": r.version, "url": r.url, "body": body}))
         });
-        QString::from(found.unwrap_or_default().as_str())
+        crate::qml_variant::from_json(&found.unwrap_or(serde_json::Value::Null))
     }
 
-    fn update_status(&self) -> QString {
+    fn update_status(&self) -> QVariant {
         let current = env!("CARGO_PKG_VERSION");
-        let latest = with_app(|app| {
+        let latest = self.with_state(|app| {
             window_bool(&app.cfg, "check_updates", true)
                 .then(|| update_check::State::load(&app.paths.config_dir).latest)
                 .flatten()
         });
         let (version, url) = latest.map_or((String::new(), String::new()), |r| (r.version, r.url));
         let newer = update_check::is_newer(&version, current);
-        QString::from(
-            json!({"current": current, "latest": version, "url": url, "newer": newer})
-                .to_string()
-                .as_str(),
+        crate::qml_variant::from_json(
+            &json!({"current": current, "latest": version, "url": url, "newer": newer}),
         )
     }
 
     fn skip_update(&self, version: &QString) {
-        with_app(|app| {
+        self.with_state(|app| {
             let dir = &app.paths.config_dir;
             let mut state = update_check::State::load(dir);
             state.skipped = version.to_string();
@@ -658,11 +893,11 @@ impl qobject::AppController {
     fn persist(mut self: Pin<&mut Self>) -> bool {
         // New plain-text passwords are encrypted first. Without
         // the key in memory they stay out of the file and `seal_needed` makes the UI ask.
-        let seal = with_app(|app| vault_qobj::seal_pending(&mut app.cfg));
-        match with_app(|app| save_config(&app.paths, &app.cfg)) {
+        let seal = self.with_state(|app| seal_pending(&mut app.cfg));
+        match self.with_state(|app| save_config(&app.paths, &app.cfg)) {
             Ok(()) => {
                 self.as_mut().config_changed();
-                if seal == vault_qobj::Seal::NeedsUnlock {
+                if seal == Seal::NeedsUnlock {
                     self.as_mut().seal_needed();
                 }
                 true
@@ -675,29 +910,25 @@ impl qobject::AppController {
         }
     }
 
-    fn shortcuts_json(&self) -> QString {
-        let b = with_app(|app| actions::bindings(&app.cfg));
-        QString::from(shortcuts_json(&b).as_str())
+    fn shortcuts(&self) -> QVariant {
+        let b = self.with_state(|app| actions::bindings(&app.cfg));
+        crate::qml_variant::from_json(&shortcuts_json_value(&b))
     }
 
-    fn shortcut_conflicts(&self, draft: &QString) -> QString {
+    fn shortcut_conflicts(&self, draft: &QString) -> QVariant {
         let b = draft_bindings("shortcutConflicts", draft);
-        QString::from(conflicts_json(&b).to_string().as_str())
+        crate::qml_variant::from_json(&conflicts_json(&b))
     }
 
-    fn shortcut_problem(&self, seq: &QString) -> QString {
+    fn shortcut_problem(&self, seq: &QString) -> QVariant {
         let seq = seq.to_string();
         let error = actions::problem(&seq).unwrap_or("");
-        QString::from(
-            json!({"error": error, "note": actions::side_effect(&seq)})
-                .to_string()
-                .as_str(),
-        )
+        crate::qml_variant::from_json(&json!({"error": error, "note": actions::side_effect(&seq)}))
     }
 
     fn save_shortcuts(mut self: Pin<&mut Self>, draft: &QString) -> bool {
         let b = draft_bindings("saveShortcuts", draft);
-        if !with_app(|app| actions::set_bindings(&mut app.cfg, &b)) {
+        if !self.with_state(|app| actions::set_bindings(&mut app.cfg, &b)) {
             return true;
         }
         let saved = self.as_mut().persist();
@@ -706,35 +937,57 @@ impl qobject::AppController {
     }
 
     fn save_window_state(&self, width: i32, height: i32, list_width: i32) {
-        with_app(|app| {
-            save_window_state(&mut app.cfg, width, height, list_width);
+        self.with_state(|app| {
+            save_window_state(&mut app.cfg, restarting(), width, height, list_width);
             let _ = save_config(&app.paths, &app.cfg); // closing anyway — never block exit
         });
     }
 
     fn request_restart(&self) {
-        RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
+        RESTART.store(true, Ordering::SeqCst);
     }
 
     fn set_window_placement(&self, x: i32, y: i32, with_position: bool, maximized: bool) {
-        with_app(|app| {
+        self.with_state(|app| {
             set_window_placement(&mut app.cfg, with_position.then_some((x, y)), maximized);
         });
     }
 
     fn close_question(&self, sessions: i32, transfers: i32, tunnels: i32) -> QString {
-        let q = with_app(|app| close_question(&app.cfg, sessions, transfers, tunnels))
+        let q = self
+            .with_state(|app| close_question(&app.cfg, sessions, transfers, tunnels))
             .unwrap_or_default();
         QString::from(q.as_str())
     }
 
     fn close_action(&self) -> QString {
-        QString::from(with_app(|app| close_action::configured(&app.cfg)).as_str())
+        QString::from(
+            self.with_state(|app| close_action::configured(&app.cfg))
+                .as_str(),
+        )
+    }
+
+    fn close_step(
+        &self,
+        closed_for_good: bool,
+        session_ending: bool,
+        dialog_open: bool,
+        tray_ready: bool,
+    ) -> QString {
+        let action = self.with_state(|app| close_action::configured(&app.cfg));
+        let state = close_action::CloseState {
+            closed_for_good,
+            session_ending,
+            dialog_open,
+            tray_ready,
+            action,
+        };
+        QString::from(close_action::close_step(&state).as_str())
     }
 
     fn set_close_action(&self, action: &QString) {
         if let Some(action) = CloseAction::parse(&action.to_string()) {
-            with_app(|app| close_action::set(&mut app.cfg, action));
+            self.with_state(|app| close_action::set(&mut app.cfg, action));
         }
     }
 
@@ -743,19 +996,19 @@ impl qobject::AppController {
     }
 
     fn quick_completions(&self) -> QStringList {
-        string_list(&with_app(|app| quick_completions(&app.cfg)))
+        string_list(&self.with_state(|app| quick_completions(&app.cfg)))
     }
 
     fn quick_history(&self) -> QStringList {
-        string_list(&with_app(|app| quick_history::entries(&app.cfg)))
+        string_list(&self.with_state(|app| quick_history::entries(&app.cfg)))
     }
 
     fn forget_quick_target(&self, target: &QString) {
-        with_app(|app| quick_history::forget(&mut app.cfg, &target.to_string()));
+        self.with_state(|app| quick_history::forget(&mut app.cfg, &target.to_string()));
     }
 
     fn clear_quick_history(&self) {
-        with_app(|app| quick_history::clear(&mut app.cfg));
+        self.with_state(|app| quick_history::clear(&mut app.cfg));
     }
 
     fn theme_icon_name(&self, names: &QString) -> QString {
@@ -763,17 +1016,19 @@ impl qobject::AppController {
     }
 
     fn dialog_size(&self, name: &QString) -> QSize {
-        let (w, h) = with_app(|app| dialog_size(&app.cfg, &name.to_string())).unwrap_or((-1, -1));
+        let (w, h) = self
+            .with_state(|app| dialog_size(&app.cfg, &name.to_string()))
+            .unwrap_or((-1, -1));
         QSize::new(w, h)
     }
 
     fn set_dialog_size(&self, name: &QString, width: i32, height: i32) {
         let name = name.to_string();
-        with_app(|app| set_dialog_size(&mut app.cfg, &name, width, height));
+        self.with_state(|app| set_dialog_size(&mut app.cfg, &name, width, height));
     }
 
     fn config_folder_url(mut self: Pin<&mut Self>) -> QUrl {
-        let dir = with_app(|app| {
+        let dir = self.with_state(|app| {
             std::path::absolute(&app.paths.config_dir)
                 .unwrap_or_else(|_| app.paths.config_dir.clone())
         });
@@ -804,7 +1059,7 @@ impl qobject::AppController {
     }
 
     fn about_termigator(&self, title: &QString) {
-        let latest = with_app(|app| update_check::State::load(&app.paths.config_dir).latest);
+        let latest = self.with_state(|app| update_check::State::load(&app.paths.config_dir).latest);
         let html = format!(
             "{}{}",
             self.about_text(),
@@ -814,357 +1069,20 @@ impl qobject::AppController {
     }
 }
 
-// ---- Pure logic (unit-tested below) ------------------------------------------------------
+// ---- Adapter helpers ---------------------------------------------------------------------
 
 fn save_config(paths: &Paths, cfg: &Value) -> Result<(), ConfigError> {
     save::save(paths, cfg, vault::is_configured(section(cfg, "vault")))
-}
-
-fn key(text: &str) -> Value {
-    Value::Str(text.to_owned())
-}
-
-/// `cfg[path[0]][path[1]]… = value`, creating (or replacing non-mapping) sections on the way.
-pub(crate) fn set_in(cfg: &mut Value, path: &[&str], value: Value) {
-    let Some((last, parents)) = path.split_last() else {
-        return;
-    };
-    let mut node = cfg;
-    for name in parents {
-        node = map_entry(node, name);
-        if !matches!(node, Value::Map(_)) {
-            *node = Value::Map(Vec::new());
-        }
-    }
-    *map_entry(node, last) = value;
-}
-
-/// The slot for `name` in the mapping `node` (inserted as `None` when missing); `node` becomes a
-/// mapping if it is not one.
-fn map_entry<'a>(node: &'a mut Value, name: &str) -> &'a mut Value {
-    if !matches!(node, Value::Map(_)) {
-        *node = Value::Map(Vec::new());
-    }
-    let Value::Map(pairs) = node else {
-        unreachable!("made a mapping just above");
-    };
-    let pos = match pairs.iter().position(|(k, _)| *k == key(name)) {
-        Some(pos) => pos,
-        None => {
-            pairs.push((key(name), Value::Null));
-            pairs.len() - 1
-        }
-    };
-    &mut pairs[pos].1
-}
-
-fn remove_key(cfg: &mut Value, name: &str) {
-    if let Value::Map(pairs) = cfg {
-        pairs.retain(|(k, _)| *k != key(name));
-    }
-}
-
-/// `follow_konsole` is set and `xdotool` is available.
-pub fn follow_wanted(cfg: &Value, xdotool_found: bool) -> bool {
-    window_bool(cfg, "follow_konsole", false) && xdotool_found
-}
-
-/// `follow_poll_ms` (default 500); a QTimer interval below 1 ms would spin.
-pub fn follow_interval_ms(cfg: &Value) -> i32 {
-    i32::try_from(window_int(cfg, "follow_poll_ms", 500).max(1)).unwrap_or(500)
-}
-
-/// Below the terminal window (2 px gap), horizontally centred on
-/// it but never left of its edge. `None` when the numbers do not fit an `i32`.
-pub fn follow_target(geo: (i64, i64, i64, i64), frame_width: i32) -> Option<(i32, i32)> {
-    let (x, y, w, h) = geo;
-    let dx = (w - i64::from(frame_width)).div_euclid(2).max(0);
-    Some((i32::try_from(x + dx).ok()?, i32::try_from(y + h + 2).ok()?))
-}
-
-pub fn window_bool(cfg: &Value, name: &str, default: bool) -> bool {
-    section(cfg, "window").get(name).map_or(default, truthy)
-}
-
-pub fn window_int(cfg: &Value, name: &str, default: i64) -> i64 {
-    section(cfg, "window")
-        .get(name)
-        .filter(|v| truthy(v))
-        .and_then(value_int)
-        .unwrap_or(default)
-}
-
-/// Set by `requestRestart`: `main` starts a new process after the event loop ends.
-pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The command-line flag of that new process: reopen `last_session` once, whatever
-/// `window.session_restore` says.
-pub const RESTORE_ARG: &str = "--restore-session";
-
-/// Whether `last_session` is written on exit: `window.session_restore`, or a restart.
-pub fn keep_session(cfg: &Value) -> bool {
-    RESTART.load(std::sync::atomic::Ordering::SeqCst) || window_bool(cfg, "session_restore", false)
-}
-
-/// Saves the window geometry plus the `last_session` part of the close handling.
-pub fn save_window_state(cfg: &mut Value, width: i32, height: i32, list_width: i32) {
-    if !keep_session(cfg) {
-        remove_key(cfg, "last_session");
-    }
-    set_in(cfg, &["window", "width"], Value::Int(width.into()));
-    set_in(cfg, &["window", "height"], Value::Int(height.into()));
-    if list_width > 0 {
-        set_in(
-            cfg,
-            &["window", "list_width"],
-            Value::Int(list_width.into()),
-        );
-    }
-}
-
-/// `window.maximized`, and `window.x` / `window.y` of the normal geometry when `pos` is given
-/// (Windows: the window manager does not place a window there; Wayland ignores positions).
-pub fn set_window_placement(cfg: &mut Value, pos: Option<(i32, i32)>, maximized: bool) {
-    set_in(cfg, &["window", "maximized"], Value::Bool(maximized));
-    if let Some((x, y)) = pos {
-        set_in(cfg, &["window", "x"], Value::Int(x.into()));
-        set_in(cfg, &["window", "y"], Value::Int(y.into()));
-    }
-}
-
-/// On close: what is still running, when `window.confirm_close` asks about it.
-pub fn close_question(cfg: &Value, sessions: i32, transfers: i32, tunnels: i32) -> Option<String> {
-    if (sessions <= 0 && transfers <= 0 && tunnels <= 0) || !window_bool(cfg, "confirm_close", true)
-    {
-        return None;
-    }
-    Some(running_lines(sessions, transfers, tunnels) + ".\nClose the window and end them?")
-}
-
-/// The close dialog's details: what Exit ends and Hide in Tray keeps; "" when nothing runs.
-pub fn close_choice_details(sessions: i32, transfers: i32, tunnels: i32) -> String {
-    if sessions <= 0 && transfers <= 0 && tunnels <= 0 {
-        return String::new();
-    }
-    format!(
-        "{}.\nExit ends them; in the tray they keep running.",
-        running_lines(sessions, transfers, tunnels)
-    )
-}
-
-/// One line per kind of work still running (none for a zero count).
-fn running_lines(sessions: i32, transfers: i32, tunnels: i32) -> String {
-    let mut what = Vec::new();
-    if sessions > 0 {
-        what.push(format!("{sessions} embedded session(s) are still running"));
-    }
-    if transfers > 0 {
-        what.push(format!(
-            "{transfers} file transfer(s) are still in progress"
-        ));
-    }
-    if tunnels > 0 {
-        what.push(format!("{tunnels} tunnel(s) will be stopped"));
-    }
-    what.join("\n")
 }
 
 fn string_list(items: &[String]) -> QStringList {
     items.iter().map(|s| QString::from(s.as_str())).collect()
 }
 
-/// Quick-connect completions: history then labels, without duplicates.
-pub fn quick_completions(cfg: &Value) -> Vec<String> {
-    let labels = match cfg.get("connections") {
-        Some(Value::Seq(conns)) => conns
-            .iter()
-            .filter(|c| matches!(c, Value::Map(_)))
-            .map(entry_label)
-            .collect(),
-        _ => Vec::new(),
-    };
-    let mut out: Vec<String> = Vec::new();
-    for s in quick_history::entries(cfg).into_iter().chain(labels) {
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    }
-    out
-}
-
-pub fn dialog_size(cfg: &Value, name: &str) -> Option<(i32, i32)> {
-    let entry = section(cfg, "window").get("dialog_sizes")?.get(name)?;
-    let dim = |k| {
-        entry
-            .get(k)
-            .and_then(value_int)
-            .and_then(|v| i32::try_from(v).ok())
-            .filter(|v| *v > 0)
-    };
-    Some((dim("width")?, dim("height")?))
-}
-
-pub fn set_dialog_size(cfg: &mut Value, name: &str, width: i32, height: i32) {
-    let size = Value::Map(vec![
-        (key("width"), Value::Int(width.into())),
-        (key("height"), Value::Int(height.into())),
-    ]);
-    set_in(cfg, &["window", "dialog_sizes", name], size);
-}
-
-/// The welcome shown when neither config file exists yet.
-pub fn first_run_message(paths: &Paths) -> Option<String> {
-    if paths.config_path.is_file() {
-        return None;
-    }
-    Some(format!(
-        "Welcome to Termigator.\n\nYour connections and settings will be saved in {}.\n\n\
-         Add a connection with the + button above the host list (or File → New connection), or \
-         bring your existing sessions in with File → Import (MobaXterm, PuTTY, Remmina, \
-         ~/.ssh/config).",
-        paths.config_dir.display(),
-    ))
-}
-
-/// Whether a "6.10.2"-style version is at least `want` (missing parts count as 0).
-fn qt_at_least(version: &str, want: [u32; 3]) -> bool {
-    let mut have = [0; 3];
-    for (slot, part) in have.iter_mut().zip(version.split('.')) {
-        *slot = part.parse().unwrap_or(0);
-    }
-    have >= want
-}
-
-/// Help → About Termigator (the toolkit line names what Rust uses).
-pub fn about_html(version: &str, qt: &str) -> String {
-    let repo = env!("CARGO_PKG_REPOSITORY");
-    format!(
-        "<h3>Termigator {version}</h3><p>SSH, RDP, VNC, Telnet and serial sessions with an embedded \
-         terminal: a session manager for Linux and Windows.</p>\
-         <p>Qt {qt} · Ghostty terminal engine · Rust</p><p>MIT License</p>\
-         <p><a href=\"{repo}\">{repo}</a></p>"
-    )
-}
-
-/// About's line on updates: the latest release the last check found against this version.
-pub fn about_update_html(current: &str, latest: Option<&update_check::Release>) -> String {
-    match latest {
-        Some(r) if update_check::is_newer(&r.version, current) => format!(
-            "<p><b>Termigator {} is available</b>: Help → Check for Updates.</p>",
-            r.version
-        ),
-        Some(_) => "<p>This is the latest release.</p>".to_owned(),
-        None => String::new(),
-    }
-}
-
-fn context_name(c: Context) -> &'static str {
-    match c {
-        Context::Window => "window",
-        Context::HostList => "hostList",
-        Context::Terminal => "terminal",
-        Context::DetachedWindow => "detachedWindow",
-        Context::DisplayOnly => "displayOnly",
-    }
-}
-
-/// The action table for `ShellActions.qml`: `{menus: [...], menuIcons: {menu: icon}, actions: [...]}`;
-/// `icon` resolves `a|b`.
-pub fn actions_json(icon: &dyn Fn(&str) -> String) -> String {
-    let list: Vec<_> = actions::ACTIONS
-        .iter()
-        .map(|a| {
-            json!({
-                "id": a.id,
-                "menu": a.menu,
-                "text": a.text,
-                "icon": if a.icon.is_empty() { String::new() } else { icon(a.icon) },
-                "keys": a.keys,
-                "context": context_name(a.context),
-                "sep": a.sep_before,
-                "checkable": a.checkable,
-                "submenu": a.submenu,
-                "tip": a.tip,
-            })
-        })
-        .collect();
-    let menu_icons: serde_json::Map<String, serde_json::Value> = actions::MENUS
-        .iter()
-        .map(|m| ((*m).to_owned(), json!(icon(actions::menu_icon(m)))))
-        .collect();
-    json!({ "menus": actions::MENUS, "menuIcons": menu_icons, "actions": list }).to_string()
-}
-
-/// `{rows, keys, mouse, detachedMouse}` with the bindings `b`:
-/// - `rows`: Settings → Configure Keyboard Shortcuts, `[{menu, text, id, keys, defaults}]` (`id` "" = fixed keys);
-/// - `keys`: `{id: [key sequences]}` of every editable action, without the mouse gestures;
-/// - `mouse` / `detachedMouse`: `{gesture: id}` for the input filter of the main window / a
-///   detached window (the terminal commands in both; a window's own action wins a shared gesture).
-pub fn shortcuts_json(b: &actions::Bindings) -> String {
-    use serde_json::Map;
-    let rows: Vec<_> = actions::shortcut_rows(b)
-        .into_iter()
-        .map(|r| {
-            let defaults = actions::by_id(r.id).map_or(&[][..], |a| a.keys);
-            json!({"menu": r.menu, "text": r.text, "id": r.id, "keys": r.keys, "defaults": defaults})
-        })
-        .collect();
-    let (mut keys, mut mouse, mut detached) = (Map::new(), Map::new(), Map::new());
-    for a in actions::ACTIONS.iter().filter(|a| actions::editable(a)) {
-        let all = actions::keys_of(a, b);
-        let typed: Vec<_> = all.iter().filter(|k| !actions::is_mouse(k)).collect();
-        keys.insert(a.id.to_owned(), json!(typed));
-        for g in all.iter().filter_map(|k| actions::mouse_gesture(k)) {
-            if a.context == Context::DetachedWindow {
-                detached.insert(g, json!(a.id));
-                continue;
-            }
-            if a.context == Context::DisplayOnly {
-                detached.entry(g.clone()).or_insert(json!(a.id));
-            }
-            mouse.entry(g).or_insert(json!(a.id));
-        }
-    }
-    json!({"rows": rows, "keys": keys, "mouse": mouse, "detachedMouse": detached}).to_string()
-}
-
 /// A draft `{id: [keys]}` from the shortcuts dialog; a bad one is logged and counts as empty.
 fn draft_bindings(invokable: &str, draft: &QString) -> actions::Bindings {
     let text = draft.to_string();
     crate::qml_json::logged(invokable, &text, serde_json::from_str(&text)).unwrap_or_default()
-}
-
-/// [`actions::binding_conflicts`] with the actions' names.
-pub fn conflicts_json(b: &actions::Bindings) -> serde_json::Value {
-    let name = |id: &str| {
-        actions::by_id(id)
-            .map(|a| {
-                actions::strip_mnemonics(a.text)
-                    .trim_end_matches('…')
-                    .to_owned()
-            })
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| match id.split_once('.') {
-                // The fixed keys (bound in their QML, `actions::editable` = false).
-                Some(("files", _)) => "Files (fixed key)".to_owned(),
-                Some(("hostlist", _)) => "Host list (fixed key)".to_owned(),
-                _ => id.to_owned(),
-            })
-    };
-    json!(
-        actions::binding_conflicts(b)
-            .into_iter()
-            .map(|c| json!({
-                "key": c.key,
-                "first": c.first,
-                "second": c.second,
-                "firstKey": c.first_key,
-                "secondKey": c.second_key,
-                "firstText": name(c.first),
-                "secondText": name(c.second),
-            }))
-            .collect::<Vec<_>>()
-    )
 }
 
 #[cfg(test)]

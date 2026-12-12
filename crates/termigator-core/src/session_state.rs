@@ -11,7 +11,7 @@
 //! replacement, [`Effect::CloseTab`] or [`Event::UserClosed`] the session ignores every event, so a
 //! late timer or the exit of the killed process never acts on a tab that is gone.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::text::snippets::{text_to_send, waiting_for_user_input};
 
@@ -28,6 +28,16 @@ pub const HEALTHY_SESSION: Duration = Duration::from_secs(60);
 /// An SSH tab whose folder-tracking start failed within this connects again without it
 /// ([`SessionSpec::plain_inner`]).
 pub const BOOTSTRAP_GRACE: Duration = Duration::from_secs(5);
+
+/// One bell sound per this gap at most: a shell that rings on every failed completion, or a
+/// `cat` of a binary file, would otherwise play a burst.
+pub const BELL_GAP: Duration = Duration::from_millis(250);
+
+/// Whether a bell may sound at `now`, given the last one at `last` (`None` = none yet). The
+/// caller keeps the last time and passes it in: the rule is pure, the clock is the GUI's.
+pub fn bell_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.duration_since(t) >= BELL_GAP)
+}
 
 /// How much of the output's end is kept to see a password / host-key prompt.
 const PROMPT_TAIL_CHARS: usize = 256;
@@ -629,5 +639,20 @@ impl Session {
             Effect::SetTooltip(self.base_tooltip()),
             Effect::RearmActivity,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BELL_GAP, bell_due};
+    use std::time::{Duration, Instant};
+
+    /// The bell saver: a burst rings once, and the next one after [`BELL_GAP`] rings again.
+    #[test]
+    fn bell_sounds_at_most_every_gap() {
+        let t0 = Instant::now();
+        assert!(bell_due(None, t0));
+        assert!(!bell_due(Some(t0), t0 + Duration::from_millis(100)));
+        assert!(bell_due(Some(t0), t0 + BELL_GAP));
     }
 }

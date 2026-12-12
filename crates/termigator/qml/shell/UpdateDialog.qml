@@ -51,30 +51,7 @@ Window {
         }
         phase = "checking";
         message = "";
-        const xhr = new XMLHttpRequest();
-        xhr.onreadystatechange = () => {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
-                return;
-            abortTimer.stop();
-            if (dialog.phase !== "checking")
-                return;
-            const found = dialog.controller.offerJson(xhr.responseText);
-            if (found !== "") {
-                dialog.offer = JSON.parse(found);
-                dialog.phase = dialog.offer.newer ? "available" : "current";
-            } else if (xhr.status === 404) {
-                dialog.phase = "current";
-                dialog.offer = null;
-            } else {
-                dialog.phase = "error";
-                dialog.message = xhr.status === 0 ? qsTr("No connection to GitHub. Check the network and try again.") : qsTr("GitHub answered with HTTP %1. Try again later.").arg(xhr.status);
-            }
-        };
-        xhr.open("GET", target);
-        xhr.setRequestHeader("Accept", "application/vnd.github+json");
-        abortTimer.xhr = xhr;
-        abortTimer.start();
-        xhr.send();
+        request.fetch(target, "");
     }
 
     // The banner's release (offer_json).
@@ -147,6 +124,28 @@ Window {
         }
     }
 
+    // The plain GitHub request of checkNow() (update_native.cpp): the transfer timeout stands in
+    // for the old abort timer.
+    UpdateFetch {
+        id: request
+
+        onFetched: (status, headers, body) => {
+            if (dialog.phase !== "checking")
+                return;
+            const found = dialog.controller.offer(body);
+            if (found) {
+                dialog.offer = found;
+                dialog.phase = dialog.offer.newer ? "available" : "current";
+            } else if (status === 404) {
+                dialog.phase = "current";
+                dialog.offer = null;
+            } else {
+                dialog.phase = "error";
+                dialog.message = status === 0 ? qsTr("No connection to GitHub. Check the network and try again.") : qsTr("GitHub answered with HTTP %1. Try again later.").arg(status);
+            }
+        }
+    }
+
     Connections {
         target: dialog.controller
 
@@ -160,18 +159,6 @@ Window {
                 dialog.phase = "ready";
                 dialog.message = "";
             }
-        }
-    }
-
-    Timer {
-        id: abortTimer
-
-        property var xhr: null
-
-        interval: 20000
-        onTriggered: {
-            if (xhr)
-                xhr.abort();
         }
     }
 

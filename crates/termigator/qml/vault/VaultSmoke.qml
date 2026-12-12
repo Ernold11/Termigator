@@ -489,7 +489,14 @@ Item {
         running: !check.failed && check.step < (check.restoreRun ? check.secondRun : check.firstRun).length
         onTriggered: {
             const steps = check.restoreRun ? check.secondRun : check.firstRun;
-            if (steps[check.step]() === false) {
+            let result;
+            try {
+                result = steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result === false) {
                 if (++check.waits > 100)
                     check.fail("timed out waiting");
                 return;

@@ -1,9 +1,14 @@
-//! The pure helpers of the files panel: question and status texts, config access, the argv
-//! builder, the command environment and the blocking runner.
+//! The pure helpers of the files panel: question texts, the argv builder, the command
+//! environment and the blocking runner. Config values reach these as owned snapshots taken
+//! on the GUI thread (the injected handle is borrowed only for those snapshots). The status
+//! texts and the
+//! error-text helper live in the service (`termigator_core::remote::files`) and are
+//! re-exported for the modules that shared them.
+
+use termigator_core::proc::runner::{Outcome, RunnerError, Running};
+use termigator_core::proc::supervisor::{AttemptId, Observed, SshClass, Supervisor};
 
 use super::*;
-
-// ---- helpers (pure) ------------------------------------------------------------------------
 
 pub(crate) fn qs(s: &str) -> QString {
     QString::from(s)
@@ -20,30 +25,8 @@ pub(super) const ROLES: [&str; 10] = [
 /// `Qt::UserRole`.
 pub(super) const USER_ROLE: i32 = 0x0100;
 pub(super) const LIST_TIMEOUT: u64 = 30;
-pub(super) const NO_TARGET_TEXT: &str = "Open an SSH session — its files will show up here.";
 
-/// The last line of stderr, else `failed (exit rc)`.
-pub fn err_text(stderr: &[u8], rc: i32) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    match strip_space(&text).lines().next_back() {
-        Some(l) => l.to_owned(),
-        None => format!("failed (exit {rc})"),
-    }
-}
-
-/// The yes / no / cancel question about names that already exist.
-pub fn clash_question(names: &[String], place: &str) -> String {
-    let mut shown: Vec<String> = names.iter().take(10).map(|n| format!("  • {n}")).collect();
-    if names.len() > 10 {
-        shown.push("  …".to_owned());
-    }
-    format!(
-        "{} item(s) already exist in {place}:\n{}\n\nOverwrite them, or skip them?",
-        names.len(),
-        shown.join("\n")
-    )
-}
-
+/// `Qt::UserRole`.
 /// The delete confirmation.
 pub fn delete_question_text(entries: &[&RemoteEntry]) -> String {
     if let [e] = entries {
@@ -80,27 +63,6 @@ pub fn delete_question_text(entries: &[&RemoteEntry]) -> String {
         entries.len(),
         names.join("\n")
     )
-}
-
-/// The status line under a listing.
-pub(super) fn listing_status(
-    label: &str,
-    cwd: &[u8],
-    shown: usize,
-    entries: &[RemoteEntry],
-) -> String {
-    let n_dirs = entries.iter().filter(|e| e.is_dir).count();
-    format!(
-        "{label} · {} — {shown} shown ({} total, {n_dirs} dir(s))",
-        display_name(cwd),
-        entries.len()
-    )
-}
-
-pub(crate) fn base_name(p: &Path) -> String {
-    p.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 pub(crate) fn int_list(invokable: &str, json: &QString) -> Vec<usize> {
@@ -141,15 +103,6 @@ pub(super) fn slot<'a>(map: &'a mut Value, key: &str) -> &'a mut Value {
     }
 }
 
-/// `cfg["files_bookmarks"]` (created on first use).
-pub(super) fn with_store<R>(f: impl FnOnce(&mut Value) -> R) -> R {
-    with_app(|app| f(slot(&mut app.cfg, "files_bookmarks")))
-}
-
-pub(crate) fn launch() -> Value {
-    with_app(|app| section(&app.cfg, "launch").clone())
-}
-
 pub(crate) fn credentials(cfg: &Value) -> &[Value] {
     match cfg.get("credentials") {
         Some(Value::Seq(items)) => items,
@@ -157,27 +110,29 @@ pub(crate) fn credentials(cfg: &Value) -> &[Value] {
     }
 }
 
-/// The argv of a remote command for `conn`.
+/// The argv of a remote command for `conn`; `launch` is the panel's owned snapshot of the
+/// `launch` config section (taken on the GUI thread, borrow released before this runs).
 pub(crate) fn build(
     conn: &Value,
+    launch: &Value,
     f: impl FnOnce(&RemoteOps<'_>) -> Result<Argv, String>,
 ) -> Result<Argv, String> {
-    let launch = launch();
     let env = Env::system();
     f(&RemoteOps {
         conn,
-        launch: &launch,
+        launch,
         env: &env,
     })
 }
 
 /// The process environment plus `SSHPASS` for a revealed entry; the error is the status text.
+/// `creds` is the owned snapshot of the stored credentials (taken on the GUI thread).
 pub(crate) fn command_env(
     conn: &Value,
+    creds: &[Value],
     host_label: &str,
 ) -> Result<BTreeMap<OsString, OsString>, String> {
-    let creds = with_app(|app| credentials(&app.cfg).to_vec());
-    let revealed = reveal_conn(conn, &creds).map_err(|e| format!("{host_label}: {e}"))?;
+    let revealed = reveal_conn(conn, creds).map_err(|e| format!("{host_label}: {e}"))?;
     let pw = ssh_password_env(&revealed).map_err(|e| format!("{host_label}: {e}"))?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     env.extend(pw.into_iter().map(|(k, v)| {
@@ -195,29 +150,166 @@ pub(crate) struct Done {
     pub err: Vec<u8>,
 }
 
-/// Runs `argv` and returns its result; `None` when it was cancelled. Blocks (worker threads).
-pub(crate) fn run_blocking(
-    argv: &Argv,
+// ---- supervised spawn (Stage 2.1b) ---------------------------------------------------------
+
+/// Why a supervised spawn did not start. Both variants mean: no process is running.
+#[derive(Debug)]
+pub(crate) enum SupervisedError {
+    /// The Supervisor is shutting down: `begin()` was refused, so [`runner::spawn`] was
+    /// never called and nothing is tracked.
+    Shutdown,
+    /// `runner::spawn` failed (missing binary, empty argv); the attempt was reported to
+    /// the Supervisor as `spawn_failed()`.
+    Runner(RunnerError),
+}
+
+impl std::fmt::Display for SupervisedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shutdown => f.write_str("Shutting down — the command was not started."),
+            Self::Runner(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Whether the ssh in `argv` — ssh itself, or its scp / sftp transfer faces
+/// (Stage 2.1d-c, T5) — runs with an active, app-managed ControlPersist: the real
+/// argv is the source of truth here, never a config default. The app adds its options
+/// (`ControlMaster=auto`, `ControlPath=…`, `ControlPersist=60`) only together, only before
+/// the target, and never on Windows, without a private runtime directory or when
+/// `extra_ssh_args` already hold `ControlMaster` / `ControlPath`. So an argv that does not
+/// show all three — with `ControlPersist` actually active (`no` and `0` are not) —
+/// classifies as [`SshClass::Helper`]: "no app-managed ControlPersist recognized in
+/// argv". That is *not* a claim that OpenSSH will not multiplex on its own (its own user
+/// or system configuration is out of scope here).
+pub(crate) fn classify_ssh(argv: &[OsString]) -> (SshClass, Observed) {
+    // sshpass (`sshpass -e ssh …`) wraps ssh; scp and sftp are the transfer faces of the
+    // same ssh configuration and carry the same three options, so the same rule decides.
+    // A mosh line has no direct ssh token (mosh runs that ssh only for the handshake): Helper.
+    let Some(ssh_at) = argv
+        .iter()
+        .position(|a| matches!(a.to_str(), Some("ssh" | "scp" | "sftp")))
+    else {
+        return (SshClass::Helper, Observed::Foreground);
+    };
+    let (mut master, mut path, mut persist) = (false, false, false);
+    let mut tokens = argv[ssh_at + 1..].iter().filter_map(|a| a.to_str());
+    while let Some(token) = tokens.next() {
+        let option = if token == "-o" {
+            tokens.next().unwrap_or_default()
+        } else if let Some(o) = token.strip_prefix("-o") {
+            o
+        } else {
+            continue;
+        };
+        match option {
+            "ControlMaster=auto" => master = true,
+            o if o.starts_with("ControlPath=") && o.len() > "ControlPath=".len() => {
+                path = true;
+            }
+            o => {
+                if let Some(value) = o.strip_prefix("ControlPersist=")
+                    && value != "no"
+                    && value != "0"
+                {
+                    persist = true;
+                }
+            }
+        }
+    }
+    if master && path && persist {
+        // ControlPersist may fork the real master away from the foreground process, so
+        // the observed pid says nothing about the master.
+        (SshClass::ControlPersist, Observed::ControlPersistForeground)
+    } else {
+        (SshClass::Helper, Observed::Foreground)
+    }
+}
+
+/// Spawns `cmd` on the already begun `attempt`: [`runner::spawn`], then
+/// `spawned()` with the observed pid, or `spawn_failed()` when the runner
+/// refuses. Returns the running command — the caller reports `cancelled()` and
+/// `exited()` later, only once it actually holds the outcome (`wait()`), never
+/// for a bare cancel.
+///
+/// The pid is the process [`Command`] directly started. With sshpass that is the sshpass
+/// wrapper, not the ssh inside it — and never an ssh ControlMaster, whatever the class.
+pub(crate) fn spawn_attempt(
+    supervisor: &Supervisor,
+    attempt: AttemptId,
+    cmd: Command,
+) -> Result<Running, SupervisedError> {
+    let observed = classify_ssh(&cmd.argv).1;
+    match runner::spawn(cmd) {
+        Ok(running) => {
+            supervisor.spawned(attempt, Some(running.pid()), observed);
+            Ok(running)
+        }
+        Err(e) => {
+            supervisor.spawn_failed(attempt);
+            Err(SupervisedError::Runner(e))
+        }
+    }
+}
+
+/// The whole supervised spawn (Stage 2.1b): [`begin_attempt`] + [`spawn_attempt`]. Only
+/// the tests still go through this composition: since Stage 2.1d-a every caller holds the
+/// gate between the two steps ([`run_blocking_on`] spawns on a begun attempt the same way).
+#[cfg(test)]
+pub(crate) fn supervised_spawn(
+    supervisor: &Supervisor,
+    cmd: Command,
+) -> Result<(Running, AttemptId), SupervisedError> {
+    let (class, _) = classify_ssh(&cmd.argv);
+    let Some(attempt) = supervisor.begin(class) else {
+        return Err(SupervisedError::Shutdown);
+    };
+    spawn_attempt(supervisor, attempt, cmd).map(|running| (running, attempt))
+}
+
+/// Reports the real end of a supervised runner process: `exited()` only when the runner
+/// actually reaped it (also after a cancel or a timeout). An unreaped outcome
+/// (`status == None`) is not an exit: the Supervisor hears nothing and the attempt stays
+/// open for the shutdown sweep.
+pub(crate) fn report_exit(supervisor: &Supervisor, attempt: AttemptId, out: &Outcome) {
+    if out.status.is_some() {
+        supervisor.exited(attempt, out.code());
+    }
+}
+
+/// Spawns `argv` on the already begun `attempt` and waits for the result; `None`
+/// when it was cancelled — or when the Supervisor shuts down (nothing was started,
+/// like a cancel nothing to report). Blocks (worker threads). Stage 2.1d-a (T3): the
+/// attempt is begun and the gate has decided before this runs — the spawn reports
+/// `spawned()` / `spawn_failed()` on the begun attempt, the exit comes from the
+/// caller-held outcome like everywhere else.
+pub(crate) fn run_blocking_on(
+    supervisor: &Supervisor,
+    attempt: AttemptId,
+    argv: &[OsString],
     env: BTreeMap<OsString, OsString>,
     timeout: u64,
 ) -> Option<Done> {
-    let mut cmd = Command::new(
-        argv.iter()
-            .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
-    );
+    let mut cmd = Command::new(argv.iter().cloned());
     cmd.env = env;
     cmd.timeout = Some(Duration::from_secs(timeout));
     cmd.max_output = DEFAULT_MAX_OUTPUT;
-    let running = match runner::spawn(cmd) {
-        Ok(r) => r,
-        Err(e) => {
+    let running = match spawn_attempt(supervisor, attempt, cmd) {
+        Ok(running) => running,
+        Err(SupervisedError::Runner(e)) => {
             return Some(Done {
                 rc: 127,
                 err: e.to_string().into_bytes(),
             });
         }
+        // A begun attempt cannot shut the Supervisor down; nothing was started
+        // either way, so like a cancel there is nothing to report.
+        Err(SupervisedError::Shutdown) => return None,
     };
     let out = running.wait()?;
+    // The real exit — only once the runner reaped the process. A `None` from `wait()`
+    // (supervise thread died) or an unreaped outcome reports nothing.
+    report_exit(supervisor, attempt, &out);
     if out.cancelled {
         return None;
     }
@@ -233,16 +325,6 @@ pub(crate) fn run_blocking(
     })
 }
 
-pub(super) fn column_of(i: i32) -> SortColumn {
-    match i {
-        1 => SortColumn::Size,
-        2 => SortColumn::Modified,
-        3 => SortColumn::Mode,
-        4 => SortColumn::Owner,
-        _ => SortColumn::Name,
-    }
-}
-
 /// `map[key] = value` in a mapping.
 pub(super) fn set_in(map: &mut Value, key: &str, value: Value) {
     let Value::Map(pairs) = map else { return };
@@ -255,11 +337,63 @@ pub(super) fn set_in(map: &mut Value, key: &str, value: Value) {
     }
 }
 
-/// The base names of `paths` that `entries` (a remote folder) already has.
-pub(crate) fn upload_clash_names(paths: &[String], entries: &[RemoteEntry]) -> Vec<String> {
-    paths
-        .iter()
-        .map(|p| base_name(Path::new(p)))
-        .filter(|b| entries.iter().any(|e| display_name(&e.name) == *b))
-        .collect()
+// ---- injected state access (GUI thread, one short borrow per call) -----------------------
+
+impl FilesCoreRust {
+    /// Runs `f` with the injected shared state (the config `AppController` persists). Called
+    /// only on the GUI thread; the borrow is held only inside `f` — no Qt call, signal
+    /// emission or reentrant invokable happens while it is held (a violation panics on the
+    /// `try_borrow_mut` guard). Worker threads only ever receive owned data extracted here.
+    pub(super) fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "FilesCore");
+        f(&mut app)
+    }
+
+    /// The `launch` section as an owned value: the borrow ends at the clone, so argv
+    /// builders and workers work on a snapshot, never on a borrow.
+    pub(super) fn launch_section(&self) -> Value {
+        self.with_state(|app| section(&app.cfg, "launch").clone())
+    }
+
+    /// `cfg["files_bookmarks"]` (created on first use).
+    pub(super) fn with_store<R>(&self, f: impl FnOnce(&mut Value) -> R) -> R {
+        self.with_state(|app| f(slot(&mut app.cfg, "files_bookmarks")))
+    }
+
+    /// Runs `f` with the service and a [`FilesCtx`] snapshot (the binary-lookup environment
+    /// and the `launch` section, as the browsing decisions ask for). The borrow of the state
+    /// is held only inside `f`.
+    pub(super) fn with_service<R>(
+        &mut self,
+        f: impl FnOnce(&mut FilesService, &FilesCtx<'_>) -> R,
+    ) -> R {
+        let app = shell_qobj::borrow_app(&self.app, "FilesCore");
+        let env = Env::system();
+        let launch = section(&app.cfg, "launch").clone();
+        let ctx = FilesCtx {
+            env: &env,
+            launch: &launch,
+        };
+        f(&mut self.service, &ctx)
+    }
+
+    /// [`Self::with_service`] with the remembered store too (`cfg["files_bookmarks"]`,
+    /// created on first use).
+    pub(super) fn with_service_store<R>(
+        &mut self,
+        f: impl FnOnce(&mut FilesService, &mut Value, &FilesCtx<'_>) -> R,
+    ) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "FilesCore");
+        let env = Env::system();
+        let launch = section(&app.cfg, "launch").clone();
+        let ctx = FilesCtx {
+            env: &env,
+            launch: &launch,
+        };
+        f(
+            &mut self.service,
+            slot(&mut app.cfg, "files_bookmarks"),
+            &ctx,
+        )
+    }
 }

@@ -72,6 +72,19 @@ Item {
         return tab.session !== null && tab.session.ext.history.indexOf(text) >= 0;
     }
 
+    // The shell pids of the `FLOOD_RESTART_<pid>_<n>` markers in a tab's scrollback: a restarted
+    // session must show only its own epoch's pid, never the old one's output.
+    function floodPids(tab) {
+        const out = [];
+        if (tab.session === null)
+            return out;
+        const re = /FLOOD_RESTART_(\d+)_/g;
+        let m;
+        while ((m = re.exec(tab.session.ext.history)) !== null)
+            out.push(m[1]);
+        return out;
+    }
+
     function view(tab) {
         return host.viewFor(tab);
     }
@@ -1423,7 +1436,7 @@ Item {
                 focusTab(held.one);
                 action("view.zoom_in");
                 expect(v.term.font.pointSize === 16, "zoomed " + v.term.font.pointSize);
-                area.split(false);
+                area.split("right");
             }
         },
         // The zoom belongs to the tab, not to its view: a split, a drag to another pane, a new
@@ -1478,7 +1491,7 @@ Item {
                 action("view.zoom_reset");
                 expect(view(held.one).term.font.pointSize === 15, "reset " + view(held.one).term.font.pointSize);
                 if (area.paneCount < 2)
-                    area.split(false);
+                    area.split("right");
                 held.hostTab = open("zoomhost", "printf 'ZH_READY\\n'; exec cat", {
                     "name": "zoomhost",
                     "host": "zh",
@@ -1540,6 +1553,106 @@ Item {
                 ext.feedBytes("\x1b[0 q");
                 ext.clear();
                 expect(!has(t, "READY_ONE"), "clear() kept the scrollback");
+            }
+        },
+        // Restarting a tab in the middle of an endless output stream: the replacement gets a new
+        // scrollback and its own output, the old process is gone, the app keeps running. The marker
+        // carries the shell's pid, so output of the old epoch showing up in the new session would
+        // not pass unnoticed (the restart runs the same line, a new shell).
+        {
+            "name": "flood restart open",
+            "fn": () => {
+                // A finite flood well inside the scrollback (10 000 lines by default): if the old
+                // epoch's output leaked into the new session, it would still be there to catch.
+                held.flood = open("flood", "for i in $(seq 1 3000); do echo FLOOD_RESTART_$$_$i; done; sleep 600");
+            }
+        },
+        {
+            "name": "flood restart",
+            "fn": () => {
+                const t = held.flood;
+                const pids = floodPids(t);
+                if (pids.length === 0)
+                    return false;
+                held.floodPid = pids[0];
+                held.floodOld = t;
+                held.floodNew = area.restartTab(t);
+                expect(held.floodNew !== null && area.tabList.indexOf(t) < 0, "restart did not replace the tab");
+            }
+        },
+        {
+            "name": "flood restarted output",
+            "fn": () => {
+                const t = held.floodNew;
+                if (!t.session)
+                    return false;
+                // Wait for the restarted shell's own output: its pid differs from the old one's.
+                if (!floodPids(t).some(p => p !== held.floodPid))
+                    return false;
+                expect(t.live && t.session.core.isRunning(), "the restarted session is not live");
+                expect(!has(t, "FLOOD_RESTART_" + held.floodPid + "_"),
+                    "the restarted tab shows output of the old epoch (pid " + held.floodPid + ")");
+                expect(area.tabList.indexOf(t) >= 0 && area.tabList.indexOf(held.floodOld) < 0, "tab slots");
+                area.closeTab(t);
+            }
+        },
+        // Detaching a tab in the middle of a flood: the session (its pty and scrollback) moves to
+        // the detached window and its output keeps arriving; closing that window ends it.
+        {
+            "name": "flood detach open",
+            "fn": () => {
+                held.floodD = open("floodd", "i=0; while :; do i=$((i+1)); echo FLOOD_DETACH_$i; done");
+            }
+        },
+        {
+            "name": "flood detach",
+            "fn": () => {
+                const t = held.floodD;
+                if (!t.session || !has(t, "FLOOD_DETACH_"))
+                    return false;
+                held.detachWaited = 0;
+                area.detachTab(t);
+                expect(area.tabLoc[t.tabId].window !== undefined, "the tab did not leave the main window");
+                // Offscreen a new top-level window comes up 1x1; give the detached terminal room.
+                const w = area.windows[area.tabLoc[t.tabId].window];
+                if (w) {
+                    w.width = 800;
+                    w.height = 600;
+                }
+            }
+        },
+        {
+            "name": "flood detached growing",
+            "fn": () => {
+                const t = held.floodD;
+                const loc = area.tabLoc[t.tabId];
+                const v = view(t);
+                // Offscreen the detached window is laid out a moment later (1x1 before that):
+                // only then is the terminal at its real width again.
+                if (loc.window === undefined || !v || !v.term || v.term.width <= 1) {
+                    if (++held.detachWaited > 100)
+                        expect(false, "the detached view kept width " + (v && v.term ? v.term.width : "<none>"));
+                    return false;
+                }
+                if (held.detachBase === undefined) {
+                    held.detachBase = t.session.ext.history;
+                    return false;
+                }
+                const hist = t.session.ext.history;
+                if (hist === held.detachBase)
+                    return false;
+                expect(t.live && t.session.core.isRunning(), "the detached session stopped");
+                expect(hist.indexOf("FLOOD_DETACH_") >= 0, "no flood text in the detached tab: len " + hist.length + " head " + JSON.stringify(hist.slice(0, 120)) + " tail " + JSON.stringify(hist.slice(-120)));
+                held.floodWin = loc.window;
+                area.closeWindowTabs(loc.window);
+            }
+        },
+        {
+            "name": "flood detached closed",
+            "fn": () => {
+                if (held.floodD.live || area.windows[held.floodWin] !== undefined)
+                    return false;
+                expect(Object.keys(area.windows).length === 0, "an extra detached window");
             }
         },
         // A terminal follows its pane when the splitter moves and when the window resizes.

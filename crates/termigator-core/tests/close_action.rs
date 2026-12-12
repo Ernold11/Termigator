@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use termigator_core::close_action::{CloseAction, KEY, LEGACY_KEY, configured, set};
+use termigator_core::close_action::{
+    CloseAction, CloseState, CloseStep, KEY, LEGACY_KEY, close_step, configured, set,
+};
 use termigator_core::config::doc::{Value, dump, load as yaml_load};
 use termigator_core::config::model::section;
 use termigator_core::config::save::{load, save};
@@ -137,4 +139,89 @@ fn the_choice_survives_saving_and_loading_the_config() {
         save(&paths, &c, false).expect("save");
         assert_eq!(configured(&load(&paths).expect("reload")), action);
     }
+}
+
+// ---- close_step: the window's close request, in requestClose()'s exact order --------------
+
+fn state(
+    action: CloseAction,
+    tray_ready: bool,
+    closed_for_good: bool,
+    session_ending: bool,
+    dialog_open: bool,
+) -> CloseState {
+    CloseState {
+        closed_for_good,
+        session_ending,
+        dialog_open,
+        tray_ready,
+        action,
+    }
+}
+
+#[test]
+fn a_window_closing_for_good_ignores_every_further_close() {
+    for action in [CloseAction::Ask, CloseAction::Tray, CloseAction::Exit] {
+        let s = state(action, true, true, false, false);
+        assert_eq!(close_step(&s), CloseStep::Ignore, "{action:?}");
+        // Even a session ending cannot reopen the shutdown work.
+        let s = state(action, false, true, true, true);
+        assert_eq!(close_step(&s), CloseStep::Ignore, "{action:?}");
+    }
+}
+
+#[test]
+fn a_session_end_closes_without_asking() {
+    for action in [CloseAction::Ask, CloseAction::Tray, CloseAction::Exit] {
+        // And before the dialog check: no question, only the shutdown work.
+        let s = state(action, true, false, true, true);
+        assert_eq!(close_step(&s), CloseStep::Finish, "{action:?}");
+    }
+}
+
+#[test]
+fn a_second_close_only_brings_the_window_forward() {
+    for action in [CloseAction::Ask, CloseAction::Tray, CloseAction::Exit] {
+        let s = state(action, true, false, false, true);
+        assert_eq!(close_step(&s), CloseStep::Raise, "{action:?}");
+        // Also when the configured action would quit or hide.
+        let s = state(action, false, false, false, true);
+        assert_eq!(close_step(&s), CloseStep::Raise, "{action:?}");
+    }
+}
+
+#[test]
+fn tray_hides_with_a_tray_icon_and_quits_without_one() {
+    let s = state(CloseAction::Tray, true, false, false, false);
+    assert_eq!(close_step(&s), CloseStep::HideToTray);
+    // "Tray" without a tray icon would strand the window hidden: quit instead.
+    let s = state(CloseAction::Tray, false, false, false, false);
+    assert_eq!(close_step(&s), CloseStep::Quit);
+}
+
+#[test]
+fn exit_quits() {
+    for tray_ready in [true, false] {
+        let s = state(CloseAction::Exit, tray_ready, false, false, false);
+        assert_eq!(close_step(&s), CloseStep::Quit, "tray {tray_ready}");
+    }
+}
+
+#[test]
+fn ask_opens_the_choice_dialog() {
+    let s = state(CloseAction::Ask, true, false, false, false);
+    assert_eq!(close_step(&s), CloseStep::AskChoice);
+    // "Ask" without a tray icon has nothing to offer either: quit.
+    let s = state(CloseAction::Ask, false, false, false, false);
+    assert_eq!(close_step(&s), CloseStep::Quit);
+}
+
+#[test]
+fn steps_spell_like_the_app_controller_hands_them_out() {
+    assert_eq!(CloseStep::Ignore.as_str(), "ignore");
+    assert_eq!(CloseStep::Finish.as_str(), "finish");
+    assert_eq!(CloseStep::Raise.as_str(), "raise");
+    assert_eq!(CloseStep::HideToTray.as_str(), "tray");
+    assert_eq!(CloseStep::Quit.as_str(), "exit");
+    assert_eq!(CloseStep::AskChoice.as_str(), "ask");
 }

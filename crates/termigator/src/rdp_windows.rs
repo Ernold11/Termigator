@@ -43,10 +43,17 @@ mod imp {
             .ok_or("mstsc.exe (Remote Desktop Connection) was not found.")?;
         let file = write_private(&text)?;
         let doomed = file.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(KEEP_FILE);
-            let _ = std::fs::remove_file(doomed);
-        });
+        if let Err(e) = std::thread::Builder::new()
+            .name("termigator-rdp-temp".to_owned())
+            .spawn(move || {
+                std::thread::sleep(KEEP_FILE);
+                let _ = std::fs::remove_file(doomed);
+            })
+        {
+            // shortcut: the private temp file stays if this thread cannot start; upgrade to
+            // a shared sweeper if it ever happens.
+            eprintln!("termigator: cannot start the rdp temp-file removal thread: {e}");
+        }
         Ok(join(&[mstsc, file.to_string_lossy().into_owned()]))
     }
 

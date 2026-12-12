@@ -1,6 +1,6 @@
 //! Session log path template and streaming ANSI-stripping formatter.
 //!
-//! [`render_log_path`] expands `{label} {host} {user} {date} {time}` (each made filename-safe)
+//! [`render_log_path_with_home`] expands `{label} {host} {user} {date} {time}` (each made filename-safe)
 //! and a leading `~`; unknown placeholders stay as they are. [`LogFormatter`] post-processes the
 //! raw terminal byte stream: it can strip escape sequences and stamp the start of every line, and
 //! it handles sequences and lines split across chunks.
@@ -19,6 +19,8 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 use super::snippets::strip_space;
+use crate::config::doc::Value;
+use crate::config::model::{truthy, value_str};
 
 /// Template used when the configured one is empty.
 pub const DEFAULT_TEMPLATE: &str = "~/termigator-logs/{label}/{date}_{time}.log";
@@ -67,7 +69,7 @@ fn expand_home(path: &str, home: Option<&str>) -> String {
     if out.is_empty() { "/".to_owned() } else { out }
 }
 
-/// [`render_log_path`] with an explicit home directory (`None`: leave `~` alone).
+/// Expands the auto-log template for one session; `~` uses `home` (`None`: leave `~` alone).
 pub fn render_log_path_with_home(
     template: &str,
     label: &str,
@@ -94,16 +96,36 @@ pub fn render_log_path_with_home(
     expand_home(&out, home)
 }
 
-/// Expands the auto-log template for one session; `~` uses `$HOME`.
-pub fn render_log_path(
-    template: &str,
-    label: &str,
-    host: &str,
-    user: &str,
+/// The automatic session log path of a launch: `None` unless the launch section turns it on
+/// (`session_log_auto`) and the tab has a connection. An empty template falls back to
+/// [`DEFAULT_TEMPLATE`]; the label is the tab title and the host/user come from `conn`.
+/// The home directory is explicit (`None`: leave `~` alone); core never reads the environment.
+pub fn auto_log_path_with_home(
+    launch_opts: &Value,
+    conn: Option<&Value>,
+    title: &str,
     now: LocalTime,
-) -> String {
-    let home = std::env::var("HOME").ok();
-    render_log_path_with_home(template, label, host, user, now, home.as_deref())
+    home: Option<&str>,
+) -> Option<String> {
+    let conn = conn?;
+    if !launch_opts.get("session_log_auto").is_some_and(truthy) {
+        return None;
+    }
+    // A YAML `session_log_template:` with no value is the default template, not a file "None".
+    let template = launch_opts
+        .get("session_log_template")
+        .filter(|v| !matches!(v, Value::Null))
+        .map(value_str)
+        .unwrap_or_default();
+    let text_of = |k: &str| conn.get(k).map(value_str).unwrap_or_default();
+    Some(render_log_path_with_home(
+        &template,
+        title,
+        &text_of("host"),
+        &text_of("user"),
+        now,
+        home,
+    ))
 }
 
 /// Supplies the time for line stamps.

@@ -131,6 +131,7 @@ impl Tunnel {
                     runner::RunnerError::Spawn { program, .. } => {
                         format!("Could not start '{}'.", program.to_string_lossy())
                     }
+                    runner::RunnerError::Thread(e) => format!("Could not start a thread: {e}"),
                 };
                 let _ = tx.send(TunnelEvent::Failed {
                     code: None,
@@ -145,19 +146,31 @@ impl Tunnel {
         };
         let cancel = running.cancel_handle();
         let flag = Arc::clone(&stopping);
-        thread::spawn(move || {
-            let outcome = match running.receiver().recv_timeout(settle) {
-                Ok(o) => Some(o),
-                Err(RecvTimeoutError::Timeout) => {
-                    if !flag.load(Ordering::SeqCst) {
-                        let _ = tx.send(TunnelEvent::Running);
+        let notify = tx.clone();
+        if let Err(e) = thread::Builder::new()
+            .name("termigator-tunnel".to_owned())
+            .spawn(move || {
+                let outcome = match running.receiver().recv_timeout(settle) {
+                    Ok(o) => Some(o),
+                    Err(RecvTimeoutError::Timeout) => {
+                        if !flag.load(Ordering::SeqCst) {
+                            let _ = tx.send(TunnelEvent::Running);
+                        }
+                        running.receiver().recv().ok()
                     }
-                    running.receiver().recv().ok()
-                }
-                Err(RecvTimeoutError::Disconnected) => None,
-            };
-            let _ = tx.send(finish(outcome, flag.load(Ordering::SeqCst)));
-        });
+                    Err(RecvTimeoutError::Disconnected) => None,
+                };
+                let _ = tx.send(finish(outcome, flag.load(Ordering::SeqCst)));
+            })
+        {
+            // The ssh process is already running: end it (the runner's own supervisor
+            // terminates and reaps it), then report like a failed run (Phase 4).
+            cancel.cancel();
+            let _ = notify.send(TunnelEvent::Failed {
+                code: None,
+                stderr_tail: format!("Could not start a thread: {e}"),
+            });
+        }
         Self {
             stopping,
             cancel: Some(cancel),

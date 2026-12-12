@@ -150,14 +150,17 @@ fn transfer(t: &ScpTransfer, fake: &Path) -> TransferHandle {
         scp_argv_with(&conn(), &launch(), t, &env).expect("scp argv"),
         fake,
     );
-    start(TransferJob::new(
-        t.upload,
-        PathBuf::from(t.local_path),
-        t.remote_path.as_bytes().to_vec(),
-        b"x".to_vec(),
-        argv.into_iter().map(String::into_bytes).collect(),
-        Vec::new(),
-    ))
+    start(
+        TransferJob::new(
+            t.upload,
+            PathBuf::from(t.local_path),
+            t.remote_path.as_bytes().to_vec(),
+            b"x".to_vec(),
+            argv.into_iter().map(String::into_bytes).collect(),
+            Vec::new(),
+        ),
+        None,
+    )
 }
 
 fn scp_transfer<'a>(local: &'a str, remote: &'a str, upload: bool, rec: bool) -> ScpTransfer<'a> {

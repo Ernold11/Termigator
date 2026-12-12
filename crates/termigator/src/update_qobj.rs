@@ -5,17 +5,19 @@
 //!
 //! Installing works only for an installation made by the Windows installer
 //! ([`update_install::installation`]); elsewhere the dialog offers the release page.
+//! The shared state reaches the controller through the [`AppStateHandle`] injected in `initialize`
+//! (borrowed only for one call).
 
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Mutex;
 
-use cxx_qt::Threading;
-use cxx_qt_lib::QString;
-use serde_json::json;
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::{QString, QVariant};
 use termigator_core::update_check;
-use termigator_core::update_install::{self, Installation, Outcome, Pending};
+use termigator_core::update_install::{self, Installation, Pending};
 
-use crate::shell_qobj::{SMOKE_TEST_ENV, UPDATE_URL_ENV, with_app};
+use crate::shell_qobj::{self, AppState, AppStateHandle, SMOKE_TEST_ENV, UPDATE_URL_ENV};
 
 /// Tests only (with [`UPDATE_URL_ENV`]): treat this folder as the installation to update.
 pub const UPDATE_ROOT_ENV: &str = "TERMIGATOR_UPDATE_ROOT";
@@ -28,6 +30,8 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
     }
 
     #[auto_cxx_name]
@@ -47,10 +51,10 @@ pub mod qobject {
         fn check_url(self: &UpdateController) -> QString;
 
         /// The latest release in a `releases/latest` answer: `{version, current, url, notes,
-        /// newer, skipped, installable, installer: {name, url, size}, signature: {name, url}}`;
-        /// `""` when the answer holds no release (an error page).
+        /// newer, skipped, installable, installer: {name, url, size}, signature: {name, url}}`
+        /// as a `QVariant`; nothing when the answer holds no release (an error page).
         #[qinvokable]
-        fn offer_json(self: &UpdateController, body: &QString) -> QString;
+        fn offer(self: &UpdateController, body: &QString) -> QVariant;
 
         /// Where to download `name` (the update folder in the temporary directory, created).
         #[qinvokable]
@@ -81,23 +85,46 @@ pub mod qobject {
         fn cancel_install(self: &UpdateController);
 
         /// Once per start: how an update started by the previous run ended, `{result: "updated" |
-        /// "failed", to, log}`, or `""`.
+        /// "failed", to, log}` as a `QVariant`, or nothing.
         #[qinvokable]
-        fn take_outcome(self: &UpdateController) -> QString;
+        fn take_outcome(self: &UpdateController) -> QVariant;
     }
 
     impl cxx_qt::Threading for UpdateController {}
+    impl cxx_qt::Initialize for UpdateController {}
 }
 
 pub struct UpdateControllerRust {
     can_install: bool,
+    /// The handed-over application state (injected in `initialize`): the shared config and
+    /// paths the shell owns.
+    app: Option<AppStateHandle>,
 }
 
 impl Default for UpdateControllerRust {
     fn default() -> Self {
         Self {
             can_install: this_installation().is_some(),
+            app: None,
         }
+    }
+}
+
+impl cxx_qt::Initialize for qobject::UpdateController {
+    fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the controller: the shared state the shell
+        // owns. There is no fallback — a missing hand_over fails here, loudly.
+        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+    }
+}
+
+impl UpdateControllerRust {
+    /// Runs `f` with the injected shared state. The borrow is held only inside `f` — no Qt call,
+    /// signal emission or reentrant invokable happens while it is held (a violation panics on
+    /// the `try_borrow_mut` guard).
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "UpdateController");
+        f(&mut app)
     }
 }
 
@@ -167,7 +194,7 @@ impl qobject::UpdateController {
             return QString::default();
         }
         // The automatic check need not ask again for an interval.
-        with_app(|app| {
+        self.with_state(|app| {
             let dir = &app.paths.config_dir;
             let mut state = update_check::State::load(dir);
             state.begin(now());
@@ -181,11 +208,11 @@ impl qobject::UpdateController {
         )
     }
 
-    fn offer_json(&self, body: &QString) -> QString {
+    fn offer(&self, body: &QString) -> QVariant {
         let Some(offer) = update_check::offer(&body.to_string(), test_mode()) else {
-            return QString::default();
+            return crate::qml_variant::from_json(&serde_json::Value::Null);
         };
-        let skipped = with_app(|app| {
+        let skipped = self.with_state(|app| {
             let dir = &app.paths.config_dir;
             let mut state = update_check::State::load(dir);
             state.latest = Some(offer.release.clone());
@@ -193,29 +220,12 @@ impl qobject::UpdateController {
             state.skipped
         });
         let current = env!("CARGO_PKG_VERSION");
-        let version = &offer.release.version;
-        let (installer, signature) =
-            offer
-                .installer
-                .as_ref()
-                .map_or((json!(null), json!(null)), |(exe, sig)| {
-                    (
-                        json!({"name": exe.name, "url": exe.url, "size": exe.size}),
-                        json!({"name": sig.name, "url": sig.url}),
-                    )
-                });
-        let out = json!({
-            "version": version,
-            "current": current,
-            "url": offer.release.url,
-            "notes": offer.notes,
-            "newer": update_check::is_newer(version, current),
-            "skipped": *version == skipped.trim_start_matches(['v', 'V']),
-            "installable": self.can_install && offer.installer.is_some(),
-            "installer": installer,
-            "signature": signature,
-        });
-        QString::from(out.to_string().as_str())
+        crate::qml_variant::from_json(&update_check::offer_view(
+            &offer,
+            current,
+            &skipped,
+            self.can_install,
+        ))
     }
 
     fn download_path(&self, name: &QString) -> QString {
@@ -224,11 +234,7 @@ impl qobject::UpdateController {
             eprintln!("termigator: update: cannot create {}: {e}", dir.display());
         }
         // A bare file name from the release; never a path out of the folder.
-        let name = name.to_string();
-        let name = Path::new(&name)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = update_install::download_file_name(&name.to_string());
         QString::from(dir.join(name).to_string_lossy().as_ref())
     }
 
@@ -236,11 +242,7 @@ impl qobject::UpdateController {
         let installer = PathBuf::from(installer.to_string());
         let signature = PathBuf::from(signature.to_string());
         let name = name.to_string();
-        let size = if size.is_finite() && size > 0.0 {
-            size as u64
-        } else {
-            0
-        };
+        let size = update_install::size_from_qml(size);
         let keys = test_keys();
         if let Ok(mut v) = VERIFIED.lock() {
             *v = None;
@@ -250,12 +252,8 @@ impl qobject::UpdateController {
             .name("termigator-update-verify".into())
             .spawn(move || {
                 let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-                let result = std::fs::read_to_string(&signature)
-                    .map_err(|e| format!("cannot read the signature: {e}"))
-                    .and_then(|sig| {
-                        update_install::verify(&installer, &sig, &name, size, &keys)
-                            .map_err(|e| e.to_string())
-                    });
+                let result =
+                    update_install::verify_download(&installer, &signature, &name, size, &keys);
                 if result.is_ok()
                     && let Ok(mut v) = VERIFIED.lock()
                 {
@@ -276,17 +274,17 @@ impl qobject::UpdateController {
     fn prepare_install(&self, installer: &QString, version: &QString) -> QString {
         let installer = PathBuf::from(installer.to_string());
         let verified = VERIFIED.lock().ok().and_then(|v| v.clone());
-        if verified.as_deref() != Some(installer.as_path()) {
-            return QString::from("The installer has not been verified.");
-        }
-        let Some(installation) = this_installation() else {
-            return QString::from(
-                "This copy of Termigator was not installed by the installer: download the new version from the release page.",
-            );
+        let installation = match update_install::install_precheck(
+            verified.as_deref(),
+            &installer,
+            this_installation(),
+        ) {
+            Ok(installation) => installation,
+            Err(why) => return QString::from(why),
         };
         let version = version.to_string();
         let log = update_install::download_dir().join(format!("install-{version}.log"));
-        let config_dir = with_app(|app| app.paths.config_dir.clone());
+        let config_dir = self.with_state(|app| app.paths.config_dir.clone());
         let armed = Armed {
             installer,
             installation,
@@ -312,20 +310,16 @@ impl qobject::UpdateController {
         }
     }
 
-    fn take_outcome(&self) -> QString {
-        let dir = with_app(|app| app.paths.config_dir.clone());
-        let out = match Pending::take(&dir).map(|p| p.outcome(env!("CARGO_PKG_VERSION"))) {
-            Some(Outcome::Updated { to }) => {
-                let _ = std::fs::remove_dir_all(update_install::download_dir());
-                json!({"result": "updated", "to": to, "log": ""})
-            }
-            // The download folder stays: the installer's log is there.
-            Some(Outcome::Failed { to, log }) => {
-                json!({"result": "failed", "to": to, "log": log.to_string_lossy()})
-            }
-            None => return QString::default(),
+    fn take_outcome(&self) -> QVariant {
+        let dir = self.with_state(|app| app.paths.config_dir.clone());
+        let outcome = Pending::take(&dir).map(|p| p.outcome(env!("CARGO_PKG_VERSION")));
+        let Some((out, remove_dir)) = update_install::outcome_view(outcome) else {
+            return crate::qml_variant::from_json(&serde_json::Value::Null);
         };
-        QString::from(out.to_string().as_str())
+        if remove_dir {
+            let _ = std::fs::remove_dir_all(update_install::download_dir());
+        }
+        crate::qml_variant::from_json(&out)
     }
 }
 

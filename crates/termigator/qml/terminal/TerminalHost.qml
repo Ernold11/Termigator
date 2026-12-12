@@ -162,18 +162,37 @@ Item {
 
     // ---- MultiExec and the broadcast line
 
+    // One tab as the controller's rules describe it: `conn` is the tab's connection object
+    // (null for a local shell — only tabs with one are targets), `alive` the session state.
+    function tabInfo(t) {
+        return {
+            "title": t.title,
+            "embedded": t.embedded,
+            "alive": !!t.session && !t.session.finished,
+            "conn": isConnection(t) ? t.conn : null,
+            "excluded": t.multiexecExcluded
+        };
+    }
+
     // Live embedded remote sessions not excluded by the user: a local shell stays out (a stray
-    // "reboot" must not hit this machine).
+    // "reboot" must not hit this machine). The rules are the controller's (`TerminalHostController`).
     function multiexecTargets() {
-        return panes.tabList.filter(t => t.embedded && t.session && !t.session.finished && isConnection(t) && !t.multiexecExcluded);
+        return hostController.multiexecPlan(panes.tabList.map(tabInfo)).targets.map(i => panes.tabList[i]);
     }
 
     function refreshMultiexec() {
-        const ts = multiexecOn ? multiexecTargets() : [];
+        const plan = multiexecOn ? hostController.multiexecPlan(panes.tabList.map(tabInfo)) : {
+            "targets": [],
+            "names": ""
+        };
+        const ts = plan.targets.map(i => panes.tabList[i]);
         MultiExec.targets = ts.map(t => t.session.ext.sessionId);
-        for (const t of panes.tabList)
-            t.multiexecTarget = ts.indexOf(t) >= 0;
-        shell.multiexecNames = ts.map(targetLabel).join(", ");
+        let i = 0;
+        for (const t of panes.tabList) {
+            t.multiexecTarget = plan.targets.indexOf(i) >= 0;
+            i += 1;
+        }
+        shell.multiexecNames = plan.names;
         shell.multiexecTargets = multiexecOn ? ts.length : -1;
     }
 
@@ -185,17 +204,9 @@ Item {
         refreshMultiexec();
     }
 
-    // "title (user@host)" for the lists that say where input goes; two tabs to one host differ by title.
-    function targetLabel(t) {
-        const c = isConnection(t) ? t.conn : {};
-        const at = c.host ? " (" + (c.user ? c.user + "@" : "") + c.host + ")" : "";
-        return (t.title || "?") + at;
-    }
-
-    // Up to 12 "  • …" lines.
+    // Up to 12 "  • title (user@host)" lines, the controller's rules.
     function targetListing(targets) {
-        const names = targets.map(targetLabel);
-        return names.slice(0, 12).map(n => "  • " + n).join("\n") + (names.length > 12 ? "\n  …" : "");
+        return hostController.targetListing(targets.map(tabInfo));
     }
 
     function setMultiexec(on) {
@@ -203,7 +214,7 @@ Item {
         refreshMultiexec();
     }
 
-    // The same sessions as MultiExec: a tab excluded from one is excluded from both .
+    // The same sessions as MultiExec: a tab excluded from one is excluded from both.
     function broadcastTargets() {
         return multiexecTargets();
     }
@@ -214,22 +225,21 @@ Item {
     }
 
     function broadcastAsk(text) {
-        if (text.trim() === "")
-            return;
-        const targets = broadcastTargets();
-        if (targets.length === 0) {
-            panes.message(qsTr("No live remote sessions are open."));
+        const plan = hostController.broadcastQuestion(text, panes.tabList.map(tabInfo));
+        if (plan.error !== "") {
+            panes.message(plan.error);
             return;
         }
-        const listing = targetListing(targets);
+        if (plan.question === "")
+            return; // blank: silently dropped
         confirmBox.line = text;
-        confirmBox.targets = targets;
-        confirmBox.text = qsTr("Send this line to %1 session(s)?\n\n%2\n\n%3").arg(targets.length).arg(text).arg(listing);
+        confirmBox.targets = plan.targets.map(i => panes.tabList[i]);
+        confirmBox.text = plan.question;
         confirmBox.open();
     }
 
     function broadcastSend(targets, text) {
-        const line = text.replace(/\n+$/, "") + "\n";
+        const line = hostController.broadcastPayload(text);
         for (const t of targets) {
             if (t.session && !t.session.finished)
                 t.session.ext.sendText(line);
@@ -265,6 +275,11 @@ Item {
         id: clipboard
 
         visible: false
+    }
+
+    // The MultiExec / broadcast decisions (core, terminal_host_qobj.rs).
+    TerminalHostController {
+        id: hostController
     }
 
     FileDialog {

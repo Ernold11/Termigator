@@ -11,6 +11,18 @@ namespace termigator {
 // No data for this long: the connection is given up (a stalled mirror, a dropped Wi-Fi).
 static constexpr int IdleTimeoutMs = 30000;
 
+// The one request setup of both transports: never from HTTPS down to HTTP, our User-Agent and the
+// idle timeout (it takes over the old QML abort timers).
+static QNetworkRequest releaseRequest(const QUrl &url)
+{
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("Termigator/%1").arg(QCoreApplication::applicationVersion()));
+    request.setTransferTimeout(IdleTimeoutMs);
+    return request;
+}
+
 UpdateDownload::UpdateDownload(QObject *parent)
     : QObject(parent)
     , m_nam(new QNetworkAccessManager(this))
@@ -49,13 +61,7 @@ void UpdateDownload::start(const QUrl &url, const QString &path)
         return;
     }
 
-    QNetworkRequest request(url);
-    // Never from HTTPS down to HTTP.
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setHeader(QNetworkRequest::UserAgentHeader,
-                      QStringLiteral("Termigator/%1").arg(QCoreApplication::applicationVersion()));
-    request.setTransferTimeout(IdleTimeoutMs);
-    QNetworkReply *reply = m_nam->get(request);
+    QNetworkReply *reply = m_nam->get(releaseRequest(url));
     m_reply = reply;
     Q_EMIT runningChanged();
 
@@ -127,6 +133,76 @@ void UpdateDownload::done(const QString &error)
     m_reply = nullptr;
     Q_EMIT runningChanged();
     Q_EMIT finished(error);
+}
+
+UpdateFetch::UpdateFetch(QObject *parent)
+    : QObject(parent)
+    , m_nam(new QNetworkAccessManager(this))
+{
+}
+
+UpdateFetch::~UpdateFetch()
+{
+    if (m_reply) {
+        m_reply->disconnect(this);
+        m_reply->abort();
+    }
+}
+
+void UpdateFetch::fetch(const QUrl &url, const QString &etag)
+{
+    if (m_reply) {
+        m_reply->disconnect(this);
+        m_reply->abort();
+        m_reply->deleteLater();
+        m_reply = nullptr;
+    }
+    m_cancelled = false;
+
+    QNetworkRequest request = releaseRequest(url);
+    request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/vnd.github+json"));
+    if (!etag.isEmpty())
+        request.setRawHeader(QByteArrayLiteral("If-None-Match"), etag.toUtf8());
+    QNetworkReply *reply = m_nam->get(request);
+    m_reply = reply;
+    Q_EMIT runningChanged();
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply != m_reply)
+            return;
+        reply->deleteLater();
+        m_reply = nullptr;
+        Q_EMIT runningChanged();
+        if (m_cancelled) {
+            Q_EMIT fetched(0, QString(), QString());
+            return;
+        }
+        // HTTP (including the rate limit's 403 and a 304): status and headers as they came.
+        const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+        if (status.isValid()) {
+            QString headers;
+            const QList<QByteArray> names = reply->rawHeaderList();
+            for (const QByteArray &name : names) {
+                headers += QString::fromLatin1(name) + QStringLiteral(": ")
+                    + QString::fromLatin1(reply->rawHeader(name)) + QStringLiteral("\r\n");
+            }
+            Q_EMIT fetched(status.toInt(), headers, QString::fromUtf8(reply->readAll()));
+            return;
+        }
+        // file:// (the tests) has no status: a clean read answers 200, anything else (the
+        // transfer timeout included) is no connection.
+        Q_EMIT fetched(reply->error() == QNetworkReply::NoError ? 200 : 0, QString(),
+                       reply->error() == QNetworkReply::NoError ? QString::fromUtf8(reply->readAll())
+                                                               : QString());
+    });
+}
+
+void UpdateFetch::cancel()
+{
+    if (!m_reply)
+        return;
+    m_cancelled = true;
+    m_reply->abort(); // finished() follows, with OperationCanceledError
 }
 
 } // namespace termigator

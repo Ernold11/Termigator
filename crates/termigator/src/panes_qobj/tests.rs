@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use termigator_core::config::doc;
 use termigator_core::config::save::merge_defaults;
 
@@ -95,9 +96,7 @@ fn snapshot_saved_only_when_enabled_and_restored() {
     let (a, b, c) = (p.new_tab_id(), p.new_tab_id(), p.new_tab_id());
     p.add_tab(0, a, None).expect("main");
     p.add_tab(0, b, None).expect("main");
-    let right = p
-        .split(0, Orientation::Horizontal, true, 800)
-        .expect("split");
+    let right = p.split(0, Dock::Right, true, 800).expect("split");
     p.add_tab(right, c, None).expect("right");
     p.detach_tab(c).expect("detach");
     let mut records = HashMap::new();
@@ -455,4 +454,261 @@ fn a_sealed_credential_password_reaches_the_tab() {
         env.iter().any(|(k, _)| k == "SSH_ASKPASS") && env.iter().all(|(_, v)| v.expose() != b"pc"),
         "{env:?}"
     );
+}
+
+// ---- Rust↔QML field contract of the panel plans (audit 2 D-4) --------------------------------
+
+fn embedded_settings() -> EmbeddedRdp {
+    EmbeddedRdp {
+        server: "h.example".to_owned(),
+        port: 3389,
+        user: "u".to_owned(),
+        domain: String::new(),
+        fixed_size: None,
+        clipboard: None,
+        sound: false,
+        microphone: false,
+        gateway: String::new(),
+        gateway_user: String::new(),
+        gateway_domain: String::new(),
+    }
+}
+
+fn rdp_plan() -> Plan {
+    Plan::Rdp {
+        title: "h.example".to_owned(),
+        settings: embedded_settings(),
+        password: Some(Secret::new(b"p".to_vec())),
+    }
+}
+
+/// A `Plan::Open` with every field set, so a key `plan_json` forgets shows up in the contract.
+fn open_plan() -> Plan {
+    Plan::Open {
+        inner: "ssh u@h.example".to_owned(),
+        title: "h.example".to_owned(),
+        mode: TERMINAL_EMBEDDED,
+        error: "cannot start".to_owned(),
+        env: vec![("KEY".to_owned(), Secret::new(b"v".to_vec()))],
+        notice: Some("a notice".to_owned()),
+        conn: true,
+        distro: true,
+    }
+}
+
+/// The locked [`Stop`]: the plan that asks for the vault's master password first.
+fn stop_plan() -> Plan {
+    Plan::Stop(Stop {
+        text: "unlock the vault".to_owned(),
+        locked: true,
+    })
+}
+
+/// `quick_json` for the three shapes `PanesController::quick_plan` (panes_qobj.rs) hands QML: a
+/// saved entry, an error, and an unsaved SSH session.
+fn quick_variants() -> (J, J, J) {
+    let entry_plan = quick_json(&Quick::Entry(entry("{label: web, host: h.example}")));
+    let error_plan = quick_json(&Quick::Error("Invalid target.".to_owned()));
+    let open_plan = quick_json(&Quick::Open {
+        inner: "ssh u@h.example".to_owned(),
+        title: "SSH u@h.example".to_owned(),
+        mode: TERMINAL_EMBEDDED,
+        conn: entry("{label: u@h.example, host: h.example}"),
+    });
+    (entry_plan, error_plan, open_plan)
+}
+
+/// The two [`RestoreSource`] shapes `restore_json` hands QML: an inner command and a connection.
+fn restore_variants() -> (J, J) {
+    let tabs = vec![
+        RestoreTab {
+            tab: 1,
+            pane: 1,
+            title: "shell".to_owned(),
+            source: RestoreSource::Inner("bash --norc".to_owned()),
+            detached: false,
+        },
+        RestoreTab {
+            tab: 2,
+            pane: 1,
+            title: "web".to_owned(),
+            source: RestoreSource::Connection {
+                entry: entry("{label: web, host: h.example}"),
+                matched: Some(0),
+            },
+            detached: true,
+        },
+    ];
+    let J::Array(list) = restore_json(&tabs) else {
+        panic!("restore_json returns a list")
+    };
+    let mut list = list.into_iter();
+    (
+        list.next().expect("the inner tab"),
+        list.next().expect("the connection tab"),
+    )
+}
+
+/// The keys `PanesController::reopen_plan` (panes_qobj.rs) hands QML (`{}` when it drops a tab).
+fn reopen_keys() -> BTreeSet<String> {
+    crate::qml_contract::object_keys(&reopen_json(
+        "ssh u@h",
+        &[("A".to_owned(), Secret::new(b"b".to_vec()))],
+        true,
+    ))
+}
+
+/// The keys `PanesController::local_shell` (panes_qobj.rs) hands QML.
+fn local_shell_keys() -> BTreeSet<String> {
+    let c = cfg("{}");
+    let (inner, title, mode) = local_shell(&c, "/bin/bash", "/bin/bash", &|_| None, &[]);
+    crate::qml_contract::object_keys(&local_shell_json(&inner, &title, mode))
+}
+
+/// The field half of the plan contract (audit 2 D-4, audit 3 N-2): every `<var>.<field>` a QML
+/// consumer of a plan reads is a key the Rust producer sends **in the variant `var` is at that
+/// point** — each guard (its condition and the block it guards) against the variant it
+/// dispatches to, and what follows the guards against `Open`. The union of the variants is too
+/// weak: `title` is in `Open` and in `Rdp`, so renaming it in `Open` alone left this test green
+/// and `openConnection` read `undefined`. Every JSON shape comes from the builder production
+/// calls (`plan_json`, `quick_json`, `reopen_json`, `local_shell_json`, `restore_json`).
+#[test]
+fn qml_plan_consumers_read_only_produced_fields() {
+    use crate::qml_contract::{
+        after_guards, fields_read, function_body, if_block, object_keys, qml,
+    };
+
+    let union =
+        |variants: &[J]| -> BTreeSet<String> { variants.iter().flat_map(object_keys).collect() };
+    // The fields `body` reads from `var` are all keys of `produced`, and it reads at least one:
+    // an empty read set would let a broken parser pass every other assertion.
+    let check = |what: &str, body: &str, var: &str, produced: &BTreeSet<String>| {
+        let read = fields_read(body, var);
+        assert!(
+            !read.is_empty(),
+            "{what} reads no `{var}.<field>`: the parser or the QML changed"
+        );
+        let missing: Vec<&String> = read.difference(produced).collect();
+        assert!(
+            missing.is_empty(),
+            "{what} reads {missing:?} from `{var}`, which the Rust plan does not send for that \
+             variant (keys: {produced:?})"
+        );
+    };
+    // One guard of an opener: its condition (the discriminator, itself a key of the variant it
+    // selects) and the block it guards read only that variant's fields.
+    let guard = |what: &str, function: &str, condition: &str, produced: &BTreeSet<String>| {
+        let text = format!("{condition}\n{}\n", if_block(function, condition));
+        check(what, &text, "p", produced);
+    };
+
+    let panes = qml("panes/PanesArea.qml");
+    // Opening a connection, quick connect and local shells live in PaneOpen.qml (stage D6).
+    let opener = qml("panes/PaneOpen.qml");
+
+    // The shapes `plan_json` hands QML.
+    let files = object_keys(&plan_json(&Plan::Files, false));
+    let stop = object_keys(&plan_json(&stop_plan(), false));
+    let open = object_keys(&plan_json(&open_plan(), false));
+    let rdp_json = plan_json(&rdp_plan(), false);
+    let rdp = object_keys(&rdp_json);
+
+    // openConnection: four guards dispatch to `Files`, the unlocked and the locked `Stop`, and
+    // `Rdp`; what runs after the last guard is the `Open` path.
+    let open_connection = function_body(&opener, "function openConnection(entryJson)");
+    for (condition, produced) in [
+        ("p.files", &files),
+        ("p.locked && area.unlockVault", &stop),
+        ("p.stop !== undefined", &stop),
+        ("p.rdp", &rdp),
+    ] {
+        guard(
+            &format!("qml/panes/PaneOpen.qml: openConnection() guard `if ({condition})`"),
+            open_connection,
+            condition,
+            produced,
+        );
+    }
+    check(
+        "qml/panes/PaneOpen.qml: openConnection() after the guards",
+        after_guards(open_connection),
+        "p",
+        &open,
+    );
+
+    // quickConnect: a saved entry, an error, then the unsaved SSH session's `Open` plan.
+    let (quick_entry, quick_error, quick_open) = quick_variants();
+    let quick = function_body(&opener, "function quickConnect(text)");
+    guard(
+        "qml/panes/PaneOpen.qml: quickConnect() guard `if (p.entry)`",
+        quick,
+        "p.entry",
+        &object_keys(&quick_entry),
+    );
+    // `if (p.error)` guards one statement (no block): only the discriminator is read by name.
+    check(
+        "qml/panes/PaneOpen.qml: quickConnect() guard `if (p.error)`",
+        "p.error",
+        "p",
+        &object_keys(&quick_error),
+    );
+    check(
+        "qml/panes/PaneOpen.qml: quickConnect() after the guards",
+        after_guards(quick),
+        "p",
+        &object_keys(&quick_open),
+    );
+
+    let local = local_shell_keys();
+    for (name, signature) in [
+        ("newLocalShell", "function newLocalShell(shellPath)"),
+        ("newShellIn", "function newShellIn(windowId)"),
+    ] {
+        let body = function_body(&opener, signature);
+        check(
+            &format!("qml/panes/PaneOpen.qml: {name}()"),
+            body,
+            "s",
+            &local,
+        );
+    }
+
+    // restoreFrom: `r.inner === undefined` selects the `Connection` variant, so that branch is
+    // checked against it and everything outside it against `Inner` (the `props` initialiser runs
+    // for both and reads `r.inner` only as the discriminator).
+    let restore = function_body(&panes, "function restoreFrom(list, from, skip)");
+    let (restore_inner, restore_connection) = restore_variants();
+    let connection_branch = if_block(restore, "r.inner === undefined");
+    check(
+        "qml/panes/PanesArea.qml: restoreFrom() `Connection` branch",
+        connection_branch,
+        "r",
+        &object_keys(&restore_connection),
+    );
+    check(
+        "qml/panes/PanesArea.qml: restoreFrom() discriminator `r.inner`",
+        "r.inner",
+        "r",
+        &union(&[restore_inner.clone(), restore_connection.clone()]),
+    );
+    let inner_path = restore.replacen(connection_branch, "", 1);
+    check(
+        "qml/panes/PanesArea.qml: restoreFrom() outside the `Connection` branch",
+        &inner_path,
+        "r",
+        &object_keys(&restore_inner),
+    );
+    // The reopened connection `p` (`reopen_json`) inside that branch.
+    check(
+        "qml/panes/PanesArea.qml: restoreFrom() reopen plan `p`",
+        restore,
+        "p",
+        &reopen_keys(),
+    );
+
+    // The RDP plan is consumed in `RdpHost.openTab`; `plan.rdp` it hands untouched to
+    // `RdpSession.connectTo` (rdp_native.h), so no QML field name of the settings is checked here.
+    let rdp_host = qml("rdp/RdpHost.qml");
+    let open_tab = function_body(&rdp_host, "function openTab(plan, entryJson)");
+    check("qml/rdp/RdpHost.qml: openTab()", open_tab, "plan", &rdp);
 }

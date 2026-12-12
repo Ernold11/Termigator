@@ -4,38 +4,61 @@
 //!
 //! The model of a job, the FIFO policy and the scp meter parser are core's
 //! (`termigator_core::remote::transfers`); the scp / sftp processes are core's too
-//! (`termigator_core::proc::transfer`). This object owns the queue and the running
-//! [`TransferHandle`]s and tells QML what changed: `jobAdded` / `jobUpdated` (a JSON object, see
+//! (`termigator_core::proc::transfer`), which reports them to the Supervisor (Stage
+//! 2.1d-b). This object owns the queue and the running [`TransferHandle`]s and tells QML
+//! what changed: `jobAdded` / `jobUpdated` (a JSON object, see
 //! [`job_json`]), `jobRemoved(id)` and `jobFinished(json)` for every job reaching a final state.
 //! QML calls `poll()` from a timer while `busy` (the handles' channels are drained
 //! there), so no thread has to reach into this object.
 //!
+//! A transfer whose argv carries an app-managed ControlPersist goes through the
+//! ControlMaster gate before it starts (Stage 2.1d-c, T5–T8): its key is the ssh
+//! command line the Files builder produces for the same `conn` ([`gate_argv`]), and a
+//! start that has to wait is parked in `gated` — the job stays `Running` (it occupies
+//! its parallelism slot) and the notify continues it through `gate_released`. Files as
+//! another user runs in its own shell with no ssh process: no gate, no Supervisor.
+//!
 //! Other objects add jobs with [`queue_scp`]: the queue is looked up by the name the QML side
-//! registered (`registerQueue`), so the Files object and the sync dialog need no reference to it.
+//! registered (`registerQueue`) in the shared application state, so the Files object and the
+//! sync dialog need no reference to it.
+//!
+//! The handed-over application state reaches this object as an [`AppStateHandle`] injected in
+//! `initialize` (borrowed only for one call); the registry of queues lives in that same state,
+//! so [`queue_scp`] takes the caller's handle and never reaches a global. All AppState borrows
+//! are on the GUI thread and short-lived: they end before `CxxQtThread::queue`, and every
+//! worker only ever gets owned data extracted before the spawn.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::ffi::OsString;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
-use cxx_qt::{CxxQtThread, CxxQtType, Threading};
+use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use serde_json::json;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::section;
 use termigator_core::credentials::reveal_with_credential;
-use termigator_core::proc::transfer::{self, Event, TransferHandle};
+use termigator_core::proc::supervisor::{AttemptId, Observed, Supervisor};
+use termigator_core::proc::transfer::{self, Event, ResumePlan, Supervised, TransferHandle};
 use termigator_core::proto::scp::{ScpTransfer, SftpResume, scp_argv, sftp_resume_argv};
-use termigator_core::proto::ssh::ssh_password_env;
-use termigator_core::remote::listing::display_name;
+use termigator_core::proto::ssh::{self, ssh_password_env};
+use termigator_core::proto::ssh_master::with_control_master_no;
 use termigator_core::remote::transfers::{
-    DEFAULT_PARALLEL, JobState, Progress, TransferJob, TransferQueue,
+    Applied, CancelStep, DEFAULT_PARALLEL, JobState, TransferJob, TransferQueue, close_question,
+    resumed, retried,
 };
 use termigator_core::vault::{self, Revealed, Secret};
 
-use crate::files_qobj::credentials;
-use crate::shell_qobj::with_app;
+// The pure view helpers of the queue live in core (`state_text`, `job_json`, `title_text`,
+// `ungated_argv`); re-exported so their path does not move. (`StopRunning` / `stop_of_running`
+// are core's decision internals now — 5b-4b — nothing outside the queue needs them.)
+pub use termigator_core::remote::transfers::{job_json, title_text, ungated_argv};
+
+use crate::app::gates::Released;
+use crate::files_qobj::{classify_ssh, credentials};
+use crate::gate_start::{Begun, begin_gated, settle};
+use crate::shell_qobj::{self, AppState, AppStateHandle};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -114,135 +137,13 @@ pub mod qobject {
     }
 
     impl cxx_qt::Threading for TransfersCore {}
+    impl cxx_qt::Initialize for TransfersCore {}
 }
 
-/// What the queue remembers of a job besides what core's [`TransferJob`] holds.
-#[derive(Clone)]
-pub struct Meta {
-    /// The stored entry the job runs against (credential applied, password as stored): resume
-    /// rebuilds the command from it.
-    pub conn: Value,
-    pub recursive: bool,
-    /// Who wants to hear about the end: "" nobody, `edit:<n>` the Files object's working copy.
-    pub purpose: String,
-    /// Resume the download with sftp `reget` instead of running `argv`.
-    pub resume: bool,
-}
+mod jobs;
+mod queue;
 
-thread_local! {
-    static QUEUES: RefCell<HashMap<String, CxxQtThread<qobject::TransfersCore>>> =
-        RefCell::new(HashMap::new());
-}
-
-/// Hands a job to the queue registered as `queue`; false when there is none (any more).
-fn enqueue(queue: &str, job: TransferJob, meta: Meta) -> bool {
-    let handle = QUEUES.with(|q| q.borrow().get(queue).cloned());
-    handle.is_some_and(|h| h.queue(move |c| c.add_job(job, meta)).is_ok())
-}
-
-/// Why a job could not be queued; `Status` goes to the panel's status line, `Warn` to a box.
-#[derive(Debug, PartialEq, Eq)]
-pub enum QueueError {
-    Status(String),
-    Warn(String),
-}
-
-/// One scp job for [`queue_scp`].
-pub struct ScpRequest<'a> {
-    pub queue: &'a str,
-    /// The panel's label, for the status messages.
-    pub host_label: &'a str,
-    /// The entry the job runs against: credential applied, password as stored.
-    pub conn: &'a Value,
-    pub upload: bool,
-    pub local: PathBuf,
-    pub remote: Vec<u8>,
-    pub label: Vec<u8>,
-    pub recursive: bool,
-    pub preserve: bool,
-    pub purpose: String,
-}
-
-/// What a saved password says while the vault is locked.
-pub const LOCKED_TEXT: &str =
-    "The saved password is locked. Enter the master password to continue.";
-
-/// The entry with its credential applied and its password decrypted (the vault's session key).
-/// `Err` is the text to show: [`LOCKED_TEXT`] while the vault is locked, else why it failed.
-pub fn reveal_conn(conn: &Value, creds: &[Value]) -> Result<Revealed<'static>, String> {
-    reveal_with_key(conn, creds, vault::session_key().as_ref())
-}
-
-fn reveal_with_key(
-    conn: &Value,
-    creds: &[Value],
-    key: Option<&Secret>,
-) -> Result<Revealed<'static>, String> {
-    reveal_with_credential(conn, creds, key).map_err(|e| match key {
-        None => LOCKED_TEXT.to_owned(),
-        Some(_) => format!("Cannot decrypt the saved password: {e}"),
-    })
-}
-
-/// Builds the scp command now (the credentials are resolved now, so the job runs fine even when
-/// the panel moves on) and queues the job. Returns the tag-less outcome.
-pub fn queue_scp(r: ScpRequest<'_>) -> Result<(), QueueError> {
-    let (launch, creds) = with_app(|app| {
-        (
-            section(&app.cfg, "launch").clone(),
-            credentials(&app.cfg).to_vec(),
-        )
-    });
-    let revealed = reveal_conn(r.conn, &creds)
-        .map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
-    let (Some(local), Ok(remote)) = (r.local.to_str(), std::str::from_utf8(&r.remote)) else {
-        return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
-    };
-    let argv = scp_argv(
-        r.conn,
-        &launch,
-        &ScpTransfer {
-            local_path: local,
-            remote_path: remote,
-            upload: r.upload,
-            recursive: r.recursive,
-            preserve: r.preserve,
-        },
-    )
-    .map_err(|e| {
-        QueueError::Warn(if e.is_empty() {
-            "Could not build the scp command.".to_owned()
-        } else {
-            e
-        })
-    })?;
-    let env = ssh_password_env(&revealed)
-        .map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
-    let job = TransferJob::new(
-        r.upload,
-        r.local.clone(),
-        r.remote.clone(),
-        r.label,
-        argv.into_iter().map(String::into_bytes).collect(),
-        env,
-    );
-    let meta = Meta {
-        conn: r.conn.clone(),
-        recursive: r.recursive,
-        purpose: r.purpose,
-        resume: false,
-    };
-    if enqueue(r.queue, job, meta) {
-        Ok(())
-    } else {
-        Err(QueueError::Status(
-            "The transfer queue is not available.".to_owned(),
-        ))
-    }
-}
-
-/// Core's scp / sftp builders take text; a name that is not UTF-8 cannot be handed to them yet.
-const NON_UTF8_MSG: &str = "This path is not valid UTF-8 and cannot be transferred.";
+pub use queue::*;
 
 pub struct TransfersCoreRust {
     active_count: i32,
@@ -251,6 +152,19 @@ pub struct TransfersCoreRust {
     queue: TransferQueue,
     meta: HashMap<u64, Meta>,
     handles: HashMap<u64, TransferHandle>,
+    /// Starts parked at the gate (Stage 2.1d-c, T7), by job id: the attempt
+    /// waits for the terminal's login; `gate_released` starts the job when the
+    /// gate lets it through. No handle while parked — the job stays `Running`
+    /// and occupies its parallelism slot.
+    gated: HashMap<u64, AttemptId>,
+    /// The one Supervisor of this app instance (a clone of the state's, injected in
+    /// `initialize`, like FilesCore's): every transfer process is reported to it as an
+    /// attempt (Stage 2.1d-b/c). `None` before injection: the jobs start unsupervised,
+    /// exactly as they did before Stage 2.1d.
+    supervisor: Option<Arc<Supervisor>>,
+    /// The handed-over application state, shared with the shell (injected in `initialize`):
+    /// read for the launch section when a resume is built; never sent to a worker thread.
+    app: Option<AppStateHandle>,
 }
 
 impl Default for TransfersCoreRust {
@@ -262,476 +176,33 @@ impl Default for TransfersCoreRust {
             queue: TransferQueue::new(DEFAULT_PARALLEL),
             meta: HashMap::new(),
             handles: HashMap::new(),
+            gated: HashMap::new(),
+            supervisor: None,
+            app: None,
         }
     }
 }
 
-/// Text of the state column.
-pub fn state_text(job: &TransferJob) -> String {
-    match job.state {
-        JobState::Queued => "queued".to_owned(),
-        JobState::Running => match &job.progress {
-            None => "starting…".to_owned(),
-            Some(p) if !p.eta.is_empty() && p.eta != "--:--" => format!("{} · {}", p.size, p.eta),
-            Some(p) => p.size.clone(),
-        },
-        JobState::Done => "done".to_owned(),
-        JobState::Cancelled => "cancelled".to_owned(),
-        JobState::Failed => format!("failed: {}", job.error),
+impl TransfersCoreRust {
+    /// Runs `f` with the injected shared state (the config `AppController` persists). Called
+    /// only on the GUI thread; the borrow is held only inside `f` — no Qt call, signal
+    /// emission or reentrant invokable happens while it is held (a violation panics on the
+    /// `try_borrow_mut` guard). Worker threads only ever receive owned data extracted here.
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "TransfersCore");
+        f(&mut app)
     }
 }
 
-/// The JSON QML shows and `jobFinished` reports.
-pub fn job_json(job: &TransferJob, purpose: &str) -> String {
-    let percent = match (&job.progress, job.state) {
-        (_, JobState::Done) => 100,
-        (Some(Progress { percent, .. }), _) => i32::from(*percent),
-        _ => 0,
-    };
-    let speed = if job.state == JobState::Running {
-        job.progress.as_ref().map(|p| p.rate.clone())
-    } else {
-        None
-    };
-    let label = display_name(&job.label);
-    json!({
-        "id": job.id,
-        "upload": job.upload,
-        "label": format!("{} {}", job.direction(), label),
-        "plainLabel": label,
-        "tooltip": format!(
-            "{}  {}  {}",
-            job.local.display(),
-            if job.upload { "→" } else { "←" },
-            display_name(&job.remote)
-        ),
-        "local": job.local.display().to_string(),
-        "state": job.state.as_str(),
-        "percent": percent,
-        "speed": speed.unwrap_or_default(),
-        "stateText": state_text(job),
-        "error": job.error,
-        "purpose": purpose,
-    })
-    .to_string()
-}
-
-fn qs(s: &str) -> QString {
-    QString::from(s)
-}
-
-impl qobject::TransfersCore {
-    fn register_queue(self: Pin<&mut Self>, name: &QString) {
-        let handle = self.qt_thread();
-        let name = name.to_string();
-        QUEUES.with(|q| q.borrow_mut().insert(name, handle));
-    }
-
-    fn poll(mut self: Pin<&mut Self>) {
-        let running: Vec<u64> = self.handles.keys().copied().collect();
-        for id in running {
-            let mut events = Vec::new();
-            let mut gone = false;
-            if let Some(h) = self.handles.get(&id) {
-                loop {
-                    match h.events().try_recv() {
-                        Ok(ev) => events.push(ev),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            gone = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            for ev in events {
-                self.as_mut().apply_event(id, ev);
-            }
-            if gone && self.handles.contains_key(&id) {
-                // The worker always ends with a final event; a vanished channel is a failure.
-                let message = "exit -1".to_owned();
-                self.as_mut().apply_event(id, Event::Failed { message });
-            }
-        }
-    }
-
-    fn apply_event(mut self: Pin<&mut Self>, id: u64, ev: Event) {
-        let final_state = match ev {
-            Event::Progress {
-                percent,
-                size,
-                speed,
-                eta,
-            } => {
-                if let Some(job) = self.as_mut().rust_mut().queue.get_mut(id)
-                    && !job.state.finished()
-                {
-                    job.progress = Some(Progress {
-                        percent,
-                        size,
-                        rate: speed,
-                        eta,
-                    });
-                    self.as_mut().updated(id);
-                }
-                return;
-            }
-            Event::Done => JobState::Done,
-            Event::Failed { message } => {
-                if let Some(job) = self.as_mut().rust_mut().queue.get_mut(id) {
-                    job.error = message;
-                }
-                JobState::Failed
-            }
-            Event::Cancelled => JobState::Cancelled,
-        };
-        self.as_mut().rust_mut().handles.remove(&id);
-        if let Some(job) = self.as_mut().rust_mut().queue.get_mut(id) {
-            // A job cancelled by the user stays cancelled whatever the process did last.
-            if job.state != JobState::Cancelled {
-                job.state = final_state;
-            }
-        }
-        self.as_mut().updated(id);
-        self.as_mut().finished(id);
-        self.pump();
-    }
-
-    /// Emits `jobUpdated` for `id`.
-    fn updated(mut self: Pin<&mut Self>, id: u64) {
-        let text = self.json_of(id);
-        if let Some(text) = text {
-            self.as_mut().job_updated(qs(&text));
-        }
-    }
-
-    fn finished(mut self: Pin<&mut Self>, id: u64) {
-        if let Some(text) = self.json_of(id) {
-            self.as_mut().job_finished(qs(&text));
-        }
-    }
-
-    fn json_of(&self, id: u64) -> Option<String> {
-        let job = self.queue.get(id)?;
-        let purpose = self.meta.get(&id).map_or("", |m| m.purpose.as_str());
-        Some(job_json(job, purpose))
-    }
-
-    pub(crate) fn add_job(mut self: Pin<&mut Self>, job: TransferJob, meta: Meta) {
-        let id = self.as_mut().rust_mut().queue.add(job);
-        self.as_mut().rust_mut().meta.insert(id, meta);
-        if let Some(text) = self.json_of(id) {
-            self.as_mut().job_added(qs(&text));
-        }
-        self.pump();
-    }
-
-    /// Starts what the policy allows and refreshes the counters.
-    fn pump(mut self: Pin<&mut Self>) {
-        for id in self.queue.startable() {
-            self.as_mut().start(id);
-        }
-        let (active, total) = {
-            let q = &self.queue;
-            let active = q.jobs().iter().filter(|j| !j.state.finished()).count();
-            (active, q.jobs().len())
-        };
-        self.as_mut()
-            .set_active_count(i32::try_from(active).unwrap_or(i32::MAX));
-        self.as_mut()
-            .set_job_count(i32::try_from(total).unwrap_or(i32::MAX));
-        // A cancelled job still has a process to reap: its end is read by `poll()` too.
-        let attached = !self.handles.is_empty();
-        self.as_mut().set_busy(attached);
-    }
-
-    fn start(mut self: Pin<&mut Self>, id: u64) {
-        let mut me = self.as_mut().rust_mut();
-        let Some(job) = me.queue.get_mut(id) else {
-            return;
-        };
-        job.state = JobState::Running;
-        let job = job.clone();
-        let meta = self.meta.get(&id).cloned();
-        // Files as another user (experimental): through its shell while one runs for the host.
-        let shell = meta
-            .as_ref()
-            .and_then(|m| termigator_core::remote::as_user::active(&m.conn));
-        let handle = match (meta, shell) {
-            (Some(m), Some(shell)) => transfer::start_in_process(move |cancelled, report| {
-                termigator_core::remote::as_user::transfer(
-                    &shell,
-                    job.upload,
-                    m.recursive,
-                    &job.local,
-                    &job.remote,
-                    cancelled,
-                    report,
-                )
-            }),
-            (Some(m), None) if m.resume => {
-                let launch = with_app(|app| section(&app.cfg, "launch").clone());
-                let (local, remote) = (job.local.clone(), job.remote.clone());
-                transfer::start_resume(job, move |batch| {
-                    let (Some(local), Ok(remote)) = (local.to_str(), std::str::from_utf8(&remote))
-                    else {
-                        return Err(NON_UTF8_MSG.to_owned());
-                    };
-                    sftp_resume_argv(
-                        &m.conn,
-                        &launch,
-                        &SftpResume {
-                            local_path: local,
-                            remote_path: remote,
-                            batch_path: batch,
-                            recursive: m.recursive,
-                        },
-                    )
-                })
-            }
-            _ => transfer::start(job),
-        };
-        self.as_mut().rust_mut().handles.insert(id, handle);
-        self.updated(id);
-    }
-
-    fn cancel_ids(mut self: Pin<&mut Self>, ids_json: &QString) {
-        let ids_json = ids_json.to_string();
-        let parsed = serde_json::from_str(&ids_json);
-        let ids: Vec<u64> =
-            crate::qml_json::logged("cancel_ids", &ids_json, parsed).unwrap_or_default();
-        let targets: Vec<u64> = if ids.is_empty() {
-            self.queue.jobs().iter().map(|j| j.id).collect()
-        } else {
-            ids
-        };
-        for id in targets {
-            let mut me = self.as_mut().rust_mut();
-            let Some(job) = me.queue.get_mut(id) else {
-                continue;
-            };
-            let was = job.state;
-            if matches!(was, JobState::Queued | JobState::Running) {
-                job.state = JobState::Cancelled;
-            }
-            match was {
-                JobState::Queued => {
-                    self.as_mut().updated(id);
-                    self.as_mut().finished(id);
-                }
-                JobState::Running => {
-                    if let Some(h) = self.handles.get(&id) {
-                        h.cancel();
-                    }
-                    self.as_mut().updated(id);
-                }
-                _ => {}
-            }
-        }
-        self.pump();
-    }
-
-    fn resume(mut self: Pin<&mut Self>, id: i32) {
-        let Some((old, meta)) = self.interrupted(id).filter(|(j, _)| !j.upload) else {
-            return;
-        };
-        let mut label = old.label.clone();
-        label.extend_from_slice(" (resume)".as_bytes());
-        let job = TransferJob::new(
-            false,
-            old.local.clone(),
-            old.remote.clone(),
-            label,
-            Vec::new(),
-            old.env.clone(),
-        );
-        let meta = Meta {
-            resume: true,
-            ..meta
-        };
-        self.as_mut().add_job(job, meta);
-        self.remove(id);
-    }
-
-    fn retry(mut self: Pin<&mut Self>, id: i32) {
-        let Some((old, meta)) = self.interrupted(id).filter(|(j, _)| j.upload) else {
-            return;
-        };
-        let job = TransferJob::new(
-            true,
-            old.local.clone(),
-            old.remote.clone(),
-            old.label.clone(),
-            old.argv.clone(),
-            old.env.clone(),
-        );
-        self.as_mut().add_job(job, meta);
-        self.remove(id);
-    }
-
-    /// A failed or cancelled job with what it was started with.
-    fn interrupted(&self, id: i32) -> Option<(TransferJob, Meta)> {
-        let id = u64::try_from(id).ok()?;
-        let job = self.queue.get(id)?;
-        matches!(job.state, JobState::Failed | JobState::Cancelled)
-            .then(|| self.meta.get(&id).map(|m| (job.clone(), m.clone())))
-            .flatten()
-    }
-
-    fn remove(mut self: Pin<&mut Self>, id: i32) {
-        let Ok(id) = u64::try_from(id) else { return };
-        if self.as_mut().rust_mut().queue.remove_finished(id).is_some() {
-            self.as_mut().rust_mut().meta.remove(&id);
-            self.as_mut().job_removed(i32::try_from(id).unwrap_or(0));
-            self.pump();
-        }
-    }
-
-    fn clear_finished(mut self: Pin<&mut Self>) {
-        let gone = self.as_mut().rust_mut().queue.clear_finished();
-        for job in gone {
-            self.as_mut().rust_mut().meta.remove(&job.id);
-            self.as_mut()
-                .job_removed(i32::try_from(job.id).unwrap_or(0));
-        }
-        self.pump();
-    }
-
-    fn question(&self) -> QString {
-        let n = self.active_count;
-        if n > 0 {
-            qs(&format!(
-                "{n} file transfer(s) are still in progress in this tab. Stop them and close it?"
-            ))
-        } else {
-            QString::default()
-        }
-    }
-
-    fn title(&self) -> QString {
-        qs(&title_text(self.active_count))
-    }
-
-    fn jobs_json(&self) -> QString {
-        let rows: Vec<serde_json::Value> = self
-            .queue
-            .jobs()
-            .iter()
-            .filter_map(|j| serde_json::from_str(&self.json_of(j.id)?).ok())
-            .collect();
-        qs(&serde_json::Value::Array(rows).to_string())
-    }
-
-    fn shutdown(mut self: Pin<&mut Self>) {
-        let ids: Vec<u64> = self
-            .queue
-            .jobs()
-            .iter()
-            .filter(|j| !j.state.finished())
-            .map(|j| j.id)
-            .collect();
-        for id in ids {
-            if let Some(job) = self.as_mut().rust_mut().queue.get_mut(id) {
-                job.state = JobState::Cancelled;
-            }
-            if let Some(h) = self.as_mut().rust_mut().handles.remove(&id) {
-                h.cancel();
-            }
-        }
-        self.pump();
-    }
-}
-
-fn title_text(active: i32) -> String {
-    if active > 0 {
-        format!("Transfers — {active} active")
-    } else {
-        "Transfers".to_owned()
+impl cxx_qt::Initialize for qobject::TransfersCore {
+    fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the queue: the same state `AppController` reads
+        // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
+        let app = shell_qobj::app_state_handle();
+        self.as_mut().rust_mut().supervisor = Some(Arc::clone(&app.borrow().supervisor));
+        self.as_mut().rust_mut().app = Some(app);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn job(state: JobState) -> TransferJob {
-        let mut j = TransferJob::new(
-            true,
-            PathBuf::from("/tmp/a b"),
-            b"/r/a b".to_vec(),
-            b"a b".to_vec(),
-            Vec::new(),
-            Vec::new(),
-        );
-        j.id = 7;
-        j.state = state;
-        j
-    }
-
-    #[test]
-    fn state_texts_follow_golden() {
-        let mut j = job(JobState::Queued);
-        assert_eq!(state_text(&j), "queued");
-        j.state = JobState::Running;
-        assert_eq!(state_text(&j), "starting…");
-        j.progress = Some(Progress {
-            percent: 40,
-            size: "171MB".into(),
-            rate: "12MB/s".into(),
-            eta: "00:05".into(),
-        });
-        assert_eq!(state_text(&j), "171MB · 00:05");
-        if let Some(p) = j.progress.as_mut() {
-            p.eta = "--:--".into();
-        }
-        assert_eq!(state_text(&j), "171MB");
-        j.state = JobState::Failed;
-        j.error = "Permission denied".into();
-        assert_eq!(state_text(&j), "failed: Permission denied");
-    }
-
-    #[test]
-    fn job_json_has_label_arrow_and_hides_speed_once_finished() {
-        let mut j = job(JobState::Running);
-        j.progress = Some(Progress {
-            percent: 40,
-            size: "1MB".into(),
-            rate: "2MB/s".into(),
-            eta: "00:01".into(),
-        });
-        let v: serde_json::Value =
-            serde_json::from_str(&job_json(&j, "edit:1")).unwrap_or_default();
-        assert_eq!(v["label"], "↑ a b");
-        assert_eq!(v["tooltip"], "/tmp/a b  →  /r/a b");
-        assert_eq!(v["percent"], 40);
-        assert_eq!(v["speed"], "2MB/s");
-        assert_eq!(v["purpose"], "edit:1");
-        j.state = JobState::Done;
-        let v: serde_json::Value = serde_json::from_str(&job_json(&j, "")).unwrap_or_default();
-        assert_eq!(v["percent"], 100);
-        assert_eq!(v["speed"], "");
-    }
-
-    #[test]
-    fn a_password_that_cannot_open_says_why() {
-        let conn =
-            termigator_core::config::doc::load("{host: h, password: 'enc:v2:AAAA'}").expect("yaml");
-        assert_eq!(
-            reveal_with_key(&conn, &[], None).err().as_deref(),
-            Some(LOCKED_TEXT)
-        );
-        let wrong = Secret::new(vec![7; 32]);
-        let e = reveal_with_key(&conn, &[], Some(&wrong))
-            .err()
-            .unwrap_or_default();
-        assert!(e.starts_with("Cannot decrypt the saved password: "), "{e}");
-        let plain = termigator_core::config::doc::load("{host: h, password: pw}").expect("yaml");
-        assert!(reveal_with_key(&plain, &[], None).is_ok());
-    }
-
-    #[test]
-    fn title_counts_active_jobs() {
-        assert_eq!(title_text(0), "Transfers");
-        assert_eq!(title_text(3), "Transfers — 3 active");
-    }
-}
+mod tests;

@@ -90,7 +90,14 @@ Item {
                 console.log("files auth check: step", check.step, "busy", check.panel ? check.panel.files.busy : "-", "auth", check.panel ? check.panel.files.authRequired : "-", "status:", check.panel ? check.panel.files.status : "-");
             if (++check.waited > 200)
                 return check.bail("timeout, status: " + panel.files.status);
-            if (check.steps[check.step]() !== false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.bail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== false) {
                 check.step++;
                 check.waited = 0;
             }

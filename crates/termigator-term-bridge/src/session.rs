@@ -9,13 +9,16 @@ use std::fs;
 use serde_json::{Value, json};
 use termigator_core::konsole::{self, XdgDirs};
 
-use crate::engine::{CursorShape, Engine, Key, Rgb, cell_span};
+use termigator_term::engine::{CursorShape, Engine, Key, Rgb};
+use termigator_term::palette::Palette;
+use termigator_term::schemes::parse_rgb;
+use termigator_term::search::Search;
 
 /// Engine handle owned by the session object the terminal view draws.
 pub struct SessionEngine {
     engine: Engine,
     scrollback: Option<usize>,
-    last_match: Option<(usize, u16)>,
+    search: Search,
 }
 
 impl SessionEngine {
@@ -26,7 +29,7 @@ impl SessionEngine {
         Ok(Self {
             engine,
             scrollback,
-            last_match: None,
+            search: Search::new(),
         })
     }
 
@@ -87,21 +90,21 @@ impl SessionEngine {
         else {
             return false;
         };
-        let mut palette = Engine::default_palette();
+        let mut ansi = Palette::default_ansi();
         for i in 0..8 {
             if let Some(value) = color(&format!("Color{i}")) {
-                palette[i] = value;
+                ansi[i] = value;
             }
             if let Some(value) = color(&format!("Color{i}Intense")) {
-                palette[i + 8] = value;
+                ansi[i + 8] = value;
             }
         }
-        if self.engine.set_palette(palette).is_err() {
-            return false;
+        Palette {
+            foreground,
+            background,
+            ansi,
         }
-        self.engine
-            .set_colors(Some(foreground), Some(background))
-            .is_ok()
+        .apply(&mut self.engine)
     }
 
     /// The grid in cells and the view's cell size in pixels, which the pixel reports
@@ -152,70 +155,14 @@ impl SessionEngine {
         forward: bool,
         current: bool,
     ) -> bool {
-        let text = self.engine.history_text(false).unwrap_or_default();
-        if needle.is_empty() {
-            let _ = self.engine.clear_selection();
-            self.last_match = None;
-            return false;
-        }
-        // A literal needle is an escaped pattern: matching stays on the original line, so offsets
-        // never come from a lower-cased copy whose bytes differ (İ, K: a panic, then an abort).
-        let pattern = if regex {
-            needle.to_owned()
-        } else {
-            regex::escape(needle)
-        };
-        let Ok(re) = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(!case_sensitive)
-            .build()
-        else {
-            return false;
-        };
-        // (line, first column, last column), in cells: wide and combined characters count.
-        let mut matches: Vec<(usize, u16, u16)> = Vec::new();
-        for (line_no, line) in text.lines().enumerate() {
-            for found in re.find_iter(line) {
-                if found.start() == found.end() {
-                    continue;
-                }
-                let (start, end) = cell_span(line, found.start(), found.end());
-                matches.push((line_no, start, end));
-            }
-        }
-        if matches.is_empty() {
-            let _ = self.engine.clear_selection();
-            self.last_match = None;
-            return false;
-        }
-
-        let current_index = self
-            .last_match
-            .and_then(|(line, col)| matches.iter().position(|(l, c, _)| *l == line && *c == col));
-        let index = if current && current_index.is_some() {
-            current_index.unwrap_or(0)
-        } else if let Some(index) = current_index {
-            if forward {
-                (index + 1) % matches.len()
-            } else if index == 0 {
-                matches.len() - 1
-            } else {
-                index - 1
-            }
-        } else if forward {
-            0
-        } else {
-            matches.len() - 1
-        };
-
-        let (line, start, end) = matches[index];
-        let rows = u32::from(self.engine.size().1);
-        let top = line.saturating_sub((rows / 2) as usize);
-        self.engine.scroll_to_row(top);
-        let _ = self
-            .engine
-            .select_screen((start, line as u32), (end, line as u32), false);
-        self.last_match = Some((line, start));
-        true
+        self.search.next(
+            &mut self.engine,
+            needle,
+            case_sensitive,
+            regex,
+            forward,
+            current,
+        )
     }
 
     /// Encodes clipboard text for the pty using the terminal's bracketed-paste mode, and shows
@@ -236,7 +183,7 @@ impl SessionEngine {
     }
 
     pub fn paste_is_safe(text: &str) -> bool {
-        Engine::paste_is_safe(text)
+        termigator_term::paste::is_safe(text)
     }
 
     pub fn history_text(&self) -> String {
@@ -821,16 +768,6 @@ fn placed_cells(row: &crate::engine::Row) -> Vec<(u16, &crate::engine::Cell)> {
         column = column.saturating_add(u16::from(cell.width));
     }
     out
-}
-
-/// Parses Konsole's `r,g,b` colour value.
-fn parse_rgb(value: &str) -> Option<Rgb> {
-    let mut parts = value.split(',').map(|part| part.trim().parse::<u8>().ok());
-    Some(Rgb {
-        r: parts.next()??,
-        g: parts.next()??,
-        b: parts.next()??,
-    })
 }
 
 #[cfg(test)]

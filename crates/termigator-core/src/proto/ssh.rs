@@ -69,6 +69,12 @@ pub const SSH_DIALOG_MANAGED_KEYS: &[&str] = &[
     "color_scheme",
 ];
 
+/// Environment variables that carry a secret to a child: `SSHPASS` for
+/// `sshpass -e`, the token of the askpass helper ([`askpass::TOKEN_ENV`]). What
+/// a probe (`ssh -G`, `ssh -O check`) must never inherit, and what an adapter
+/// must not copy into a map that outlives the start (audit C-2).
+pub const SECRET_ENV: &[&str] = &["SSHPASS", askpass::TOKEN_ENV];
+
 /// A `shutil.which` stand-in: name to resolved path.
 pub type WhichFn = Box<dyn Fn(&str) -> Option<String>>;
 

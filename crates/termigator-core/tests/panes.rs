@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::panes::{
-    Dock, Location, Orientation, PaneError, PaneId, Panes, RestoreSource, TabId, TabRecord,
-    hit_zone, restore,
+    Dock, LayoutLoc, Location, PaneError, PaneId, Panes, RestoreSource, TabId, TabRecord, hit_zone,
+    restore,
 };
 
 const SHELL: &str = "exec bash --norc -i";
@@ -123,9 +123,9 @@ impl Win {
             .collect()
     }
 
-    fn split(&mut self, o: Orientation) -> PaneId {
+    fn split(&mut self, d: Dock) -> PaneId {
         let a = self.p.active();
-        self.p.split(a, o, true, 1000).unwrap()
+        self.p.split(a, d, true, 1000).unwrap()
     }
 
     fn snapshot(&self) -> Value {
@@ -139,12 +139,8 @@ impl Win {
     }
 }
 
-fn orient(s: &str) -> Orientation {
-    if s == "h" {
-        Orientation::Horizontal
-    } else {
-        Orientation::Vertical
-    }
+fn dock_of(s: &str) -> Dock {
+    if s == "h" { Dock::Right } else { Dock::Bottom }
 }
 
 fn state_json(w: &Win) -> J {
@@ -199,7 +195,7 @@ fn golden_layouts_match_golden() {
                     }
                 }
                 "split" => {
-                    w.split(orient(op["o"].as_str().unwrap()));
+                    w.split(dock_of(op["o"].as_str().unwrap()));
                 }
                 "focus" => {
                     let p = w.p.list_panes()[op["pane"].as_u64().unwrap() as usize];
@@ -296,7 +292,7 @@ fn split_right_moves_current_tab() {
     let mut w = Win::new();
     w.tab("t1");
     w.tab("t2");
-    let new = w.split(Orientation::Horizontal);
+    let new = w.split(Dock::Right);
     assert_eq!(w.pane_titles(), [["t1"], ["t2"]]);
     assert_eq!(w.p.active(), new);
 }
@@ -305,7 +301,7 @@ fn split_right_moves_current_tab() {
 fn split_single_tab_creates_empty_pane() {
     let mut w = Win::new();
     w.tab("only");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     assert_eq!(w.p.list_panes().len(), 2);
     assert_eq!(w.pane_titles(), [vec!["only".to_owned()], vec![]]);
 }
@@ -315,9 +311,9 @@ fn cross_orientation_split_nests_a_splitter() {
     let mut w = Win::new();
     w.tab("t1");
     w.tab("t2");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     w.tab("t3");
-    w.split(Orientation::Vertical);
+    w.split(Dock::Bottom);
     assert_eq!(w.p.list_panes().len(), 3);
     let j = w.p.to_json();
     let root = &j["root"]["children"];
@@ -332,7 +328,7 @@ fn cross_orientation_split_nests_a_splitter() {
 #[test]
 fn nested_split_uses_at_least_200() {
     let mut p = Panes::new();
-    p.split(0, Orientation::Vertical, false, 51).unwrap();
+    p.split(0, Dock::Bottom, false, 51).unwrap();
     assert_eq!(
         p.to_json()["root"]["children"][0]["sizes"],
         serde_json::json!([100, 100])
@@ -343,8 +339,8 @@ fn nested_split_uses_at_least_200() {
 fn same_orientation_split_extends_splitter_and_halves_size() {
     let mut p = Panes::new();
     p.set_sizes(&[], vec![900]).unwrap();
-    let b = p.split(0, Orientation::Horizontal, false, 0).unwrap();
-    p.split(b, Orientation::Horizontal, false, 0).unwrap();
+    let b = p.split(0, Dock::Right, false, 0).unwrap();
+    p.split(b, Dock::Right, false, 0).unwrap();
     let j = p.to_json();
     assert_eq!(j["root"]["children"].as_array().unwrap().len(), 3);
     assert_eq!(j["root"]["sizes"], serde_json::json!([450, 225, 225]));
@@ -355,9 +351,9 @@ fn closing_last_tab_removes_pane_and_unwraps() {
     let mut w = Win::new();
     w.tab("t1");
     w.tab("t2");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     w.tab("t3");
-    w.split(Orientation::Vertical);
+    w.split(Dock::Bottom);
     let t3 = w.names["t3"];
     w.p.close_tab(t3, false).unwrap();
     assert_eq!(w.p.list_panes().len(), 2);
@@ -379,7 +375,7 @@ fn close_pane_action() {
     let mut w = Win::new();
     w.tab("t1");
     w.tab("t2");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     let a = w.p.active();
     assert_eq!(w.p.close_pane(a).unwrap(), vec![w.names["t2"]]);
     assert_eq!(w.pane_titles(), [["t1"]]);
@@ -400,7 +396,7 @@ fn keep_pane_leaves_emptied_pane() {
     let mut w = Win::new();
     w.tab("a");
     w.tab("b");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     w.p.close_tab(w.names["b"], true).unwrap();
     assert_eq!(w.p.list_panes().len(), 2);
 }
@@ -409,7 +405,7 @@ fn keep_pane_leaves_emptied_pane() {
 fn removed_pane_hands_its_size_to_the_neighbour() {
     let mut p = Panes::new();
     p.set_sizes(&[], vec![800]).unwrap();
-    let b = p.split(0, Orientation::Horizontal, false, 0).unwrap();
+    let b = p.split(0, Dock::Right, false, 0).unwrap();
     p.close_pane(b).unwrap();
     assert_eq!(p.to_json()["root"]["sizes"], serde_json::json!([800]));
 }
@@ -419,7 +415,7 @@ fn detach_and_attach() {
     let mut w = Win::new();
     let a = w.tab("alpha");
     let b = w.tab("beta");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     let win = w.p.detach_tab(b).unwrap();
     assert_eq!(
         w.p.list_panes().len(),
@@ -463,7 +459,7 @@ fn active_pane_falls_back_to_the_first_when_removed() {
     let mut w = Win::new();
     w.tab("a");
     w.tab("b");
-    let new = w.split(Orientation::Horizontal);
+    let new = w.split(Dock::Right);
     assert_eq!(w.p.active(), new);
     w.p.close_tab(w.names["b"], false).unwrap();
     assert_eq!(w.p.active(), 0);
@@ -499,7 +495,7 @@ fn json_for_qml_lists_panes_and_windows() {
     let mut w = Win::new();
     let a = w.tab("a");
     w.tab("b");
-    w.split(Orientation::Vertical);
+    w.split(Dock::Bottom);
     w.p.detach_tab(a).unwrap();
     // `a` was alone in the main pane, which now goes; the other pane takes over as main.
     let j = w.p.to_json();
@@ -516,7 +512,7 @@ fn emptied_main_pane_goes_when_others_remain() {
     let mut w = Win::new();
     w.tab("a");
     w.tab("b");
-    w.split(Orientation::Horizontal);
+    w.split(Dock::Right);
     w.p.close_tab(w.names["a"], false).unwrap();
     assert_eq!(w.p.list_panes().len(), 1);
     assert_eq!(w.pane_titles(), [["b"]]);
@@ -647,7 +643,7 @@ fn move_tab_reorders_inside_a_pane() {
 fn move_tab_to_the_middle_of_another_pane_removes_an_emptied_source() {
     let mut w = Win::new();
     w.tab("a");
-    let other = w.split(Orientation::Horizontal);
+    let other = w.split(Dock::Right);
     w.tab("b");
     assert_eq!(w.pane_titles(), [["a"], ["b"]]);
     let a = id(&w, "a");
@@ -671,7 +667,7 @@ fn move_tab_to_a_side_in_the_same_orientation_adds_a_sibling() {
     for t in ["a", "b", "c"] {
         w.tab(t);
     }
-    let right = w.split(Orientation::Horizontal);
+    let right = w.split(Dock::Right);
     assert_eq!(w.pane_titles(), [vec!["a", "b"], vec!["c"]]);
     let a = id(&w, "a");
     let r =
@@ -694,7 +690,7 @@ fn move_tab_to_a_side_in_the_other_orientation_wraps_the_target() {
     for t in ["a", "b", "c"] {
         w.tab(t);
     }
-    let right = w.split(Orientation::Horizontal);
+    let right = w.split(Dock::Right);
     let a = id(&w, "a");
     w.p.move_tab(a, Location::Pane(right), Dock::Top, None, 600)
         .unwrap();
@@ -828,7 +824,7 @@ fn the_snapshot_after_moves_restores_to_the_same_shape() {
     for t in ["a", "b", "c"] {
         w.tab(t);
     }
-    let right = w.split(Orientation::Horizontal);
+    let right = w.split(Dock::Right);
     let a = id(&w, "a");
     w.p.move_tab(a, Location::Pane(right), Dock::Top, None, 600)
         .unwrap();
@@ -859,4 +855,255 @@ fn the_snapshot_after_moves_restores_to_the_same_shape() {
         })
         .collect();
     assert_eq!(titles, w.pane_titles());
+}
+
+#[test]
+fn layout_lists_one_pane() {
+    let mut w = Win::new();
+    w.tab("t1");
+    w.tab("t2");
+    let l = w.p.layout();
+    assert_eq!(l.active, 0);
+    assert_eq!(l.shape_key, "h(0)");
+    assert_eq!(l.panes.len(), 1);
+    assert_eq!(l.panes[0].id, 0);
+    assert!(l.panes[0].main);
+    assert_eq!(l.panes[0].tabs, w.p.tabs(0).unwrap());
+    assert_eq!(l.panes[0].current, 1);
+    assert!(l.detached.is_empty());
+    assert_eq!(
+        l.tab_loc,
+        vec![
+            (w.names["t1"], LayoutLoc::Pane { pane: 0, index: 0 }),
+            (w.names["t2"], LayoutLoc::Pane { pane: 0, index: 1 }),
+        ]
+    );
+    assert_eq!(l.root, w.p.to_json()["root"]);
+    let j = l.to_json();
+    assert_eq!(j["panes"][0]["current"], 1);
+    assert_eq!(j["tab_loc"][1]["tab"], w.names["t2"]);
+    assert_eq!(j["tab_loc"][1]["index"], 1);
+    assert!(j["tab_loc"][1].get("pane").is_some());
+}
+
+#[test]
+fn layout_nested_splits_build_the_shape_key() {
+    let mut w = Win::new();
+    w.tab("t1");
+    w.tab("t2");
+    let right = w.split(Dock::Right);
+    w.tab("t3");
+    w.split(Dock::Bottom);
+    let below = w.p.active();
+    let l = w.p.layout();
+    assert_eq!(l.shape_key, format!("h(0,v({right},{below}))"));
+    assert_eq!(
+        l.panes.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![0, right, below]
+    );
+    assert_eq!(l.active, below);
+}
+
+#[test]
+fn layout_detached_window_and_its_tab_loc() {
+    let mut w = Win::new();
+    w.tab("t1");
+    let win = w.p.detach_tab(w.names["t1"]).unwrap();
+    let l = w.p.layout();
+    assert_eq!(l.detached.len(), 1);
+    assert_eq!(l.detached[0].id, win);
+    assert_eq!(l.detached[0].tabs, vec![w.names["t1"]]);
+    assert_eq!(l.detached[0].current, 0);
+    assert_eq!(
+        l.tab_loc,
+        vec![(
+            w.names["t1"],
+            LayoutLoc::Window {
+                window: win,
+                index: 0
+            }
+        )]
+    );
+}
+
+#[test]
+fn layout_tab_loc_covers_both_places() {
+    let mut w = Win::new();
+    w.tab("t1");
+    w.tab("t2");
+    w.split(Dock::Right);
+    let win = w.p.detach_tab(w.names["t2"]).unwrap();
+    let l = w.p.layout();
+    assert_eq!(
+        l.tab_loc,
+        vec![
+            (w.names["t1"], LayoutLoc::Pane { pane: 0, index: 0 }),
+            (
+                w.names["t2"],
+                LayoutLoc::Window {
+                    window: win,
+                    index: 0
+                }
+            ),
+        ]
+    );
+    // The split left no pane for the moved tab: the tree keeps one pane.
+    assert_eq!(l.panes.len(), 1);
+}
+
+#[test]
+fn layout_empty_pane_has_current_minus_one() {
+    let mut w = Win::new();
+    w.tab("only");
+    w.p.split(0, Dock::Right, false, 1000).unwrap();
+    let l = w.p.layout();
+    assert_eq!(l.panes.len(), 2);
+    assert_eq!(l.panes[0].current, 0);
+    assert_eq!(l.panes[1].current, -1);
+    let j = l.to_json();
+    assert_eq!(j["panes"][1]["current"], -1);
+}
+
+// --- splitting towards a side and moving a tab towards a neighbour (issue #12) ----------------
+
+#[test]
+fn split_towards_the_start_puts_the_new_pane_before() {
+    let mut w = Win::new();
+    w.tab("a");
+    w.tab("b");
+    let new = w.p.split(0, Dock::Left, true, 1000).unwrap();
+    assert_eq!(w.pane_titles(), [vec!["b"], vec!["a"]]);
+    assert_eq!(w.p.list_panes()[0], new);
+    let mut w = Win::new();
+    w.tab("a");
+    w.tab("b");
+    let new = w.p.split(0, Dock::Top, true, 1000).unwrap();
+    assert_eq!(w.p.list_panes()[0], new);
+    assert_eq!(w.p.to_json()["root"]["children"][0]["orientation"], "v");
+    assert_eq!(
+        w.p.split(0, Dock::Center, false, 1000),
+        Err(PaneError::BadDock)
+    );
+}
+
+#[test]
+fn neighbour_on_the_sides_of_a_one_by_two_layout() {
+    let mut p = Panes::new();
+    let b = p.split(0, Dock::Right, false, 1000).unwrap();
+    assert_eq!(p.neighbour(0, Dock::Right), Some(b));
+    assert_eq!(p.neighbour(b, Dock::Left), Some(0));
+    assert_eq!(p.neighbour(0, Dock::Left), None);
+    assert_eq!(p.neighbour(0, Dock::Top), None);
+    assert_eq!(p.neighbour(0, Dock::Bottom), None);
+    assert_eq!(p.neighbour(99, Dock::Left), None);
+    assert_eq!(p.neighbour(0, Dock::Center), None);
+}
+
+#[test]
+fn neighbour_on_the_sides_of_a_two_by_one_layout() {
+    let mut p = Panes::new();
+    let b = p.split(0, Dock::Bottom, false, 1000).unwrap();
+    assert_eq!(p.neighbour(0, Dock::Bottom), Some(b));
+    assert_eq!(p.neighbour(b, Dock::Top), Some(0));
+    assert_eq!(p.neighbour(0, Dock::Left), None);
+    assert_eq!(p.neighbour(b, Dock::Right), None);
+}
+
+#[test]
+fn neighbour_in_an_l_shape_prefers_the_longest_shared_edge_and_the_smaller_id() {
+    // 0 over 2 on the left, the full-height 1 on the right.
+    let mut p = Panes::new();
+    let right = p.split(0, Dock::Right, false, 1000).unwrap();
+    let below = p.split(0, Dock::Bottom, false, 1000).unwrap();
+    assert_eq!((right, below), (1, 2));
+    p.set_sizes(&[0], vec![70, 30]).unwrap();
+    assert_eq!(p.neighbour(0, Dock::Right), Some(right));
+    assert_eq!(p.neighbour(below, Dock::Right), Some(right));
+    // The right pane's left edge touches both left panes: the taller one wins.
+    assert_eq!(p.neighbour(right, Dock::Left), Some(0));
+    assert_eq!(p.neighbour(0, Dock::Bottom), Some(below));
+    assert_eq!(p.neighbour(below, Dock::Top), Some(0));
+    assert_eq!(p.neighbour(0, Dock::Top), None);
+    // Equal coverage: the smaller id.
+    p.set_sizes(&[0], vec![50, 50]).unwrap();
+    assert_eq!(p.neighbour(right, Dock::Left), Some(0));
+}
+
+#[test]
+fn neighbour_finds_a_pane_beside_a_nested_splitter() {
+    // 0 above a horizontal splitter of 1 and 2.
+    let mut p = Panes::new();
+    let lower = p.split(0, Dock::Bottom, false, 1000).unwrap();
+    let right = p.split(lower, Dock::Right, false, 1000).unwrap();
+    assert_eq!((lower, right), (1, 2));
+    assert_eq!(p.neighbour(0, Dock::Right), None);
+    assert_eq!(p.neighbour(1, Dock::Right), Some(2));
+    assert_eq!(p.neighbour(2, Dock::Left), Some(1));
+    assert_eq!(p.neighbour(1, Dock::Top), Some(0));
+    assert_eq!(p.neighbour(2, Dock::Top), Some(0));
+    // Both lower panes touch 0's bottom edge with half of it: the smaller id.
+    assert_eq!(p.neighbour(0, Dock::Bottom), Some(1));
+}
+
+#[test]
+fn move_tab_toward_goes_into_the_neighbouring_pane() {
+    let mut w = Win::new();
+    w.tab("a");
+    w.tab("b");
+    let right = w.split(Dock::Right);
+    assert_eq!(w.pane_titles(), [vec!["a"], vec!["b"]]);
+    let b = id(&w, "b");
+    let r = w.p.move_tab_toward(b, Dock::Left, 1000).unwrap();
+    assert_eq!(r, Location::Pane(0));
+    assert_eq!(w.pane_titles(), [vec!["a", "b"]]);
+    assert_eq!(w.p.list_panes(), [0]);
+    assert_eq!(w.p.active(), 0);
+    assert_eq!(w.p.current(0).unwrap(), Some(1));
+    assert_ne!(right, 0);
+}
+
+#[test]
+fn move_tab_toward_the_edge_splits_the_pane_with_the_tab_in_the_new_half() {
+    let mut w = Win::new();
+    w.tab("a");
+    w.tab("b");
+    let b = id(&w, "b");
+    let r = w.p.move_tab_toward(b, Dock::Bottom, 800).unwrap();
+    let new = pane_of(r);
+    assert_eq!(w.pane_titles(), [vec!["a"], vec!["b"]]);
+    assert_eq!(w.p.active(), new);
+    let j = w.p.to_json();
+    assert_eq!(j["root"]["children"][0]["orientation"], "v");
+    assert_eq!(j["root"]["children"][0]["children"][1]["tabs"][0], b);
+}
+
+#[test]
+fn move_tab_toward_the_edge_with_one_tab_changes_nothing() {
+    let mut w = Win::new();
+    let a = w.tab("a");
+    assert_eq!(
+        w.p.move_tab_toward(a, Dock::Left, 800),
+        Ok(Location::Pane(0))
+    );
+    assert_eq!(w.p.list_panes(), [0]);
+    assert_eq!(w.p.current(0).unwrap(), Some(0));
+    assert_eq!(
+        w.p.move_tab_toward(a, Dock::Center, 800),
+        Err(PaneError::BadDock)
+    );
+}
+
+#[test]
+fn move_tab_toward_leaves_a_detached_window_tab_in_its_window() {
+    let mut w = Win::new();
+    w.tab("a");
+    w.tab("b");
+    let b = id(&w, "b");
+    let win = w.p.detach_tab(b).unwrap();
+    assert_eq!(
+        w.p.move_tab_toward(b, Dock::Left, 800),
+        Ok(Location::Window(win))
+    );
+    assert_eq!(w.p.windows(), [win]);
+    assert_eq!(w.p.list_panes(), [0]);
 }

@@ -86,7 +86,7 @@ Window {
         const d = Object.assign({}, draft);
         d[id] = keys;
         draft = d;
-        conflicts = JSON.parse(controller.shortcutConflicts(JSON.stringify(draft)));
+        conflicts = controller.shortcutConflicts(JSON.stringify(draft));
         refresh();
     }
 
@@ -101,7 +101,7 @@ Window {
         recordingFor = "";
         if (seq === "Esc" || id === "")
             return;
-        const p = JSON.parse(controller.shortcutProblem(seq));
+        const p = controller.shortcutProblem(seq);
         if (p.error !== "") {
             problem = { seq, error: p.error };
             return;
@@ -145,7 +145,7 @@ Window {
                 d[r.id] = r.defaults.slice();
         }
         draft = d;
-        conflicts = JSON.parse(controller.shortcutConflicts(JSON.stringify(draft)));
+        conflicts = controller.shortcutConflicts(JSON.stringify(draft));
         problem = null;
         refresh();
     }
@@ -408,7 +408,7 @@ Window {
                 d[r.id] = r.keys.slice();
         }
         draft = d;
-        conflicts = JSON.parse(controller.shortcutConflicts(JSON.stringify(draft)));
+        conflicts = controller.shortcutConflicts(JSON.stringify(draft));
         refresh();
     }
 

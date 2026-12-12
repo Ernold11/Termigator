@@ -12,6 +12,12 @@ Item {
     property int waited: 0
     property var demo: []
 
+    // A step that throws ends the check (instead of running it again on every tick).
+    function threw(why) {
+        console.error("showcase check: FAILED: " + why);
+        Qt.exit(1);
+    }
+
     function arg(name, fallback) {
         return Qt.application.arguments.filter(a => a.startsWith(name + "=")).map(a => a.slice(name.length + 1))[0] || fallback;
     }
@@ -54,7 +60,7 @@ Item {
             if (!session())
                 return false;
             session().ext.sendText("clear; ls -C --color=always ~/projects; echo; git --no-pager -C ~/projects/web-api log --graph --oneline --color=always\n");
-            shell.panesArea.split(false);
+            shell.panesArea.split("right");
         },
         () => {
             if (shell.panesArea.paneCount !== 2)
@@ -90,7 +96,14 @@ Item {
         repeat: true
         running: true
         onTriggered: {
-            if (check.steps[check.step]() !== false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.threw("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== false) {
                 check.step++;
                 check.waited = 0;
             }

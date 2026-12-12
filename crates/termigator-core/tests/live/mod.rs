@@ -5,6 +5,7 @@
 //! container has every package) a missing program fails the test instead, so a broken image
 //! cannot turn the live suite into silent skips.
 #![allow(dead_code)] // each test binary uses its own subset
+#![allow(clippy::disallowed_methods)]
 
 use std::{
     ffi::OsString,

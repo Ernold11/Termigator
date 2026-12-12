@@ -27,7 +27,7 @@ fn shell(script: &str, home: &std::path::Path) -> Shell {
         ("HOME".into(), home.as_os_str().to_owned()),
     ]
     .into();
-    Shell::spawn(&["sh".into(), "-c".into(), script.into()], env).unwrap()
+    Shell::spawn(&["sh".into(), "-c".into(), script.into()], env, None).unwrap()
 }
 
 fn run(sh: &Shell, script: &str, stdin: Option<&[u8]>) -> termigator_core::remote::as_user::Reply {
@@ -191,6 +191,7 @@ fn through_a_terminal() {
             "/dev/null".into(),
         ],
         env,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -315,6 +316,7 @@ fn old_directories_are_cleaned_up() {
     let sh = Shell::spawn(
         &["sh".into(), "-c".into(), "printf 'func$ '; exec sh".into()],
         env,
+        None,
     )
     .unwrap();
     assert!(matches!(sh.settle(), Step::Ready(_)));
@@ -325,5 +327,207 @@ fn old_directories_are_cleaned_up() {
     fs::remove_dir_all(&mine).unwrap();
     assert_eq!(run(&sh, "echo still", None).stdout, b"still\n");
     sh.stop();
+    let _ = fs::remove_dir_all(&h);
+}
+
+// ---- Stage 2.1g: the shell's process under the Supervisor -----------------------------------
+
+use std::sync::mpsc::Receiver;
+use termigator_core::{
+    config::doc,
+    proc::supervisor::{Observed, SshClass, SupEvent, Supervised, Supervisor},
+};
+
+fn drain(rx: &Receiver<SupEvent>) -> Vec<SupEvent> {
+    rx.try_iter().collect()
+}
+
+/// A shell whose process is tracked by a fresh [`Supervisor`]; the receiver returns every
+/// event the shell reported so far.
+fn supervised(script: &str, home: &std::path::Path) -> (Shell, Receiver<SupEvent>) {
+    let sup = Supervisor::new();
+    let rx = sup.take_receiver().expect("one receiver");
+    let attempt = sup
+        .begin(SshClass::ControlPersist)
+        .expect("not shutting down");
+    let env: BTreeMap<OsString, OsString> = [
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("HOME".into(), home.as_os_str().to_owned()),
+    ]
+    .into();
+    let shell = Shell::spawn(
+        &["sh".into(), "-c".into(), script.into()],
+        env,
+        Some(Supervised {
+            supervisor: std::sync::Arc::new(sup),
+            attempt,
+            observed: Observed::ControlPersistForeground,
+        }),
+    )
+    .expect("spawn");
+    (shell, rx)
+}
+
+/// (1) A spawn reports `AttemptSpawned` with the process's pid; stopping the live shell
+/// signals `AttemptCancelled` first and then reports the one real `AttemptExited` from
+/// the reap.
+#[test]
+fn spawn_reports_and_a_live_stop_cancels_then_exits() {
+    let h = home("sup-live");
+    let (sh, rx) = supervised("printf 'func$ '; exec sh", &h);
+    let reported = drain(&rx);
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(
+        matches!(
+            reported.first(),
+            Some(SupEvent::AttemptSpawned {
+                observed_process_pid: Some(_),
+                ..
+            })
+        ),
+        "{reported:?}"
+    );
+    sh.stop();
+    let reported = drain(&rx);
+    let kinds = reported.iter().map(kind_of).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec!["cancelled", "exited"],
+        "cancel is the signal, the exit comes from the reap: {reported:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// (2) A shell that ended on its own, then stopped: the real `AttemptExited` and no
+/// `AttemptCancelled` — the process was not alive at entry.
+#[test]
+fn a_self_ended_shell_reports_only_the_exit() {
+    let h = home("sup-gone");
+    let (sh, rx) = supervised("exit 0", &h);
+    for _ in 0..100 {
+        if sh.is_dead() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(sh.is_dead(), "the shell did not end on its own");
+    sh.stop();
+    let reported = drain(&rx);
+    let kinds = reported.iter().map(kind_of).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec!["spawned", "exited"],
+        "no cancel for a process that was not alive: {reported:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// (3) `stop()` twice plus the `Drop` still report exactly one `AttemptExited`.
+#[test]
+fn repeated_stops_report_one_exit() {
+    let h = home("sup-twice");
+    let (sh, rx) = supervised("printf 'func$ '; exec sh", &h);
+    sh.stop();
+    sh.stop();
+    drop(sh);
+    let reported = drain(&rx);
+    let exits = reported
+        .iter()
+        .filter(|e| matches!(e, SupEvent::AttemptExited { .. }))
+        .count();
+    assert_eq!(exits, 1, "exactly once: {reported:?}");
+    assert!(
+        !reported
+            .iter()
+            .any(|e| matches!(e, SupEvent::AttemptSpawnFailed { .. })),
+        "{reported:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// (4) A program that cannot start reports `AttemptSpawnFailed`, not a spawn.
+#[test]
+fn a_failed_start_reports_spawn_failed() {
+    let h = home("sup-fail");
+    let sup = Supervisor::new();
+    let rx = sup.take_receiver().expect("one receiver");
+    let attempt = sup
+        .begin(SshClass::ControlPersist)
+        .expect("not shutting down");
+    let e = Shell::spawn(
+        &["/nonexistent/termigator-as-user-nope".into()],
+        BTreeMap::new(),
+        Some(Supervised {
+            supervisor: std::sync::Arc::new(sup),
+            attempt,
+            observed: Observed::ControlPersistForeground,
+        }),
+    )
+    .expect_err("missing binary");
+    assert!(e.contains("Could not start"), "{e}");
+    let reported = drain(&rx);
+    let kinds = reported.iter().map(kind_of).collect::<Vec<_>>();
+    assert_eq!(kinds, vec!["spawn_failed"], "{reported:?}");
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// (5) `stop_all()` empties the registry (a registered shell is no longer active) and
+/// synchronously reports the shells' real exits to the Supervisor (U5).
+#[test]
+fn stop_all_empties_the_registry_and_reports_the_exits() {
+    let h = home("sup-all");
+    let conn =
+        doc::load("{host: h.invalid, files_switch_command: 'sudo su - func'}").expect("yaml");
+    let (sh, rx) = supervised("printf 'func$ '; exec sh", &h);
+    termigator_core::remote::as_user::register(&conn, std::sync::Arc::new(sh));
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_some(),
+        "the registered shell is active"
+    );
+    termigator_core::remote::as_user::stop_all();
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_none(),
+        "ACTIVE is emptied by stop_all()"
+    );
+    let reported = drain(&rx);
+    let kinds = reported.iter().map(kind_of).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec!["spawned", "cancelled", "exited"],
+        "stop_all stops the live shells: {reported:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+fn kind_of(event: &SupEvent) -> &'static str {
+    match event {
+        SupEvent::AttemptSpawned { .. } => "spawned",
+        SupEvent::AttemptSpawnFailed { .. } => "spawn_failed",
+        SupEvent::AttemptCancelled { .. } => "cancelled",
+        SupEvent::AttemptWithdrawn { .. } => "withdrawn",
+        SupEvent::AttemptExited { .. } => "exited",
+        SupEvent::AttemptUnresolved { .. } => "unresolved",
+    }
+}
+
+/// (6) A shell stopped in the background (`stop`, the panel's Stop) is still ended when the
+/// app quits right after: `stop_all()` waits for the stopping thread, so the shell's exit is
+/// reported before it returns (E2E found the `ssh -tt` outliving the app otherwise).
+#[test]
+fn stop_all_waits_for_a_shell_being_stopped() {
+    let h = home("sup-stopping");
+    let conn =
+        doc::load("{host: h2.invalid, files_switch_command: 'sudo su - pfunc'}").expect("yaml");
+    // Ignores EOF on stdin (like `ssh -tt`): only the kill after the grace period ends it.
+    let (sh, rx) = supervised("trap '' HUP; while :; do sleep 1; done", &h);
+    termigator_core::remote::as_user::register(&conn, std::sync::Arc::new(sh));
+    termigator_core::remote::as_user::stop(&conn);
+    termigator_core::remote::as_user::stop_all();
+    let kinds = drain(&rx).iter().map(kind_of).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec!["spawned", "cancelled", "exited"],
+        "the stop finished before stop_all returned"
+    );
     let _ = fs::remove_dir_all(&h);
 }

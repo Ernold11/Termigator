@@ -35,6 +35,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 use crate::{
     config::{doc::Value, model::value_str},
+    proc::supervisor::Supervised,
     remote::listing::host_key,
     vault::Secret,
 };
@@ -108,6 +109,10 @@ pub struct Shell {
     one_at_a_time: Mutex<()>,
     dead: AtomicBool,
     user: Mutex<String>,
+    /// The supervisor attempt of the shell's process (U2), consumed by the one real
+    /// `exited` report: a cancel is a signal and never consumes it, and a repeated
+    /// `stop()` (it runs again through `Drop`) finds nothing to report.
+    sup: Mutex<Option<Supervised>>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -116,16 +121,55 @@ impl std::fmt::Debug for Shell {
     }
 }
 
+/// The spawned process's pid: a Unix `Child::id()`, a Windows `Pty::pid()`.
+fn pid_of(child: &Proc) -> u32 {
+    #[cfg(unix)]
+    {
+        child.id()
+    }
+    #[cfg(windows)]
+    {
+        child.pid()
+    }
+}
+
 impl Shell {
     /// Starts `argv` (the `ssh -tt … '<switch command>'` of [`crate::remote::listing::RemoteOps::as_user_argv`];
-    /// tests pass a stand-in) with exactly `env`. Then call [`Shell::settle`].
-    pub fn spawn(argv: &[OsString], mut env: BTreeMap<OsString, OsString>) -> Result<Self, String> {
+    /// tests pass a stand-in) with exactly `env`. When `sup` is given, the process is tracked
+    /// by the [`Supervisor`]: a failed start reports `spawn_failed`, a started one
+    /// `spawned` (the process's real pid), and `stop()` reports `cancelled` for a process
+    /// still alive at entry and the one real `exited` from its reap. Then call
+    /// [`Shell::settle`].
+    pub fn spawn(
+        argv: &[OsString],
+        mut env: BTreeMap<OsString, OsString>,
+        sup: Option<Supervised>,
+    ) -> Result<Self, String> {
+        // The key is drawn before the process exists: the only reportable failure is the
+        // start itself, and nothing is ever left running without a Shell over it.
+        let mut raw = [0u8; 8];
+        getrandom::fill(&mut raw).map_err(|e| format!("No system randomness: {e}"))?;
         let io = Arc::new(Io::default());
         let started = start(argv, &env, &io);
         crate::vault::wipe_env(&mut env);
-        let (child, stdin) = started?;
-        let mut raw = [0u8; 8];
-        getrandom::fill(&mut raw).map_err(|e| format!("No system randomness: {e}"))?;
+        let (child, stdin) = match started {
+            Ok(started) => {
+                if let Some(sup) = &sup {
+                    sup.supervisor.spawned(
+                        sup.attempt,
+                        Some(pid_of(&lock(&started.0))),
+                        sup.observed,
+                    );
+                }
+                started
+            }
+            Err(e) => {
+                if let Some(sup) = &sup {
+                    sup.supervisor.spawn_failed(sup.attempt);
+                }
+                return Err(e);
+            }
+        };
         let key = format!(
             "TG{}",
             raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -139,6 +183,7 @@ impl Shell {
             one_at_a_time: Mutex::new(()),
             dead: AtomicBool::new(false),
             user: Mutex::new(String::new()),
+            sup: Mutex::new(sup),
         })
     }
 
@@ -407,9 +452,48 @@ impl Shell {
         }
     }
 
+    /// The process is still alive at `stop()`'s entry: a cancel is a signal, never an
+    /// exit (cancel ≠ exit). [`Supervisor::cancelled`] is one-shot, so a repeated
+    /// `stop()` (it runs again through `Drop`) does not double-report.
+    fn cancelled(&self) {
+        if let Some(sup) = lock(&self.sup).as_ref() {
+            sup.supervisor.cancelled(sup.attempt);
+        }
+    }
+
+    /// The real reap — [`Shell::stop`]'s `try_wait` or `wait` outcome — resolves the
+    /// attempt exactly once: the tracked [`Supervised`] is consumed by the first
+    /// report, and the exit code follows the runner's rule (`code()`, else
+    /// `-exit_signal`, else `-1`). A failed wait reports nothing (the attempt stays
+    /// open for the shutdown sweep).
+    fn exited(&self, status: &std::process::ExitStatus) {
+        let Some(sup) = lock(&self.sup).take() else {
+            return;
+        };
+        let rc = status
+            .code()
+            .or_else(|| crate::platform::exit_signal(status).map(|n| -n))
+            .unwrap_or(-1);
+        sup.supervisor.exited(sup.attempt, rc);
+    }
+
     /// Ends the shell (its temporary directory goes with it).
     pub fn stop(&self) {
         self.dead.store(true, Ordering::SeqCst);
+        // The first reap decides what the entry sees: a process still alive is a
+        // cancel — a signal, reported before stdin closes and before the kill
+        // (cancel ≠ exit) — while an already-reaped one is the real end, exactly
+        // once (a repeated `stop()` finds no child to ask and reports nothing).
+        match lock(&self.child).try_wait() {
+            Ok(None) => self.cancelled(),
+            Ok(Some(status)) => {
+                self.exited(&status);
+                return;
+            }
+            // Not askable: nothing to report (the sweep resolves it), but the shell is
+            // still ended below as before — never leave an `ssh -tt` running.
+            Err(_) => {}
+        }
         // EOF: sh exits and its EXIT trap cleans up. A ConPTY passes no EOF on, so a ready shell
         // is told to exit (never while a password is asked: it would be the answer).
         if cfg!(windows) && !lock(&self.user).is_empty() {
@@ -418,13 +502,24 @@ impl Shell {
         drop(lock(&self.stdin).take());
         let mut child = lock(&self.child);
         for _ in 0..20 {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return;
+            match child.try_wait() {
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                // Reaped here: the one real exit report.
+                Ok(Some(status)) => {
+                    self.exited(&status);
+                    return;
+                }
+                // The child cannot be asked about: not a confirmed reap, nothing to
+                // report — the attempt stays open for the shutdown sweep.
+                Err(_) => return,
             }
-            thread::sleep(Duration::from_millis(50));
         }
         let _ = child.kill();
-        let _ = child.wait();
+        // The kill's reap is the real end, exactly once. A failed wait reports
+        // nothing: the attempt stays open for the shutdown sweep.
+        if let Ok(status) = child.wait() {
+            self.exited(&status);
+        }
     }
 }
 
@@ -454,11 +549,23 @@ fn start(
     let spawned = c.spawn();
     drop(c);
     let mut child = spawned.map_err(|e| format!("Could not start {program:?}: {e}"))?;
-    if let Some(r) = child.stdout.take() {
-        pump(r, Arc::clone(io), None);
+    if let Some(r) = child.stdout.take()
+        && let Err(e) = pump(r, Arc::clone(io), None)
+    {
+        // Nothing may keep running after a failed start (P4-5); Shell::spawn turns
+        // the Err into the supervisor's `spawn_failed`.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
     }
-    if let Some(r) = child.stderr.take() {
-        pump(r, Arc::clone(io), None);
+    if let Some(r) = child.stderr.take()
+        && let Err(e) = pump(r, Arc::clone(io), None)
+    {
+        // Nothing may keep running after a failed start (P4-5); Shell::spawn turns
+        // the Err into the supervisor's `spawn_failed`.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
     }
     let stdin: Input = Arc::new(Mutex::new(
         child
@@ -493,55 +600,81 @@ fn start(
     let mut pty = spawned.map_err(|e| e.to_string())?;
     let (reader, writer) = pty.take_streams().map_err(|e| e.to_string())?;
     let stdin: Input = Arc::new(Mutex::new(Some(writer)));
-    pump(reader, Arc::clone(io), Some(Arc::clone(&stdin)));
+    if let Err(e) = pump(reader, Arc::clone(io), Some(Arc::clone(&stdin))) {
+        // Nothing may keep running after a failed start (P4-5); Shell::spawn turns the
+        // Err into the supervisor's `spawn_failed`.
+        let _ = pty.kill();
+        let _ = pty.wait();
+        return Err(e);
+    }
     let child = Arc::new(Mutex::new(pty));
     let (watched, io) = (Arc::clone(&child), Arc::clone(io));
-    thread::spawn(move || {
-        while matches!(lock(&watched).try_wait(), Ok(None)) {
-            thread::sleep(Duration::from_millis(200));
-        }
-        thread::sleep(Duration::from_millis(300)); // output still in flight
-        let mut b = lock(&io.buf);
-        b.ended = 2;
-        io.cv.notify_all();
-    });
+    if let Err(e) = thread::Builder::new()
+        .name("termigator-shell-watch".to_owned())
+        .spawn(move || {
+            while matches!(lock(&watched).try_wait(), Ok(None)) {
+                thread::sleep(Duration::from_millis(200));
+            }
+            thread::sleep(Duration::from_millis(300)); // output still in flight
+            let mut b = lock(&io.buf);
+            b.ended = 2;
+            io.cv.notify_all();
+        })
+    {
+        // The ConPTY child would never be reported as ended without this thread: stop it
+        // (the pump thread then sees EOF) and fail the start (P4-5); Shell::spawn turns
+        // the Err into the supervisor's `spawn_failed`.
+        let mut pty = lock(&child);
+        let _ = pty.kill();
+        let _ = pty.wait();
+        return Err(format!("Could not start a thread: {e}"));
+    }
     Ok((child, stdin))
 }
 
 /// Reads `r` into `io`. With `terminal` (a ConPTY's output) escape sequences are dropped and
-/// cursor position queries answered there.
-fn pump<R: Read + Send + 'static>(mut r: R, io: Arc<Io>, terminal: Option<Input>) {
-    thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        let mut vt = Vt::default();
-        loop {
-            let n = r.read(&mut buf).unwrap_or(0);
-            if n == 0 {
-                let mut b = lock(&io.buf);
-                b.ended += 1;
-                io.cv.notify_all();
-                return;
-            }
-            let text = match &terminal {
-                None => buf[..n].to_vec(),
-                Some(input) => {
-                    let (text, queries) = vt.feed(&buf[..n]);
-                    if queries > 0
-                        && let Some(w) = lock(input).as_mut()
-                    {
-                        // "row 1, column 1": the ConPTY stops the child until a host answers.
-                        let _ = w.write_all(&b"\x1b[1;1R".repeat(queries));
-                        let _ = w.flush();
-                    }
-                    text
+/// cursor position queries answered there. `Err` when the pump thread cannot start: the
+/// caller stops what was started and fails the start (P4-5).
+fn pump<R: Read + Send + 'static>(
+    mut r: R,
+    io: Arc<Io>,
+    terminal: Option<Input>,
+) -> Result<(), String> {
+    thread::Builder::new()
+        .name("termigator-shell-pump".to_owned())
+        .spawn(move || {
+            let mut buf = [0u8; 16384];
+            let mut vt = Vt::default();
+            loop {
+                let n = r.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    let mut b = lock(&io.buf);
+                    b.ended += 1;
+                    io.cv.notify_all();
+                    return;
                 }
-            };
-            let mut b = lock(&io.buf);
-            b.data.extend_from_slice(&text);
-            b.last = Some(Instant::now());
-            io.cv.notify_all();
-        }
-    });
+                let text = match &terminal {
+                    None => buf[..n].to_vec(),
+                    Some(input) => {
+                        let (text, queries) = vt.feed(&buf[..n]);
+                        if queries > 0
+                            && let Some(w) = lock(input).as_mut()
+                        {
+                            // "row 1, column 1": the ConPTY stops the child until a host answers.
+                            let _ = w.write_all(&b"\x1b[1;1R".repeat(queries));
+                            let _ = w.flush();
+                        }
+                        text
+                    }
+                };
+                let mut b = lock(&io.buf);
+                b.data.extend_from_slice(&text);
+                b.last = Some(Instant::now());
+                io.cv.notify_all();
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("Could not start a thread: {e}"))
 }
 
 /// Terminal output → plain text, across chunks: CSI, OSC and other escape sequences are
@@ -802,8 +935,18 @@ pub fn switch_command(conn: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Shells by connection and switch command, shared by the Files panels and the transfer queue.
-static ACTIVE: Mutex<Vec<(String, Arc<Shell>)>> = Mutex::new(Vec::new());
+/// Shells by connection and switch command, shared by the Files panels and the transfer queue,
+/// and the threads still ending stopped ones ([`stop_all`] waits for those at exit: a thread
+/// cut off by the process end would leave its `ssh -tt` running).
+struct Registry {
+    active: Vec<(String, Arc<Shell>)>,
+    stopping: Vec<thread::JoinHandle<()>>,
+}
+
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    active: Vec::new(),
+    stopping: Vec::new(),
+});
 
 fn key_of(conn: &Value) -> Option<String> {
     switch_command(conn).map(|c| format!("{}\n{c}", host_key(conn)))
@@ -812,9 +955,10 @@ fn key_of(conn: &Value) -> Option<String> {
 /// The running shell for `conn`, if one is set up and alive.
 pub fn active(conn: &Value) -> Option<Arc<Shell>> {
     let key = key_of(conn)?;
-    let mut all = lock(&ACTIVE);
-    all.retain(|(_, s)| !s.is_dead());
-    all.iter()
+    let mut reg = lock(&REGISTRY);
+    reg.active.retain(|(_, s)| !s.is_dead());
+    reg.active
+        .iter()
         .find(|(k, _)| *k == key)
         .map(|(_, s)| Arc::clone(s))
 }
@@ -822,24 +966,65 @@ pub fn active(conn: &Value) -> Option<Arc<Shell>> {
 /// Makes `shell` the one for `conn` (replacing an older one).
 pub fn register(conn: &Value, shell: Arc<Shell>) {
     let Some(key) = key_of(conn) else { return };
-    let mut all = lock(&ACTIVE);
-    all.retain(|(k, _)| *k != key);
-    all.push((key, shell));
+    let mut reg = lock(&REGISTRY);
+    reg.active.retain(|(k, _)| *k != key);
+    reg.active.push((key, shell));
 }
 
-/// Forgets the shell for `conn` now and ends it in the background (that may take a moment).
+/// Ends `shell` on a thread of its own (that may take a moment); [`stop_all`] waits for it.
+/// Inline when no thread can start: the shell must end either way.
+pub fn stop_in_background(shell: Arc<Shell>) {
+    let spawned = thread::Builder::new()
+        .name("termigator-as-user-stop".to_owned())
+        .spawn({
+            let shell = Arc::clone(&shell);
+            move || shell.stop()
+        });
+    match spawned {
+        Ok(handle) => {
+            let mut reg = lock(&REGISTRY);
+            reg.stopping.retain(|h| !h.is_finished());
+            reg.stopping.push(handle);
+        }
+        Err(_) => shell.stop(),
+    }
+}
+
+/// Forgets the shell for `conn` now and ends it in the background.
 pub fn stop(conn: &Value) {
     let Some(key) = key_of(conn) else { return };
     let gone: Vec<_> = {
-        let mut all = lock(&ACTIVE);
-        let (gone, kept) = std::mem::take(&mut *all)
+        let mut reg = lock(&REGISTRY);
+        let (gone, kept) = std::mem::take(&mut reg.active)
             .into_iter()
             .partition(|(k, _)| *k == key);
-        *all = kept;
+        reg.active = kept;
         gone
     };
     for (_, s) in gone {
-        thread::spawn(move || s.stop());
+        stop_in_background(s);
+    }
+}
+
+/// Ends every active shell, synchronously, and waits for the ones still being stopped
+/// (U5): the application is closing, so each shell reports its real `exited` to the
+/// Supervisor here instead of the shutdown sweep's `AttemptUnresolved`, and no `ssh -tt`
+/// outlives the app. Called after the gate registry's shutdown and before
+/// [`crate::proc::supervisor::Supervisor::shutdown`]. The cost is at most ~1 s per shell
+/// that does not react to EOF.
+pub fn stop_all() {
+    let (active, stopping) = {
+        let mut reg = lock(&REGISTRY);
+        (
+            std::mem::take(&mut reg.active),
+            std::mem::take(&mut reg.stopping),
+        )
+    };
+    for (_, s) in active {
+        s.stop();
+    }
+    for h in stopping {
+        let _ = h.join();
     }
 }
 

@@ -264,3 +264,41 @@ fn sync_falls_back_to_a_plain_dump_when_it_cannot_edit_faithfully() {
     // Not a mapping at all: plain dump.
     assert_eq!(update_preserving_comments("- a\n", &target), dump(&target));
 }
+
+// ---- refusals documented in the module header --------------------------------------------
+
+#[test]
+fn a_recursive_alias_is_refused() {
+    let err = load("a: &a [*a]\n").expect_err("a self-referential alias");
+    assert!(err.to_string().contains("recursive alias"), "{err}");
+}
+
+#[test]
+fn nesting_deeper_than_the_limit_is_refused() {
+    let mut text = String::new();
+    for i in 0..=200 {
+        text.push_str(&"  ".repeat(i));
+        text.push_str("k:\n");
+    }
+    let err = load(&text).expect_err("deeper than 200 levels");
+    assert!(err.to_string().contains("nesting is deeper than"), "{err}");
+}
+
+#[test]
+fn an_explicit_collection_tag_must_match_the_node() {
+    assert!(load("!!map [1, 2]\n").is_err(), "map tag on a sequence");
+    assert!(load("!!seq {a: 1}\n").is_err(), "seq tag on a mapping");
+    assert_eq!(
+        load("!!seq [1]\n").expect("matching tag"),
+        Value::Seq(vec![Value::Int(1)])
+    );
+}
+
+#[test]
+fn a_merge_list_may_only_hold_mappings() {
+    let err = load("<<: [[1]]\n").expect_err("a sequence inside the merge list");
+    assert!(
+        err.to_string().contains("expected a mapping for merging"),
+        "{err}"
+    );
+}

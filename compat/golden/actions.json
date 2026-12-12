@@ -329,7 +329,7 @@
        "kind": "action"
       },
       {
-       "text": "F&ull screen",
+       "text": "&Full screen",
        "keys": [
         "Ctrl+Shift+F11",
         "F11"
@@ -378,13 +378,29 @@
        "kind": "separator"
       },
       {
+       "text": "Split &left",
+       "keys": [],
+       "checkable": false,
+       "tip": "Split the active pane into left and right halves, the new pane on the left",
+       "display_only": false,
+       "kind": "action"
+      },
+      {
        "text": "Split &right",
        "keys": [
         "Ctrl+(",
         "Ctrl+Shift+E"
        ],
        "checkable": false,
-       "tip": "Split the active pane into left and right halves",
+       "tip": "Split the active pane into left and right halves, the new pane on the right",
+       "display_only": false,
+       "kind": "action"
+      },
+      {
+       "text": "Split &up",
+       "keys": [],
+       "checkable": false,
+       "tip": "Split the active pane into top and bottom halves, the new pane on top",
        "display_only": false,
        "kind": "action"
       },
@@ -395,9 +411,65 @@
         "Ctrl+Shift+D"
        ],
        "checkable": false,
-       "tip": "Split the active pane into top and bottom halves",
+       "tip": "Split the active pane into top and bottom halves, the new pane below",
        "display_only": false,
        "kind": "action"
+      },
+      {
+       "kind": "separator"
+      },
+      {
+       "text": "Mov&e tab",
+       "keys": [],
+       "checkable": false,
+       "tip": "",
+       "display_only": false,
+       "kind": "submenu",
+       "items": [
+        {
+         "text": "&Left",
+         "keys": [
+          "Ctrl+Shift+Left"
+         ],
+         "checkable": false,
+         "tip": "Move the current tab to the pane on the left, or split at the edge of the area",
+         "display_only": false,
+         "kind": "action"
+        },
+        {
+         "text": "&Right",
+         "keys": [
+          "Ctrl+Shift+Right"
+         ],
+         "checkable": false,
+         "tip": "Move the current tab to the pane on the right, or split at the edge of the area",
+         "display_only": false,
+         "kind": "action"
+        },
+        {
+         "text": "&Up",
+         "keys": [
+          "Ctrl+Shift+Up"
+         ],
+         "checkable": false,
+         "tip": "Move the current tab to the pane above, or split at the edge of the area",
+         "display_only": false,
+         "kind": "action"
+        },
+        {
+         "text": "&Down",
+         "keys": [
+          "Ctrl+Shift+Down"
+         ],
+         "checkable": false,
+         "tip": "Move the current tab to the pane below, or split at the edge of the area",
+         "display_only": false,
+         "kind": "action"
+        }
+       ]
+      },
+      {
+       "kind": "separator"
       },
       {
        "text": "Close &pane",
@@ -910,6 +982,26 @@
      "View",
      "Previous tab",
      "Ctrl+Shift+Tab, Ctrl+PgUp"
+    ],
+    [
+     "View › Move tab",
+     "Left",
+     "Ctrl+Shift+Left"
+    ],
+    [
+     "View › Move tab",
+     "Right",
+     "Ctrl+Shift+Right"
+    ],
+    [
+     "View › Move tab",
+     "Up",
+     "Ctrl+Shift+Up"
+    ],
+    [
+     "View › Move tab",
+     "Down",
+     "Ctrl+Shift+Down"
     ],
     [
      "Session",

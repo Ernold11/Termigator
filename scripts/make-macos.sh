@@ -50,7 +50,8 @@ log "bundle $app"
 rm -rf "$stage"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/PlugIns"
 cp "$bin" "$app/Contents/MacOS/termigator"
-sed "s/@VERSION@/$version/g" "$repo/packaging/macos/Info.plist" >"$app/Contents/Info.plist"
+# CFBundleVersion takes numbers only: a pre-release 0.10.0-beta.1 is bundle version 0.10.0.
+sed -e "s/@VERSION@/$version/g" -e "s/@BUNDLE_VERSION@/${version%%-*}/g" "$repo/packaging/macos/Info.plist" >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 iconset="$out/termigator.iconset"

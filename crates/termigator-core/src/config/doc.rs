@@ -187,6 +187,43 @@ impl Value {
     }
 }
 
+/// `cfg[path[0]][path[1]]… = value`, creating (or replacing non-mapping) sections on the way.
+pub fn set_in(cfg: &mut Value, path: &[&str], value: Value) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut node = cfg;
+    for name in parents {
+        node = map_entry(node, name);
+        if !matches!(node, Value::Map(_)) {
+            *node = Value::Map(Vec::new());
+        }
+    }
+    *map_entry(node, last) = value;
+}
+
+/// The slot for `name` in the mapping `node` (inserted as `None` when missing); `node` becomes a
+/// mapping if it is not one.
+fn map_entry<'a>(node: &'a mut Value, name: &str) -> &'a mut Value {
+    if !matches!(node, Value::Map(_)) {
+        *node = Value::Map(Vec::new());
+    }
+    let Value::Map(pairs) = node else {
+        unreachable!("made a mapping just above");
+    };
+    let pos = match pairs
+        .iter()
+        .position(|(k, _)| *k == Value::Str(name.to_owned()))
+    {
+        Some(pos) => pos,
+        None => {
+            pairs.push((Value::Str(name.to_owned()), Value::Null));
+            pairs.len() - 1
+        }
+    };
+    &mut pairs[pos].1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

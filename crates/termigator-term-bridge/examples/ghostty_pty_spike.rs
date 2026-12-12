@@ -10,6 +10,7 @@
 //! Unix only: it clones the master descriptor and writes through `Pty::write`, which has no
 //! Windows counterpart (feed mode does the I/O through the streams instead).
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+#![allow(clippy::disallowed_methods)] // an example: thread exhaustion is not its subject
 
 use std::{
     collections::BTreeMap,

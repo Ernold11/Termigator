@@ -285,6 +285,12 @@ fn spec_alternatives_are_present() {
         keys("view.split_down"),
         Some(vec!["Ctrl+)", "Ctrl+Shift+D"])
     );
+    assert_eq!(keys("view.split_left"), Some(vec![]));
+    assert_eq!(keys("view.split_up"), Some(vec![]));
+    assert_eq!(keys("view.move_tab_left"), Some(vec!["Ctrl+Shift+Left"]));
+    assert_eq!(keys("view.move_tab_right"), Some(vec!["Ctrl+Shift+Right"]));
+    assert_eq!(keys("view.move_tab_up"), Some(vec!["Ctrl+Shift+Up"]));
+    assert_eq!(keys("view.move_tab_down"), Some(vec!["Ctrl+Shift+Down"]));
     assert_eq!(keys("view.next_tab"), Some(vec!["Ctrl+Tab", "Ctrl+PgDown"]));
     assert_eq!(
         keys("session.close_tab"),

@@ -1,24 +1,39 @@
-//! `FilesCore` methods that are not invokables: state helpers, the command runner and its
-//! completion, navigation, transfer queueing, operations and Edit.
+//! `FilesCore` methods that are not invokables: state helpers, the execution of the
+//! service's `Run` / `SideRun` / `Enqueue` / `OpenEditor` effects and the command
+//! completion. The transfer, edit and side-stat decisions live in the service
+//! (`termigator_core::remote::files`); what stays here is the machine: the process
+//! environment, the gate / supervisor / spawn plumbing, the transfer queue and the editor
+//! start.
 
 use super::*;
-use termigator_core::remote::terminal_user::{TerminalUser, parse_probe};
+
+/// Where a gate-held command goes once the gate lets it through (Stage 2.2c): the panel's
+/// own command (its purpose and ticket live in the [`FilesService`], under the same token)
+/// or a side command (its [`SideStat`] lives in the service, same token).
+pub(super) enum GatedTarget {
+    Panel,
+    Side,
+}
+
+/// A Files command held back by the gate (Stage 2.2c): the attempt waits for
+/// the terminal's login to the same host; [`FilesCore::gate_released`] spawns
+/// it when the gate lets it through. The window close withdraws the attempt.
+pub(super) struct GatedStart {
+    pub(super) attempt: AttemptId,
+    pub(super) cmd: Command,
+    pub(super) target: GatedTarget,
+}
 
 impl qobject::FilesCore {
     // ---- state helpers
 
     pub(super) fn entry_at(&self, row: usize) -> Option<&RemoteEntry> {
-        match self.rows.get(row)? {
-            Row::Entry(i) => self.panel.entries().get(*i),
-            Row::Up => None,
-        }
+        self.service.entry_at(row)
     }
 
     /// The entries behind `rows` (the ".." row has none).
     pub(super) fn entries_of(&self, rows: &[usize]) -> Vec<RemoteEntry> {
-        rows.iter()
-            .filter_map(|r| self.entry_at(*r).cloned())
-            .collect()
+        self.service.entries_of(rows)
     }
 
     pub(super) fn host_label(&self) -> String {
@@ -33,50 +48,46 @@ impl qobject::FilesCore {
         self.as_mut().warning(qs(text));
     }
 
-    /// Rebuilds the rows from the state; the status line follows.
-    pub(super) fn repopulate(mut self: Pin<&mut Self>) {
-        self.as_mut().begin_reset_model();
-        let rows = self.panel.rows();
-        self.as_mut().rust_mut().rows = rows;
-        self.as_mut().end_reset_model();
-        let cwd = self.panel.cwd().to_vec();
-        self.as_mut().set_cwd(qs(&display_name(&cwd)));
-        if !cwd.is_empty() {
-            let shown = self
-                .rows
-                .iter()
-                .filter(|r| matches!(r, Row::Entry(_)))
-                .count();
-            let text = listing_status(&self.host_label(), &cwd, shown, self.panel.entries());
-            self.say(&text);
-        }
+    /// The panel lists `path` (the raw entry point the as-user paths use: no pause).
+    pub(super) fn navigate_bytes(mut self: Pin<&mut Self>, path: Vec<u8>) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.navigate_to(ctx, path));
+        self.as_mut().apply(fx);
     }
 
-    /// Starts `argv` for `pending`; the result comes back through [`Self::command_done`].
-    pub(super) fn run(mut self: Pin<&mut Self>, argv: Argv, pending: Pending) {
-        let Some(conn) = self.panel.conn().cloned() else {
+    // ---- the Run effects (gate, supervisor, spawn exactly as before)
+
+    /// Executes a `Run` effect: the process environment, the busy property, the as-user
+    /// detour or the gate / supervisor / spawn — the tail of the old `run()`. The service
+    /// already took the busy slot, allocated `token` and registered its purpose and ticket.
+    pub(super) fn run_effect(
+        mut self: Pin<&mut Self>,
+        token: u64,
+        argv: Argv,
+        _purpose: RunPurpose,
+    ) {
+        let Some(conn) = self.service.conn().cloned() else {
             return;
         };
-        let Some(ticket) = self.as_mut().rust_mut().panel.begin_command() else {
-            return;
-        };
-        let env = match command_env(&conn, &self.host_label()) {
+        let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
+        let env = match command_env(&conn, &creds, &self.host_label()) {
             Ok(env) => env,
             Err(text) => {
-                self.as_mut().rust_mut().panel.finish_command(&ticket);
-                self.say(&text);
+                // Nothing ran: free the slot and say why, before any busy property was set.
+                let fx = self.as_mut().rust_mut().service.abandon(token, &text);
+                self.as_mut().apply(fx);
                 return;
             }
         };
         self.as_mut().set_busy(true);
-        let token = self.next_token + 1;
-        self.as_mut().rust_mut().next_token = token;
         if let Some(shell) = self.as_mut().as_user_shell() {
             let cancel = CancelHandle::default();
             self.as_mut()
                 .rust_mut()
                 .pending
-                .insert(token, (pending, ticket, cancel));
+                .insert(token, (cancel, None));
             self.as_user_exec(shell, &argv, move |c, rc, o, e| {
                 c.command_done(token, rc, o, e)
             });
@@ -88,28 +99,102 @@ impl qobject::FilesCore {
         );
         cmd.env = env;
         cmd.timeout = Some(Duration::from_secs(LIST_TIMEOUT));
-        let running = match runner::spawn(cmd) {
-            Ok(r) => r,
-            Err(e) => {
-                let cancel = CancelHandle::default();
+        // Worker threads get owned data plus this `Arc` clone — never a borrow of the state.
+        let supervisor = injected_supervisor(&self.supervisor, "FilesCore").clone();
+        // The gate decides: a listing waits for the terminal's login (G5), and the
+        // answer comes back through `gate_released` (C5 lives in `begin_gated`).
+        let thread = self.qt_thread();
+        let deliver = move |released: Released| {
+            thread
+                .queue(move |c: Pin<&mut qobject::FilesCore>| c.gate_released(token, released))
+                .is_ok()
+        };
+        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
+        match begin_gated(&app, &supervisor, &cmd.argv, &cmd.env, deliver) {
+            Begun::Run {
+                attempt,
+                argv: run_argv,
+            } => {
+                cmd.argv = run_argv;
                 self.as_mut()
-                    .rust_mut()
-                    .pending
-                    .insert(token, (pending, ticket, cancel));
-                self.command_done(token, 127, Vec::new(), e.to_string().into_bytes());
+                    .spawn_panel_command(supervisor, token, attempt, cmd);
+            }
+            Begun::Wait { attempt } => {
+                self.as_mut().rust_mut().gated.insert(
+                    token,
+                    GatedStart {
+                        attempt,
+                        cmd,
+                        target: GatedTarget::Panel,
+                    },
+                );
+                self.as_mut().say("Waiting for the terminal's login…");
+            }
+            Begun::Failed => {
+                self.as_mut()
+                    .spawn_failed(token, SupervisedError::Shutdown.to_string());
+            }
+        }
+    }
+
+    /// The start failed before any process ran (`Shutdown`, a runner refusal or
+    /// a `Refused` gate): the panel's command slot is closed with the failure,
+    /// exactly like a failed supervised spawn always reported it.
+    pub(super) fn spawn_failed(mut self: Pin<&mut Self>, token: u64, message: String) {
+        let active = self.active;
+        let terminal_user = self.terminal_user.to_string();
+        let as_user = self.as_user.to_string();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service_store(|svc, store, ctx| {
+                svc.command_done(
+                    ctx,
+                    store,
+                    token,
+                    127,
+                    &[],
+                    message.as_bytes(),
+                    active,
+                    &terminal_user,
+                    &as_user,
+                )
+            });
+        self.as_mut().apply(fx);
+    }
+
+    /// Spawns the prepared `cmd` on the attempt the gate already let through
+    /// (Stage 2.2c) and continues exactly like the old `run()` always did: the
+    /// adapter's handle entry, the watcher thread, `report_exit` once the runner
+    /// reaped the process.
+    fn spawn_panel_command(
+        mut self: Pin<&mut Self>,
+        supervisor: Arc<Supervisor>,
+        token: u64,
+        attempt: AttemptId,
+        cmd: Command,
+    ) {
+        let running = match spawn_attempt(&supervisor, attempt, cmd) {
+            Ok(running) => running,
+            Err(e) => {
+                self.as_mut().spawn_failed(token, e.to_string());
                 return;
             }
         };
         let cancel = running.cancel_handle();
+        let stop = cancel.clone();
         self.as_mut()
             .rust_mut()
             .pending
-            .insert(token, (pending, ticket, cancel));
+            .insert(token, (cancel, Some(attempt)));
         let thread = self.qt_thread();
         let spawned = std::thread::Builder::new()
             .name("termigator-files-cmd".to_owned())
             .spawn(move || {
                 let Some(out) = running.wait() else { return };
+                // The real exit — also after a cancel or a timeout — exactly once, only
+                // when the runner reaped the process. `wait() == None` reports nothing.
+                report_exit(&supervisor, attempt, &out);
                 if out.cancelled {
                     return;
                 }
@@ -127,10 +212,58 @@ impl qobject::FilesCore {
                 });
             });
         if spawned.is_err() {
-            self.command_done(token, 1, Vec::new(), b"Could not start a thread.".to_vec());
+            self.stop_unwatched(attempt, &stop);
+            self.as_mut()
+                .command_done(token, 1, Vec::new(), b"Could not start a thread.".to_vec());
         }
     }
 
+    /// The gate let a held-back command through (Stage 2.2c): spawn it on its
+    /// attempt and continue on the ordinary path. `Establish`/`Client` start
+    /// the command as it was built, `Ungated` with `ControlMaster=no`;
+    /// `Refused` (the application is closing) ends the attempt without a
+    /// process. A release never says `Wait` (audit C-1): a gated command is
+    /// spawned exactly once.
+    fn gate_released(mut self: Pin<&mut Self>, token: u64, released: Released) {
+        let Some(gated) = self.as_mut().rust_mut().gated.remove(&token) else {
+            return;
+        };
+        let supervisor = injected_supervisor(&self.supervisor, "FilesCore").clone();
+        let GatedStart {
+            attempt,
+            cmd,
+            target,
+        } = gated;
+        let Some(cmd) = settle(
+            released,
+            cmd,
+            |mut cmd| {
+                cmd.argv = with_control_master_no(&cmd.argv);
+                cmd
+            },
+            &supervisor,
+            attempt,
+        ) else {
+            match target {
+                GatedTarget::Panel => self
+                    .as_mut()
+                    .spawn_failed(token, SupervisedError::Shutdown.to_string()),
+                GatedTarget::Side => self.as_mut().side_stat_done(token, 1, Vec::new()),
+            }
+            return;
+        };
+        match target {
+            GatedTarget::Panel => self
+                .as_mut()
+                .spawn_panel_command(supervisor, token, attempt, cmd),
+            GatedTarget::Side => self
+                .as_mut()
+                .spawn_side_command(supervisor, token, attempt, cmd),
+        }
+    }
+
+    /// A command finished (`TransfersCore.jobFinished`-like tokens, the as-user shell, the
+    /// watcher threads): the handles entry goes, the completion decisions are the service's.
     pub(super) fn command_done(
         mut self: Pin<&mut Self>,
         token: u64,
@@ -138,526 +271,247 @@ impl qobject::FilesCore {
         out: Vec<u8>,
         err: Vec<u8>,
     ) {
-        let Some((pending, ticket, _)) = self.as_mut().rust_mut().pending.remove(&token) else {
-            return;
-        };
-        self.as_mut().set_busy(false);
-        let finish = self.as_mut().rust_mut().panel.finish_command(&ticket);
-        let pending_follow = match finish {
-            Finish::Stale { relist } => {
-                // Host A's result, panel on host B now: drop it, list B if it waits.
-                if relist && self.active {
-                    self.as_mut().refresh();
-                }
-                return;
-            }
-            Finish::Accepted { pending_follow } => pending_follow,
-        };
-        match pending {
-            Pending::List(path) => self.as_mut().listing_done(&ticket, &path, rc, &out, &err),
-            Pending::WinProbe {
-                path,
-                rc: first_rc,
-                err: first_err,
-            } => {
-                if rc == 0 && parse_ls_output(&out).is_ok() {
-                    self.as_mut().rust_mut().panel.mark_windows();
-                    self.as_mut().listing_done(&ticket, &path, rc, &out, &err);
-                } else {
-                    self.as_mut().say(&format!(
-                        "Listing failed: {}",
-                        err_text(&first_err, first_rc)
-                    ));
-                }
-            }
-            Pending::UploadCheck { dir, paths } => {
-                self.as_mut().upload_check_done(&dir, paths, rc, &out, &err);
-            }
-            Pending::Op(prefix) => {
-                if rc == 0 {
-                    self.as_mut().refresh();
-                } else {
-                    self.as_mut()
-                        .say(&format!("{prefix}: {}", err_text(&err, rc)));
-                }
-            }
-        }
-        if let Some(p) = pending_follow
-            && let Some(path) = self.panel.follow_after(p)
-        {
-            self.as_mut().navigate_bytes(path);
-        }
-        if self.refresh_after && !self.panel.is_busy() {
-            self.as_mut().rust_mut().refresh_after = false;
-            self.refresh();
-        }
+        self.as_mut().rust_mut().pending.remove(&token);
+        let active = self.active;
+        let terminal_user = self.terminal_user.to_string();
+        let as_user = self.as_user.to_string();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service_store(|svc, store, ctx| {
+                svc.command_done(
+                    ctx,
+                    store,
+                    token,
+                    rc,
+                    &out,
+                    &err,
+                    active,
+                    &terminal_user,
+                    &as_user,
+                )
+            });
+        self.as_mut().apply(fx);
     }
 
-    pub(super) fn listing_done(
-        mut self: Pin<&mut Self>,
-        ticket: &Ticket,
-        path: &[u8],
-        rc: i32,
-        out: &[u8],
-        err: &[u8],
-    ) {
-        if rc != 0 {
-            let retry = self.as_mut().rust_mut().panel.listing_failed(ticket, path);
-            if let Some(home) = retry {
-                self.navigate_bytes(home); // the remembered folder is gone — start at home
-            } else if is_auth_failure(rc, err) {
-                // Typed in the terminal, not saved: Files cannot log in by itself (yet).
-                self.as_mut().set_auth_required(true);
-                self.say("Authentication required — Files has no password for this host.");
-            } else if !self.panel.is_windows() && self.panel.cwd().is_empty() {
-                // Nothing listed yet: `sh` may be missing because the host is Windows (cmd or
-                // PowerShell as the SSH shell); try its listing before giving up.
-                self.probe_windows(path.to_vec(), rc, err.to_vec());
-            } else {
-                let mut text = format!("Listing failed: {}", err_text(err, rc));
-                // After `sudo su func` the terminal can go where the login user cannot.
-                if let Ok(u) = serde_json::from_str::<J>(&self.terminal_user.to_string()) {
-                    let login = u["login"].as_str().unwrap_or("the login user");
-                    text.push_str(&format!(
-                        " — Files works as {login}, not as {}.",
-                        u["user"].as_str().unwrap_or("the terminal's user")
-                    ));
-                    let note = format!(
-                        "Files (as {login}) cannot open {} — it stays in {}.",
-                        display_name(path),
-                        display_name(self.panel.cwd())
-                    );
-                    self.as_mut().set_listing_error(qs(&note));
-                }
-                self.say(&text);
-            }
-            return;
-        }
-        self.as_mut().set_auth_required(false);
-        self.as_mut().set_listing_error(QString::default());
-        match parse_ls_output(out) {
-            Err(text) => self.say(&text),
-            Ok((cwd, entries)) => {
-                let applied =
-                    self.as_mut()
-                        .rust_mut()
-                        .panel
-                        .apply_listing(ticket, cwd.clone(), entries);
-                if applied {
-                    self.as_mut().repopulate();
-                    // The other user's folders mean nothing to the login user's next visit.
-                    let as_other = self.as_user.to_string().contains("\"state\":\"ready\"");
-                    if let Some(key) = self
-                        .panel
-                        .host_key()
-                        .map(str::to_owned)
-                        .filter(|_| !as_other)
-                    {
-                        with_store(|s| panel::remember_last(s, &key, &cwd));
-                    }
-                }
-            }
-        }
-    }
+    // ---- the Enqueue effects (the transfer queue, exactly as before)
 
-    fn probe_windows(self: Pin<&mut Self>, path: Vec<u8>, rc: i32, err: Vec<u8>) {
-        let Some(conn) = self
-            .panel
-            .conn()
-            .map(termigator_core::remote::listing::marked_windows)
-        else {
+    /// Executes an `Enqueue` effect: queues one scp job against `conn` (default: the
+    /// panel's host). A failure is said / warned as the old `enqueue` always did and
+    /// reported to the service (the job's bookkeeping, e.g. a retried save).
+    pub(super) fn run_enqueue(mut self: Pin<&mut Self>, conn: Option<Value>, job: TransferJob) {
+        let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let Some(conn) = conn.or_else(|| self.service.conn().cloned()) else {
+            self.report_enqueue_failed(&job.purpose, now);
             return;
         };
-        match build(&conn, |o| o.list_dir_argv(&path)) {
-            Ok(argv) => self.run(argv, Pending::WinProbe { path, rc, err }),
-            Err(_) => self.say(&format!("Listing failed: {}", err_text(&err, rc))),
-        }
-    }
-
-    pub(super) fn navigate_bytes(mut self: Pin<&mut Self>, path: Vec<u8>) {
-        if self.panel.conn().is_none() || self.panel.is_busy() {
-            return;
-        }
-        let Some(conn) = self.panel.conn().cloned() else {
-            return;
-        };
-        let argv = match build(&conn, |o| o.list_dir_argv(&path)) {
-            Ok(a) => a,
-            Err(e) => {
-                let text = if e.is_empty() {
-                    "Could not build the ssh command.".to_owned()
-                } else {
-                    e
-                };
-                self.say(&text);
-                return;
-            }
-        };
-        self.as_mut().rust_mut().panel.listing_started();
-        let shown = if path == b"." {
-            "home".to_owned()
-        } else {
-            display_name(&path)
-        };
-        self.as_mut().say(&format!("Listing {shown}…"));
-        self.run(argv, Pending::List(path));
-    }
-
-    /// Queues one scp job against `conn` (default: the panel's host).
-    pub(super) fn enqueue(
-        self: Pin<&mut Self>,
-        conn: Option<Value>,
-        job: Transfer,
-    ) -> Result<(), ()> {
-        let Some(conn) = conn.or_else(|| self.panel.conn().cloned()) else {
-            return Err(());
-        };
+        let TransferJob {
+            upload,
+            local,
+            remote,
+            label,
+            recursive,
+            purpose,
+        } = job;
         let queue = self.transfers_id.to_string();
         let host_label = self.host_label();
-        let result = queue_scp(ScpRequest {
-            queue: &queue,
-            host_label: &host_label,
-            conn: &conn,
-            upload: job.upload,
-            local: job.local,
-            remote: job.remote,
-            label: job.label,
-            recursive: job.recursive,
-            preserve: false,
-            purpose: job.purpose,
-        });
+        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
+        let result = queue_scp(
+            ScpRequest {
+                queue: &queue,
+                host_label: &host_label,
+                conn: &conn,
+                upload,
+                local,
+                remote,
+                label,
+                recursive,
+                preserve: false,
+                purpose: purpose.clone(),
+            },
+            &app,
+        );
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => {}
             Err(QueueError::Status(t)) => {
-                self.say(&t);
-                Err(())
+                self.as_mut().say(&t);
+                self.report_enqueue_failed(&purpose, now);
             }
             Err(QueueError::Warn(t)) => {
-                self.warn(&t);
-                Err(())
+                self.as_mut().warn(&t);
+                self.report_enqueue_failed(&purpose, now);
             }
         }
     }
 
-    /// Lists `dir` (not the folder shown) before uploading `paths` into it.
-    pub(super) fn check_upload(self: Pin<&mut Self>, dir: Vec<u8>, paths: Vec<String>) {
-        let Some(conn) = self.panel.conn().cloned() else {
-            return;
-        };
-        if self.panel.is_busy() {
-            self.say("Busy — drop the files again in a moment.");
-            return;
-        }
-        match build(&conn, |o| o.list_dir_argv(&dir)) {
-            Ok(argv) => self.run(argv, Pending::UploadCheck { dir, paths }),
-            Err(e) => self.say(&format!("Upload: {e}")),
-        }
+    /// A queued job never made it into the transfer queue: the service drops its
+    /// bookkeeping (`edit_pending` of an Edit download, `save_targets` of a save).
+    fn report_enqueue_failed(mut self: Pin<&mut Self>, purpose: &str, now: u64) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.enqueue_failed(purpose, now));
+        self.as_mut().apply(fx);
     }
 
-    /// The listing for [`Self::check_upload`]: no clash uploads at once, else the user is asked.
-    /// A failed listing uploads nothing (an unknown folder could hold anything).
-    pub(super) fn upload_check_done(
+    // ---- the SideRun effects (gate, supervisor, spawn exactly as before)
+
+    /// Executes a `SideRun` effect: the terminal-user probe always runs as a runner
+    /// process beside the panel; the other side commands go through the panel's as-user
+    /// shell when it is on, else through the same gate / supervisor / spawn as the old
+    /// `side_command`. The service already took `token` and registered the purpose.
+    pub(super) fn run_side_effect(
         mut self: Pin<&mut Self>,
-        dir: &[u8],
-        paths: Vec<String>,
-        rc: i32,
-        out: &[u8],
-        err: &[u8],
-    ) {
-        let listed = if rc == 0 {
-            parse_ls_output(out)
-        } else {
-            Err(err_text(err, rc))
-        };
-        let entries = match listed {
-            Ok((_, entries)) => entries,
-            Err(text) => {
-                self.say(&format!(
-                    "Upload stopped: cannot list {}: {text}",
-                    display_name(dir)
-                ));
-                return;
-            }
-        };
-        let clashes = upload_clash_names(&paths, &entries);
-        if clashes.is_empty() {
-            self.enqueue_uploads(dir, &paths, &[]);
-            return;
-        }
-        let question = clash_question(&clashes, &display_name(dir));
-        self.as_mut().rust_mut().upload_check = Some((dir.to_vec(), paths, clashes));
-        self.upload_clashes_found(qs(&question));
-    }
-
-    /// Queues `paths` for upload into `dir`, leaving out the base names in `skip`.
-    pub(super) fn enqueue_uploads(
-        mut self: Pin<&mut Self>,
-        dir: &[u8],
-        paths: &[String],
-        skip: &[String],
-    ) {
-        for p in paths {
-            let base = base_name(Path::new(p));
-            if skip.contains(&base) {
-                continue;
-            }
-            let mut remote = dir.to_vec();
-            while remote.len() > 1 && remote.ends_with(b"/") {
-                remote.pop();
-            }
-            if !remote.ends_with(b"/") {
-                remote.push(b'/');
-            }
-            let tag = self.next_tag + 1;
-            self.as_mut().rust_mut().next_tag = tag;
-            let is_dir = Path::new(p).is_dir();
-            let _ = self.as_mut().enqueue(
-                None,
-                Transfer {
-                    upload: true,
-                    local: PathBuf::from(p),
-                    remote,
-                    label: format!("{base}{}", if is_dir { "/" } else { "" }).into_bytes(),
-                    recursive: false,
-                    purpose: format!("upload:{tag}"),
-                },
-            );
-            let ticket = self.panel.ticket();
-            self.as_mut().rust_mut().upload_tickets.insert(tag, ticket);
-        }
-    }
-
-    /// `stat`s `remote` on `conn` in the background (not the panel's command: the edit
-    /// may belong to another host); the answer goes to [`Self::side_stat_done`]. Anything that
-    /// keeps the stat from running counts as "unknown", which never blocks a save.
-    pub(super) fn side_stat(self: Pin<&mut Self>, conn: Value, remote: &[u8], what: SideStat) {
-        self.side_command(conn, |o| o.stat_argv(remote), what);
-    }
-
-    /// Runs `build_argv`'s command on `conn` beside the panel's own (it stays free for clicks);
-    /// the answer goes to [`Self::side_stat_done`].
-    pub(super) fn side_command(
-        mut self: Pin<&mut Self>,
+        token: u64,
         conn: Value,
-        build_argv: impl FnOnce(&RemoteOps<'_>) -> Result<Argv, String>,
+        argv: Argv,
         what: SideStat,
     ) {
-        let token = self.next_token + 1;
-        self.as_mut().rust_mut().next_token = token;
         // The terminal-user probe asks as the login user over the terminal's own connection.
         let shell = if matches!(what, SideStat::UserProbe { .. }) {
             None
         } else {
             self.as_mut().as_user_shell()
         };
-        self.as_mut().rust_mut().side_pending.insert(token, what);
         if let Some(shell) = shell {
-            match build(&conn, build_argv) {
-                Ok(argv) => {
-                    self.as_user_exec(shell, &argv, move |c, rc, o, _| {
-                        c.side_stat_done(token, rc, o);
-                    });
-                }
-                Err(_) => self.side_stat_done(token, 1, Vec::new()),
-            }
+            self.as_user_exec(shell, &argv, move |c, rc, o, _| {
+                c.side_stat_done(token, rc, o);
+            });
             return;
         }
-        let started = command_env(&conn, &self.host_label())
-            .and_then(|env| Ok((env, build(&conn, build_argv)?)))
-            .and_then(|(env, argv)| {
-                let mut cmd = Command::new(
-                    argv.iter()
-                        .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
-                );
-                cmd.env = env;
-                cmd.timeout = Some(Duration::from_secs(LIST_TIMEOUT));
-                runner::spawn(cmd).map_err(|e| e.to_string())
-            });
-        let Ok(running) = started else {
-            self.side_stat_done(token, 1, Vec::new());
+        // The credentials as an owned snapshot: the borrow ends here, before any worker
+        // or Qt work (the environment reads the stored credential).
+        let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
+        let cmd = command_env(&conn, &creds, &self.host_label()).map(|env| {
+            let mut cmd = Command::new(
+                argv.iter()
+                    .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
+            );
+            cmd.env = env;
+            cmd.timeout = Some(Duration::from_secs(LIST_TIMEOUT));
+            cmd
+        });
+        let Ok(cmd) = cmd else {
+            self.as_mut().side_stat_done(token, 1, Vec::new());
             return;
         };
+        // Worker threads get owned data plus this `Arc` clone — never a borrow of the state.
+        let supervisor = injected_supervisor(&self.supervisor, "FilesCore").clone();
+        // A side command waits at the gate like a listing, but says nothing: it
+        // is a background stat, not a panel action (C6 is only for `run()`).
+        let thread = self.qt_thread();
+        let deliver = move |released: Released| {
+            thread
+                .queue(move |c: Pin<&mut qobject::FilesCore>| c.gate_released(token, released))
+                .is_ok()
+        };
+        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
+        match begin_gated(&app, &supervisor, &cmd.argv, &cmd.env, deliver) {
+            Begun::Run {
+                attempt,
+                argv: run_argv,
+            } => {
+                let mut cmd = cmd;
+                cmd.argv = run_argv;
+                self.as_mut()
+                    .spawn_side_command(supervisor, token, attempt, cmd);
+            }
+            Begun::Wait { attempt } => {
+                self.as_mut().rust_mut().gated.insert(
+                    token,
+                    GatedStart {
+                        attempt,
+                        cmd,
+                        target: GatedTarget::Side,
+                    },
+                );
+            }
+            Begun::Failed => {
+                self.as_mut().side_stat_done(token, 1, Vec::new());
+            }
+        }
+    }
+
+    /// Spawns the prepared side command on the attempt the gate already let
+    /// through (Stage 2.2c) and continues exactly like `side_command()` always
+    /// did: the watcher thread, `report_exit` once the runner reaped the process.
+    fn spawn_side_command(
+        mut self: Pin<&mut Self>,
+        supervisor: Arc<Supervisor>,
+        token: u64,
+        attempt: AttemptId,
+        cmd: Command,
+    ) {
+        let running = match spawn_attempt(&supervisor, attempt, cmd) {
+            Ok(running) => running,
+            Err(_) => {
+                self.as_mut().side_stat_done(token, 1, Vec::new());
+                return;
+            }
+        };
+        let stop = running.cancel_handle();
         let thread = self.qt_thread();
         let spawned = std::thread::Builder::new()
             .name("termigator-files-stat".to_owned())
             .spawn(move || {
                 let (rc, out) = match running.wait() {
-                    Some(o) if !o.cancelled && !o.timed_out => (o.code(), o.stdout),
-                    _ => (1, Vec::new()),
+                    Some(o) => {
+                        // The real exit — also after a timeout — exactly once, only when
+                        // the runner reaped the process. `wait() == None` reports nothing.
+                        report_exit(&supervisor, attempt, &o);
+                        if !o.cancelled && !o.timed_out {
+                            (o.code(), o.stdout)
+                        } else {
+                            (1, Vec::new())
+                        }
+                    }
+                    None => (1, Vec::new()),
                 };
                 let _ = thread.queue(move |c: Pin<&mut qobject::FilesCore>| {
                     c.side_stat_done(token, rc, out);
                 });
             });
         if spawned.is_err() {
-            self.side_stat_done(token, 1, Vec::new());
+            self.stop_unwatched(attempt, &stop);
+            self.as_mut().side_stat_done(token, 1, Vec::new());
         }
     }
 
+    /// A runner process whose watcher thread could not start: nobody will hold its outcome.
+    /// The Supervisor hears the cancel, then the group is stopped (the runner's own thread
+    /// still reaps it). No `exited()` — the real end is unknown here; the attempt stays open
+    /// for the shutdown sweep.
+    fn stop_unwatched(&self, attempt: AttemptId, stop: &CancelHandle) {
+        if let Some(supervisor) = self.supervisor.as_deref() {
+            supervisor.cancelled(attempt);
+        }
+        stop.cancel();
+    }
+
+    /// A side command finished: the completion decisions are the service's (the user
+    /// probe, the base stat, the save check).
     pub(super) fn side_stat_done(mut self: Pin<&mut Self>, token: u64, rc: i32, out: Vec<u8>) {
-        let Some(what) = self.as_mut().rust_mut().side_pending.remove(&token) else {
-            return;
-        };
-        let now = Some(String::from_utf8_lossy(&out).trim().to_owned())
-            .filter(|t| rc == 0 && !t.is_empty());
-        match what {
-            SideStat::UserProbe { root, host } => self.user_probe_done(root, &host, rc, &out),
-            SideStat::Base(local) => match now {
-                Some(n) => {
-                    self.as_mut().rust_mut().edit_base.insert(local, n);
-                }
-                None => {
-                    self.as_mut().rust_mut().edit_base.remove(&local);
-                }
-            },
-            SideStat::Check(up) => {
-                let base = self.edit_base.get(&up.local);
-                if base.is_some() && now.is_some() && base != now.as_ref() {
-                    let name =
-                        display_name(up.remote.rsplit(|b| *b == b'/').next().unwrap_or_default());
-                    let question = format!(
-                        "{name} changed on the server since you opened it. Upload your save over it?\n\nNo keeps the server copy; your next save asks again."
-                    );
-                    let local = up.local.to_string_lossy().into_owned();
-                    self.as_mut()
-                        .rust_mut()
-                        .edit_conflicts
-                        .insert(up.local.clone(), up);
-                    self.as_mut()
-                        .say(&format!("Not uploaded yet: {name} changed on the server."));
-                    self.edit_conflict(qs(&question), qs(&local));
-                } else {
-                    self.enqueue_save(up);
-                }
-            }
-        }
-    }
-
-    /// The answer to [`qobject::FilesCore::probe_terminal_user`]; one for a host the panel left
-    /// is dropped.
-    fn user_probe_done(mut self: Pin<&mut Self>, root: u32, host: &str, rc: i32, out: &[u8]) {
-        if self.panel.conn().map(host_key).as_deref() != Some(host) {
-            return;
-        }
-        let found = (rc == 0)
-            .then(|| parse_probe(out, root))
-            .flatten()
-            .filter(TerminalUser::switched);
-        let json = found.map_or_else(String::new, |t| {
-            json!({
-                "user": t.user,
-                "login": t.login,
-                "pid": t.pid,
-                "root": root,
-                "snippet": t.takes_snippet(),
-            })
-            .to_string()
-        });
-        if json.is_empty() {
-            self.as_mut().set_listing_error(QString::default()); // back to the login user
-        }
-        self.as_mut().set_terminal_user(qs(&json));
-        self.as_mut().terminal_user_probed();
-    }
-
-    /// Queues the upload of a saved working copy.
-    pub(super) fn enqueue_save(mut self: Pin<&mut Self>, up: EditUpload) {
-        let label = format!(
-            "✎ {} (save)",
-            display_name(up.remote.rsplit(|b| *b == b'/').next().unwrap_or_default())
-        );
-        let local = up.local.clone();
-        self.as_mut()
+        let fx = self
+            .as_mut()
             .rust_mut()
-            .save_targets
-            .insert(local.clone(), (up.conn.clone(), up.remote.clone()));
-        let queued = self.as_mut().enqueue(
-            Some(up.conn),
-            Transfer {
-                upload: true,
-                local: up.local,
-                remote: up.remote,
-                label: label.into_bytes(),
-                recursive: false,
-                purpose: format!("save:{}", local.display()),
-            },
-        );
-        if queued.is_err() {
-            self.as_mut().rust_mut().save_targets.remove(&local);
-            self.as_mut().edit_upload_failed(&local);
-        }
+            .with_service(|svc, _| svc.side_stat_done(token, rc, &out));
+        self.as_mut().apply(fx);
     }
 
-    /// The folder an upload goes to: the folder of `row` if that is one, else the current one.
-    pub(super) fn upload_dir(&self, row: i32) -> Vec<u8> {
-        usize::try_from(row)
-            .ok()
-            .and_then(|r| self.entry_at(r))
-            .filter(|e| e.is_dir)
-            .map_or_else(
-                || self.panel.cwd().to_vec(),
-                |e| remote_join(self.panel.cwd(), &e.name),
-            )
-    }
+    // ---- the OpenEditor effect (the editor start stays adapter-side: a process)
 
-    /// Starts an operation: `Err(text)` from the builder is shown as `"<prefix>: <text>"`.
-    pub(super) fn operation(
-        self: Pin<&mut Self>,
-        prefix: &'static str,
-        build_argv: impl FnOnce(&RemoteOps<'_>) -> Result<Argv, String>,
-    ) {
-        let Some(conn) = self.panel.conn().cloned() else {
-            return;
-        };
-        if self.panel.is_busy() {
-            return;
-        }
-        match build(&conn, build_argv) {
-            Ok(argv) => self.run(argv, Pending::Op(prefix)),
-            Err(e) => {
-                let text = if e.is_empty() {
-                    "Could not build the ssh command.".to_owned()
-                } else {
-                    e
-                };
-                self.say(&format!("{prefix}: {text}")); // not silent
-            }
-        }
-    }
-
-    pub(super) fn open_for_edit(
-        mut self: Pin<&mut Self>,
-        local: PathBuf,
-        conn: Value,
-        remote: Vec<u8>,
-    ) {
-        let fp = file_fingerprint(&local);
-        let host = conn
-            .get("host")
-            .map(termigator_core::config::model::value_str)
-            .unwrap_or_default();
-        self.as_mut().rust_mut().edit_conflicts.remove(&local);
-        self.as_mut()
-            .side_stat(conn.clone(), &remote, SideStat::Base(local.clone()));
-        self.as_mut().rust_mut().edits.insert(
-            local.clone(),
-            EditSession::new(local.clone(), conn, remote.clone(), fp),
-        );
-        let seen = std::fs::metadata(&local)
-            .ok()
-            .and_then(|m| Some((m.modified().ok()?, m.len())));
-        match seen {
-            Some(m) => self.as_mut().rust_mut().edit_seen.insert(local.clone(), m),
-            None => self.as_mut().rust_mut().edit_seen.remove(&local),
-        };
-        self.as_mut().set_editing(true);
-        let editor = launch()
+    /// Executes an `OpenEditor` effect: the desktop's default application (`editor`
+    /// empty) or the configured editor command; the status becomes `ready` — or the
+    /// editor error, exactly like the old `open_for_edit`.
+    pub(super) fn open_editor(mut self: Pin<&mut Self>, path: PathBuf, ready: String) {
+        let launch = self.launch_section();
+        let editor = launch
             .get("editor")
             .map(termigator_core::config::model::value_str)
             .map(|e| strip_space(&e).to_owned())
             .unwrap_or_default();
         if editor.is_empty() {
-            self.as_mut().open_url(qs(&local.to_string_lossy()));
+            self.as_mut().open_url(qs(&path.to_string_lossy()));
         } else {
             let started = split(&editor)
                 .map_err(|e| e.to_string())
@@ -667,28 +521,31 @@ impl qobject::FilesCore {
                     }
                     let prog = argv.remove(0);
                     let mut cmd = std::process::Command::new(prog);
-                    cmd.args(argv).arg(&local);
+                    cmd.args(argv).arg(&path);
                     termigator_core::platform::new_process_group(&mut cmd)
                         .spawn()
                         .map_err(|e| e.to_string())
                 });
             match started {
                 Ok(mut child) => {
-                    std::thread::spawn(move || {
-                        let _ = child.wait(); // reaped, not waited for
-                    });
+                    if let Err(e) = std::thread::Builder::new()
+                        .name("termigator-editor-reap".to_owned())
+                        .spawn(move || {
+                            let _ = child.wait(); // reaped, not waited for
+                        })
+                    {
+                        // shortcut: a zombie until the app exits if the reaper thread cannot
+                        // start; upgrade to a shared reaper if it ever happens.
+                        eprintln!("termigator: cannot start the editor reaper thread: {e}");
+                    }
                 }
                 Err(err) => {
-                    self.say(&format!("Could not open an editor: {err}"));
+                    self.as_mut()
+                        .say(&format!("Could not open an editor: {err}"));
                     return;
                 }
             }
         }
-        let base = remote.rsplit(|b| *b == b'/').next().unwrap_or_default();
-        self.say(&format!(
-            "Editing {} — every save is uploaded back to {host}:{}",
-            display_name(base),
-            display_name(&remote)
-        ));
+        self.as_mut().say(&ready);
     }
 }

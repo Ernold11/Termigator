@@ -1,7 +1,12 @@
 //! Stateless parts of the Files area.
+//!
+//! The one call sites that need the app config (`scp_plan`, `touch_recent`) reach it through the
+//! shared [`AppStateHandle`] injected in `initialize` (borrowed only for one call).
 
 use std::path::Path;
+use std::pin::Pin;
 
+use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QString, QUrl};
 use serde_json::{Value as J, json};
 use termigator_core::config::doc::Value;
@@ -16,7 +21,7 @@ use termigator_core::remote::listing::human_size;
 use termigator_core::remote::local_ops;
 
 use crate::files_qobj::{credentials, qs, text_json};
-use crate::shell_qobj::with_app;
+use crate::shell_qobj::{self, AppState, AppStateHandle};
 use crate::transfers_qobj::{LOCKED_TEXT, reveal_conn};
 
 #[cxx_qt::bridge]
@@ -97,10 +102,16 @@ pub mod qobject {
         #[qinvokable]
         fn local_delete(self: &FilesHelper, paths_json: &QString) -> QString;
     }
+
+    impl cxx_qt::Initialize for FilesHelper {}
 }
 
 #[derive(Default)]
-pub struct FilesHelperRust;
+pub struct FilesHelperRust {
+    /// The handed-over application state, shared with the shell (injected in `initialize`):
+    /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
+    app: Option<AppStateHandle>,
+}
 
 /// Qt hands out `C:/dir` on Windows; the rest of the app (and the user) spells it `C:\\dir`.
 fn native_separators(p: &str) -> String {
@@ -159,6 +170,25 @@ pub fn scp_plan_json(cfg: &Value, entry: &Value, local: &str, remote: &str, uplo
     })
 }
 
+impl cxx_qt::Initialize for qobject::FilesHelper {
+    fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the helper: the same state `AppController` reads
+        // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
+        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+    }
+}
+
+impl FilesHelperRust {
+    /// Runs `f` with the injected shared state (the config `AppController` persists). The
+    /// borrow is held only inside `f` — no Qt call, signal emission or reentrant invokable
+    /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
+    /// follows after it ends.
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "FilesHelper");
+        f(&mut app)
+    }
+}
+
 impl qobject::FilesHelper {
     fn scp_plan(
         &self,
@@ -168,7 +198,10 @@ impl qobject::FilesHelper {
         upload: bool,
     ) -> QString {
         let entry = parse("scp_plan", entry_json);
-        let plan = with_app(|app| {
+        // The borrow spans the vault read in `reveal_conn` (`vault::session_key()`), but that
+        // touches core-global vault state, not the borrowed config, and calls no Qt or state
+        // borrow back — the borrow ends before QML sees the plan.
+        let plan = self.with_state(|app| {
             scp_plan_json(
                 &app.cfg,
                 &entry,
@@ -186,7 +219,8 @@ impl qobject::FilesHelper {
 
     fn touch_recent(&self, entry_json: &QString) {
         let entry = parse("touch_recent", entry_json);
-        with_app(|app| touch_recent(&mut app.cfg, &entry));
+        // An in-place mutation of the shared config; saved by the caller's `persist()`.
+        self.with_state(|app| touch_recent(&mut app.cfg, &entry));
     }
 
     fn is_ssh(&self, entry_json: &QString) -> bool {

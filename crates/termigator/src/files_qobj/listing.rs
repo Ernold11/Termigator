@@ -1,0 +1,170 @@
+//! The list model and the browsing rows: the role table the view reads and the invokables
+//! that change the folder, the filter and the sort order. The decisions are the service's;
+//! this module carries their effects out.
+
+use super::*;
+
+impl qobject::FilesCore {
+    pub(super) fn data(&self, index: &QModelIndex, role: i32) -> QVariant {
+        let Some(content) = usize::try_from(index.row())
+            .ok()
+            .and_then(|r| self.service.row_content(r))
+        else {
+            return QVariant::default();
+        };
+        let text = |s: &str| QVariant::from(&qs(s));
+        let flag = |b: bool| QVariant::from(&b);
+        match content {
+            RowContent::Up => match role - USER_ROLE {
+                0 => text("up"),
+                1 => text(".."),
+                2 => flag(true),
+                3 => flag(false),
+                4 => text("go-up"),
+                9 => text("Parent directory"),
+                5..=8 => text(""),
+                _ => QVariant::default(),
+            },
+            RowContent::Entry {
+                name,
+                is_dir,
+                is_link,
+                icon,
+                size_text,
+                mtime,
+                mode,
+                owner,
+                tooltip,
+            } => match role - USER_ROLE {
+                0 => text("entry"),
+                1 => text(&name),
+                2 => flag(is_dir),
+                3 => flag(is_link),
+                4 => text(icon),
+                5 => text(&size_text),
+                6 => text(&mtime),
+                7 => text(&mode),
+                8 => text(&owner),
+                9 => text(&tooltip),
+                _ => QVariant::default(),
+            },
+        }
+    }
+
+    pub(super) fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
+        let mut roles = QHash::<QHashPair_i32_QByteArray>::default();
+        for (i, name) in (USER_ROLE..).zip(ROLES) {
+            roles.insert(i, QByteArray::from(name));
+        }
+        roles
+    }
+
+    pub(super) fn row_count(&self, _parent: &QModelIndex) -> i32 {
+        i32::try_from(self.service.rows().len()).unwrap_or(i32::MAX)
+    }
+}
+
+impl qobject::FilesCore {
+    pub(super) fn set_target(mut self: Pin<&mut Self>, entry_json: &QString, label: &QString) {
+        self.as_mut().set_terminal_user(QString::default()); // another tab: probe it afresh
+        let text = entry_json.to_string();
+        let parsed = crate::qml_json::value("set_target", &text)
+            .map(|j| Value::from_json(&j))
+            .filter(|v| matches!(v, Value::Map(_)));
+        // sshpass needs the password's presence: the stored credential is applied here,
+        // the password typed earlier for the host inside the service.
+        let conn = parsed
+            .map(|entry| self.with_state(|app| apply_credential(&entry, credentials(&app.cfg))));
+        let label = label.to_string();
+        let active = self.active;
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service_store(|svc, store, ctx| {
+                svc.set_target(store, conn.as_ref(), &label, active, ctx)
+            });
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn set_active(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().rust_mut().active = on;
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.set_active(ctx, on));
+        self.as_mut().apply(fx);
+    }
+
+    // ---- commands
+
+    pub(super) fn refresh(mut self: Pin<&mut Self>) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.refresh(ctx));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn submit_password(mut self: Pin<&mut Self>, password: &QString) {
+        let password = password.to_string();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service_store(|svc, store, ctx| svc.submit_password(store, &password, ctx));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn navigate(mut self: Pin<&mut Self>, path: &QString) {
+        let path = path.to_string();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.navigate(ctx, &path));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn go_up(mut self: Pin<&mut Self>) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.go_up(ctx));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn activate(mut self: Pin<&mut Self>, row: i32) -> QString {
+        let (fx, download) = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.activate(ctx, row));
+        self.as_mut().apply(fx);
+        if download {
+            return qs("download");
+        }
+        QString::default()
+    }
+
+    pub(super) fn set_hidden(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().set_show_hidden(on);
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.set_hidden(on));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn sort_by(mut self: Pin<&mut Self>, column: i32) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.sort_by(column));
+        let rust = self.as_mut().rust_mut();
+        let (index, asc) = (rust.service.sort_column_index(), rust.service.ascending());
+        self.as_mut().set_sort_column(index);
+        self.as_mut().set_ascending(asc);
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn row_info(&self, row: i32) -> QString {
+        qs(&self.service.row_info(row))
+    }
+}

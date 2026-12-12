@@ -19,7 +19,8 @@ use termigator_core::proto::ssh::Env;
 use termigator_core::remote::listing::RemoteOps;
 use termigator_core::remote::sync::{
     CopyJob, Direction, Node, OLDER_HERE, OLDER_THERE, OUTSIDE_MSG, RunPlan, SyncAction, SyncOp,
-    Tree, local_target, parse_remote_tree, plan_sync, remote_tree_argv, safe_rel, scan_local,
+    Tree, compare_roots, expanded_local_root, local_target, op_label, parse_remote_tree, plan_json,
+    plan_sync, remote_tree_argv, safe_rel, scan_local,
 };
 
 fn fix_dir() -> String {
@@ -438,4 +439,84 @@ fn run_plan_mkdir_argv_quotes_and_is_none_without_dirs() {
     let none =
         RunPlan::prepare(Path::new("/l"), b"/r", &[action(SyncOp::Upload, "c")]).expect("plan");
     assert!(none.mkdir_argv(&ops).is_none());
+}
+
+/// The display label of every sync operation.
+#[test]
+fn op_labels_cover_every_op() {
+    assert_eq!(op_label(SyncOp::Upload), "↑ Upload");
+    assert_eq!(op_label(SyncOp::Download), "↓ Download");
+    assert_eq!(op_label(SyncOp::MkdirRemote), "+ Folder on server");
+    assert_eq!(op_label(SyncOp::MkdirLocal), "+ Folder here");
+    assert_eq!(op_label(SyncOp::Conflict), "⚠ Skip");
+}
+
+/// The rows of the dialog's table: op labels, the size only on copies,
+/// conflicts untickable, and the empty / rejected messages.
+#[test]
+fn plan_json_rows_and_messages() {
+    let (rows, level, text) = plan_json(&[], &[]);
+    assert_eq!(
+        (level, text.as_str()),
+        ("positive", "Both folders are already in sync.")
+    );
+    assert_eq!(rows["rows"].as_array().map(Vec::len), Some(0));
+
+    let plan = [
+        action(SyncOp::Upload, "a.txt"),
+        action(SyncOp::MkdirRemote, "sub"),
+        action(SyncOp::Conflict, "c.txt"),
+    ];
+    let (rows, level, text) = plan_json(&plan, &[]);
+    assert_eq!(level, "warning");
+    assert_eq!(
+        text,
+        "1 file(s) to copy, 1 conflict(s) left alone — untick what should not be copied."
+    );
+    let rows = rows["rows"].as_array().cloned().unwrap_or_default();
+    assert_eq!(rows[0]["opLabel"], "↑ Upload");
+    assert_eq!(rows[1]["opLabel"], "+ Folder on server");
+    assert_eq!(rows[1]["size"], "");
+    assert_eq!(rows[2]["opLabel"], "⚠ Skip");
+    assert_eq!(rows[2]["checkable"], J::Bool(false));
+
+    // Paths that leave the folder are reported, not silently dropped.
+    let (_, level, text) = plan_json(&plan[..1], &[b"../x".to_vec()]);
+    assert_eq!(level, "error");
+    assert_eq!(
+        text,
+        "The server listed 1 path(s) that point outside the folder (e.g. '../x') — left out."
+    );
+}
+
+#[test]
+fn compare_roots_checks_the_local_folder() {
+    let missing = "/nonexistent/termigator/sync-root";
+    let err = compare_roots(missing, "/remote", Some("/home/u")).expect_err("not a folder");
+    assert_eq!(err, format!("{missing} is not a folder."));
+    // A file is not a folder either.
+    let file = common::repo_root().join("Cargo.toml");
+    let err = compare_roots(&file.to_string_lossy(), "/remote", None).expect_err("a file");
+    assert_eq!(err, format!("{} is not a folder.", file.display()));
+}
+
+#[test]
+fn compare_roots_wants_a_remote_folder() {
+    let dir = fix_dir();
+    for remote in ["", "   "] {
+        let err = compare_roots(&dir, remote, None).expect_err("empty remote");
+        assert_eq!(err, "Enter the remote folder.");
+    }
+}
+
+#[test]
+fn compare_roots_expands_a_leading_tilde() {
+    let home = fix_dir();
+    let (local, remote) = compare_roots("  ~  ", "  /srv/files  ", Some(&home)).expect("roots");
+    assert_eq!(local, PathBuf::from(&home));
+    assert_eq!(remote, b"/srv/files".to_vec());
+    assert_eq!(
+        expanded_local_root("~/sub", Some("/home/u")),
+        PathBuf::from("/home/u/sub")
+    );
 }

@@ -1,11 +1,50 @@
+use super::effects::effect_json;
+use super::look::look_json;
+use super::router::{router_handle, sink_batch_is_current, with_router};
+use super::start::{needs_plain_shell, remember_plain_shell};
 use super::*;
+use std::collections::BTreeSet;
 
+/// A reentrant `with_router` inside `f` must panic with the diagnostic, not silently
+/// misattribute events (plan §3 enforcement).
 #[test]
-fn bell_sounds_at_most_every_gap() {
-    let t0 = Instant::now() + Duration::from_secs(3600); // clear of other tests' bells
-    assert!(bell_due(t0));
-    assert!(!bell_due(t0 + Duration::from_millis(100)));
-    assert!(bell_due(t0 + BELL_GAP));
+fn borrow_discipline() {
+    install_router();
+    let result = std::panic::catch_unwind(|| {
+        with_router(|_registry| {
+            with_router(|_inner| {});
+        });
+    });
+    let message = result
+        .as_ref()
+        .err()
+        .map(|p| {
+            p.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    assert!(result.is_err(), "reentrant with_router must panic");
+    assert!(
+        message.contains("SessionRegistry borrow held across a callback"),
+        "unexpected panic message: {message}"
+    );
+}
+
+/// Exactly-one-router (review finding 2): `install_router` is idempotent and
+/// `router_handle` hands out clones of the *same* `Rc` — it never constructs or
+/// re-initializes a second registry.
+#[test]
+fn router_is_created_once_and_shared() {
+    install_router();
+    let first = router_handle().expect("install_router created the router");
+    install_router(); // idempotent
+    let second = router_handle().expect("still installed");
+    assert!(
+        Rc::ptr_eq(&first, &second),
+        "router_handle must return the one shared router, never a new one"
+    );
 }
 use termigator_core::config::doc;
 use termigator_core::session_state::TabIcon;
@@ -37,6 +76,140 @@ fn effects_have_one_json_shape_each() {
     });
     assert_eq!(e, json!({"k": "reconnect", "attempt": 2, "log": "/l"}));
     assert_eq!(effect_json(&Effect::CloseTab), json!({"k": "close"}));
+}
+
+/// One of each [`Effect`]; the match has no wildcard, so a new variant fails to compile here
+/// until it is listed (and so reaches the contract test below).
+fn every_effect() -> Vec<Effect> {
+    let all = vec![
+        Effect::SendStartupCommands("ls".into()),
+        Effect::ScheduleReconnect {
+            after: std::time::Duration::from_secs(1),
+            attempt: 1,
+        },
+        Effect::UpdateTitle("t".into()),
+        Effect::SetTooltip("t".into()),
+        Effect::SetIcon(TabIcon::Disconnected),
+        Effect::SetLogMarker(true),
+        Effect::ShowStoppedOverlay { text: "x".into() },
+        Effect::HideStoppedOverlay,
+        Effect::Restart { log: None },
+        Effect::Reconnect {
+            attempt: 1,
+            log: None,
+        },
+        Effect::RetryPlain {
+            inner: "ssh h".into(),
+            log: None,
+        },
+        Effect::CloseTab,
+        Effect::SaveOutput,
+        Effect::AlertWindow,
+        Effect::RearmActivity,
+        Effect::NotifyDisconnect {
+            label: "h".into(),
+            lived: std::time::Duration::from_secs(1),
+        },
+    ];
+    for e in &all {
+        match e {
+            Effect::SendStartupCommands(_)
+            | Effect::ScheduleReconnect { .. }
+            | Effect::UpdateTitle(_)
+            | Effect::SetTooltip(_)
+            | Effect::SetIcon(_)
+            | Effect::SetLogMarker(_)
+            | Effect::ShowStoppedOverlay { .. }
+            | Effect::HideStoppedOverlay
+            | Effect::Restart { .. }
+            | Effect::Reconnect { .. }
+            | Effect::RetryPlain { .. }
+            | Effect::CloseTab
+            | Effect::SaveOutput
+            | Effect::AlertWindow
+            | Effect::RearmActivity
+            | Effect::NotifyDisconnect { .. } => {}
+        }
+    }
+    all
+}
+
+/// The Rust↔QML contract of the tab effects (audit M-4): every `k` the core sends has a
+/// `case` in `TabSession.apply`, and every `case` there is something the core sends. A renamed
+/// key on either side fails here instead of being an `undefined` at run time. `schedule` is
+/// sent but acted on by the core's own timer (`next_deadline`), so QML has no case for it;
+/// `warn` comes from `warn()`.
+#[test]
+fn every_effect_kind_has_its_qml_case_and_back() {
+    let qml = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("qml/terminal/TabSession.qml"),
+    )
+    .expect("TabSession.qml");
+    let body = qml
+        .split("function apply(e)")
+        .nth(1)
+        .expect("TabSession.apply")
+        .split("\n    }\n")
+        .next()
+        .expect("end of apply");
+    let handled: BTreeSet<String> = body
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("case \""))
+        .filter_map(|l| l.split('"').next())
+        .map(str::to_owned)
+        .collect();
+    let mut sent: BTreeSet<String> = every_effect()
+        .iter()
+        .map(|e| effect_json(e)["k"].as_str().expect("k").to_owned())
+        .collect();
+    sent.insert("warn".to_owned());
+    sent.remove("schedule");
+    assert_eq!(sent, handled);
+}
+
+/// The field half of the effects contract (audit 2 D-4): every `e.<field>` that a `case` of
+/// `TabSession.apply` reads is a key `effect_json` sends for that `k` (for `warn`: a key of
+/// the object `warn` builds in `terminal_qobj.rs`). A renamed key on either side fails here
+/// instead of being an `undefined` at run time.
+#[test]
+fn qml_effect_cases_read_only_fields_effect_json_sends() {
+    use crate::qml_contract::{
+        case_body, fields_read, function_body, literal_keys, object_keys, qml,
+    };
+    use std::collections::BTreeMap;
+
+    let source = qml("terminal/TabSession.qml");
+    let apply = function_body(&source, "function apply(e)");
+    let mut sent: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for effect in every_effect() {
+        let json = effect_json(&effect);
+        let k = json["k"].as_str().expect("k").to_owned();
+        let mut keys = object_keys(&json);
+        keys.remove("k");
+        sent.insert(k, keys);
+    }
+    // `warn` is not an `Effect` here: `TerminalCore.warn` emits it (terminal_qobj.rs).
+    let rust = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal_qobj/effects.rs"),
+    )
+    .expect("src/terminal_qobj.rs");
+    let mut warn = literal_keys(function_body(&rust, "fn warn("));
+    warn.remove("k");
+    sent.insert("warn".to_owned(), warn);
+
+    for (k, keys) in &sent {
+        // `schedule` is acted on by the core's own timer (`next_deadline`): no QML case.
+        let Some(body) = case_body(apply, k) else {
+            continue;
+        };
+        let read = fields_read(body, "e");
+        let missing: Vec<&String> = read.difference(keys).collect();
+        assert!(
+            missing.is_empty(),
+            "qml/terminal/TabSession.qml: apply(), case \"{k}\" reads e.{missing:?}, \
+             which effect_json does not send for that k (keys: {keys:?})"
+        );
+    }
 }
 
 #[test]
@@ -101,40 +274,54 @@ fn look_carries_the_background_setting_for_every_tab() {
     );
 }
 
-#[test]
-fn distro_goes_into_the_equal_saved_entry_only() {
-    let mut cfg =
-        yaml("connections:\n- {name: a, host: h1}\n- {name: b, host: h2, distro: debian}\n");
-    assert!(set_distro_in(
-        &mut cfg,
-        &yaml("{name: a, host: h1}\n"),
-        "ubuntu"
-    ));
-    assert!(set_distro_in(
-        &mut cfg,
-        &yaml("{name: b, host: h2, distro: debian}\n"),
-        "arch"
-    ));
-    assert!(!set_distro_in(&mut cfg, &yaml("{name: c}\n"), "arch"));
-    let conns = cfg.get("connections").expect("connections");
-    let Value::Seq(list) = conns else {
-        panic!("a list")
-    };
-    assert_eq!(list[0].get("distro"), Some(&Value::Str("ubuntu".into())));
-    assert_eq!(list[1].get("distro"), Some(&Value::Str("arch".into())));
-}
+// ---- Phase 3: the sink worker's generation ---------------------------------------------------
 
+/// The `gen` check of the sink events (P3-4): only a batch of the current
+/// worker generation is applied — the worker the core replaced or closed has
+/// no voice in this one, so a late `Cwd` cannot reach the next session.
 #[test]
-fn os_errors_read_like_golden() {
-    // "Permission denied" is errno 13 on Unix, ERROR_ACCESS_DENIED (5) on Windows.
-    let (n, text) = if cfg!(windows) {
-        (5, "Access is denied.")
-    } else {
-        (13, "Permission denied")
-    };
-    let e = std::io::Error::from_raw_os_error(n);
-    assert_eq!(
-        os_error_text(&e, Path::new("/x/y.log")),
-        format!("[Errno {n}] {text}: '/x/y.log'")
+fn a_sink_batch_of_another_generation_is_dropped() {
+    assert!(
+        sink_batch_is_current(1, 1),
+        "the current worker's batch is applied"
+    );
+    assert!(
+        !sink_batch_is_current(0, 1),
+        "a batch of the replaced worker is dropped"
+    );
+    assert!(
+        !sink_batch_is_current(2, 1),
+        "a batch of the closed worker is dropped"
     );
 }
+
+// ---- the run's remembered plain-shell lines (audit 2 §4, D4) --------------------------------
+
+/// An `AppState` like `run()` builds, without touching the user's config directory.
+fn plain_state() -> AppState {
+    AppState {
+        paths: crate::shell_qobj::app_paths(),
+        cfg: yaml(""),
+        last_konsole_pid: None,
+        supervisor: Arc::new(Supervisor::new()),
+        gates: crate::app::gates::GateRegistry::new(crate::app::cm_gate::Budgets::default()),
+        plain_shell_lines: Vec::new(),
+        transfer_queues: std::collections::HashMap::new(),
+    }
+}
+
+/// `Effect::RetryPlain` is remembered in the shared state, not in a process-wide static: the
+/// same `AppState` then starts the line plainly at once, while a fresh state (a new run, another
+/// test's app) has never seen the failure.
+#[test]
+fn retry_plain_is_remembered_per_state() {
+    let mut app = plain_state();
+    assert!(!needs_plain_shell(&app, "ssh h"));
+    remember_plain_shell(&mut app, "ssh h");
+    assert!(needs_plain_shell(&app, "ssh h"));
+    assert!(!needs_plain_shell(&app, "ssh other"));
+    let fresh = plain_state();
+    assert!(!needs_plain_shell(&fresh, "ssh h"));
+}
+
+mod proc;

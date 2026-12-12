@@ -47,9 +47,54 @@ pub struct Launched {
     pub log_path: PathBuf,
 }
 
+/// The lines of a smoke's stderr that are a JavaScript error in *our* QML: a handler that threw
+/// stops halfway and the check can still quit with 0, so a passing exit status alone lies.
+/// KDE's style QML (`org/kde/desktop`), binding-loop warnings and Qt's harmless chatter are not
+/// ours; a stack overflow is always ours, wherever it is reported.
+pub fn qml_errors(log: &str) -> Vec<&str> {
+    const JS_ERRORS: [&str; 5] = [
+        "RangeError",
+        "TypeError",
+        "ReferenceError",
+        "SyntaxError",
+        "Maximum call stack size exceeded",
+    ];
+    log.lines()
+        .filter(|line| {
+            // An overflow reported from KDE's style still comes from our recursion (it was
+            // `org/kde/desktop/SplitView.qml` in the pane rebuild loop).
+            if line.contains("Maximum call stack size exceeded") {
+                return true;
+            }
+            if line.contains("org/kde/desktop")
+                || line.contains("Binding loop detected")
+                || line.contains("propagateSizeHints")
+                || line.contains("qt.qml.propertyCache")
+            {
+                return false;
+            }
+            line.contains("qrc:/qt/qml/Termigator/")
+                && (JS_ERRORS.iter().any(|error| line.contains(error))
+                    || (line.contains("Error:")
+                        && (line.contains("Cannot ")
+                            || line.contains("is not defined")
+                            || line.contains("is not a function"))))
+        })
+        .collect()
+}
+
 impl Launched {
+    /// The smoke's stderr; panics when it holds a JavaScript error from our QML, listing both the
+    /// offending lines and the whole log.
     pub fn log(&self) -> String {
-        fs::read_to_string(&self.log_path).unwrap_or_default()
+        let log = fs::read_to_string(&self.log_path).unwrap_or_default();
+        let errors = qml_errors(&log);
+        assert!(
+            errors.is_empty(),
+            "JavaScript error(s) in the app's QML:\n{}\n\nstderr:\n{log}",
+            errors.join("\n")
+        );
+        log
     }
 
     /// Waits up to `secs` for the process to quit; `tick` runs every 100 ms with the log so far.

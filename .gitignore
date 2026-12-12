@@ -39,6 +39,7 @@ compat/.venv*/
 /RELEASE_READINESS_REPORT.md
 /RELEASE_CHECKLIST.md
 /RELEASE_NOTES_DRAFT.md
+/RELEASE_HOWTO.md
 /THIRD_PARTY_NOTICES.md
 # Build leftovers of old checkouts, editor backups
 /build/

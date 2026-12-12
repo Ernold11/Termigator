@@ -1,5 +1,6 @@
 //! Update check against a local "latest release" file (`TERMIGATOR_UPDATE_URL`): banner, skip,
 //! the welcome box's check box, and nothing at all with `window.check_updates: false`.
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

@@ -103,6 +103,72 @@ pub fn verify(
     Err(VerifyError::UnknownKey)
 }
 
+/// A bare file name from the release (`../x.exe` → `x.exe`, `` → ``): a download never leaves
+/// the folder it was asked for.
+pub fn download_file_name(name: &str) -> String {
+    Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The release's download size, as the QML side reports it (`0` = unknown): not a finite,
+/// positive number means unknown, so [`verify`] skips the size check.
+pub fn size_from_qml(size: f64) -> u64 {
+    if size.is_finite() && size > 0.0 {
+        size as u64
+    } else {
+        0
+    }
+}
+
+/// Checks the downloaded installer against the signature downloaded next to it
+/// ([`verify`]): made by one of the release keys (`keys`), over this very file, naming
+/// `name`. `""` never: the error text is what the dialog shows.
+pub fn verify_download(
+    installer: &Path,
+    signature_path: &Path,
+    name: &str,
+    size: u64,
+    keys: &[&str],
+) -> Result<(), String> {
+    std::fs::read_to_string(signature_path)
+        .map_err(|e| format!("cannot read the signature: {e}"))
+        .and_then(|sig| verify(installer, &sig, name, size, keys).map_err(|e| e.to_string()))
+}
+
+/// The installer may run only when this very one passed the signature check and this
+/// installation was made by the installer. The error texts are what the dialog shows.
+pub fn install_precheck(
+    verified: Option<&Path>,
+    installer: &Path,
+    installation: Option<Installation>,
+) -> Result<Installation, &'static str> {
+    if verified != Some(installer) {
+        return Err("The installer has not been verified.");
+    }
+    installation.ok_or(
+        "This copy of Termigator was not installed by the installer: download the new version from the release page.",
+    )
+}
+
+/// The next start's view of how an update ended (`None` when nothing was pending): the JSON
+/// the dialog shows and whether the download folder may go (`true` for an update; the
+/// installer's log lives there after a failed one, so the folder stays).
+pub fn outcome_view(outcome: Option<Outcome>) -> Option<(J, bool)> {
+    match outcome {
+        Some(Outcome::Updated { to }) => {
+            Some((json!({"result": "updated", "to": to, "log": ""}), true))
+        }
+        // The download folder stays: the installer's log is there.
+        Some(Outcome::Failed { to, log }) => Some((
+            json!({"result": "failed", "to": to, "log": log.to_string_lossy()}),
+            false,
+        )),
+        None => None,
+    }
+}
+
 /// An installation made by the Windows installer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installation {
@@ -407,6 +473,104 @@ mod tests {
         let args = installer_args(&mine, 1, Path::new("x.log"));
         assert!(args.iter().any(|a| a == "/CURRENTUSER"));
         assert!(!args.iter().any(|a| a == "/ALLUSERS"));
+    }
+
+    #[test]
+    fn downloads_take_a_bare_file_name_and_a_sane_size() {
+        assert_eq!(download_file_name("../x.exe"), "x.exe");
+        assert_eq!(download_file_name(""), "");
+        assert_eq!(
+            download_file_name("termigator-9.9.9-setup.exe"),
+            "termigator-9.9.9-setup.exe"
+        );
+        assert_eq!(download_file_name("a/b/x.exe"), "x.exe");
+        assert_eq!(size_from_qml(80_000_000.0), 80_000_000);
+        assert_eq!(size_from_qml(0.0), 0);
+        assert_eq!(size_from_qml(-1.0), 0);
+        assert_eq!(size_from_qml(f64::NAN), 0);
+        assert_eq!(size_from_qml(f64::INFINITY), 0);
+    }
+
+    #[test]
+    fn the_signature_file_is_read_where_it_was_downloaded() {
+        let key = test_key();
+        assert!(matches!(
+            verify_download(
+                &fixture(NAME),
+                Path::new("missing.minisig"),
+                NAME,
+                0,
+                &[&key]
+            ),
+            Err(e) if e.starts_with("cannot read the signature: ")
+        ));
+        // The signature file is there, but only the release keys count: unknown key.
+        assert!(matches!(
+            verify_download(
+                &fixture(NAME),
+                fixture(&format!("{NAME}.minisig")).as_path(),
+                NAME,
+                0,
+                &[]
+            ),
+            Err(e) if e == VerifyError::UnknownKey.to_string()
+        ));
+    }
+
+    #[test]
+    fn installing_needs_a_verified_installer_and_an_installation() {
+        let inst = Installation {
+            root: PathBuf::from(r"C:\Program Files\Termigator"),
+            per_user: false,
+        };
+        let installer = Path::new(r"C:\Temp\termigator-9.9.9-setup.exe");
+        // Not verified (or another file was): no.
+        assert_eq!(
+            install_precheck(None, installer, Some(inst.clone())),
+            Err("The installer has not been verified.")
+        );
+        assert_eq!(
+            install_precheck(
+                Some(Path::new(r"C:\Temp\other.exe")),
+                installer,
+                Some(inst.clone())
+            ),
+            Err("The installer has not been verified.")
+        );
+        // Verified, but not an installer-made installation.
+        assert_eq!(
+            install_precheck(Some(installer), installer, None),
+            Err(
+                "This copy of Termigator was not installed by the installer: download the new version from the release page."
+            )
+        );
+        // Both: the installation goes to the installer.
+        assert_eq!(
+            install_precheck(Some(installer), installer, Some(inst.clone())),
+            Ok(inst)
+        );
+    }
+
+    #[test]
+    fn the_outcome_tells_the_dialog_what_happened() {
+        let updated = outcome_view(Some(Outcome::Updated { to: "9.9.9".into() }));
+        assert_eq!(
+            updated,
+            Some((json!({"result": "updated", "to": "9.9.9", "log": ""}), true))
+        );
+        let log = PathBuf::from(r"C:\Temp\install-9.9.9.log");
+        let failed = outcome_view(Some(Outcome::Failed {
+            to: "9.9.9".into(),
+            log: log.clone(),
+        }));
+        assert_eq!(
+            failed,
+            Some((
+                json!({"result": "failed", "to": "9.9.9", "log": log}),
+                false
+            ))
+        );
+        assert_eq!(outcome_view(None), None);
     }
 
     #[test]

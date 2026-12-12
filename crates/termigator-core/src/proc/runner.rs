@@ -49,6 +49,8 @@ pub enum RunnerError {
         #[source]
         source: std::io::Error,
     },
+    #[error("cannot start a thread: {0}")]
+    Thread(std::io::Error),
 }
 
 /// What to run. Nothing is inherited: the caller supplies the whole environment.
@@ -80,8 +82,9 @@ impl Command {
 /// Final result, delivered once.
 #[derive(Debug)]
 pub struct Outcome {
-    /// Exit code / terminating signal of the process-group leader.
-    pub status: ExitStatus,
+    /// Exit code / terminating signal of the process-group leader; `None` when the leader
+    /// could not be reaped (`wait()` failed): its real end is unknown, never a success.
+    pub status: Option<ExitStatus>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
@@ -93,11 +96,13 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// Exit code, or `128 + signal` like a shell.
+    /// Exit code, or `128 + signal` like a shell; `-1` when unknown (not reaped).
     pub fn code(&self) -> i32 {
         self.status
-            .code()
-            .or_else(|| platform::exit_signal(&self.status).map(|s| 128 + s))
+            .and_then(|s| {
+                s.code()
+                    .or_else(|| platform::exit_signal(&s).map(|sig| 128 + sig))
+            })
             .unwrap_or(-1)
     }
 }
@@ -117,11 +122,22 @@ impl CancelHandle {
 pub struct Running {
     cancel: CancelHandle,
     rx: Receiver<Outcome>,
+    /// PID of the process [`Command`] started (the process-group leader), read from the
+    /// `Child` right after a successful spawn, before it moves into the supervise thread.
+    /// The direct child only: with `sshpass` this is the sshpass wrapper, not the ssh
+    /// inside it, and never a grandchild or an ssh ControlMaster.
+    pid: u32,
 }
 
 impl Running {
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
+    }
+
+    /// PID of the process [`Command`] started, as [`Child::id`] reported it right after
+    /// the spawn. The direct child only — never a grandchild or an ssh ControlMaster.
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 
     /// The channel that receives the single [`Outcome`].
@@ -201,44 +217,86 @@ pub fn spawn(mut cmd: Command) -> Result<Running, RunnerError> {
     if let Some(hook) = SPAWN_HOOK.get() {
         hook(&child);
     }
+    // The PID is read while the Child is still here, before the supervise thread takes it.
+    let pid = child.id();
 
     let cap = cmd.max_output;
-    let out = child.stdout.take().map(|r| capture(r, cap));
-    let err = child.stderr.take().map(|r| capture(r, cap));
+    let out = match child.stdout.take().map(|r| capture(r, cap)) {
+        Some(Ok(handle)) => Some(handle),
+        Some(Err(e)) => return Err(thread_failed(child, e)),
+        None => None,
+    };
+    let err = match child.stderr.take().map(|r| capture(r, cap)) {
+        Some(Ok(handle)) => Some(handle),
+        Some(Err(e)) => return Err(thread_failed(child, e)),
+        None => None,
+    };
     if let Some(mut w) = child.stdin.take() {
         let data = cmd.stdin;
         // A child that exits without reading gives EPIPE; that is not an error here.
-        thread::spawn(move || {
-            let _ = w.write_all(&data);
-        });
+        if let Err(e) = thread::Builder::new()
+            .name("termigator-stdin".to_owned())
+            .spawn(move || {
+                let _ = w.write_all(&data);
+            })
+        {
+            return Err(thread_failed(child, e));
+        }
     }
 
     let cancel = CancelHandle::default();
     let (tx, rx) = mpsc::channel();
     let flag = cancel.clone();
     let timeout = cmd.timeout;
-    thread::spawn(move || {
-        let _ = tx.send(supervise(child, out, out_files, cap, err, &flag, timeout));
-    });
-    Ok(Running { cancel, rx })
+    // The child moves into the supervisor thread only after that thread started: if the
+    // thread cannot start, the child is still here to be killed and reaped (Phase 4) —
+    // `Builder::spawn` would otherwise drop it un-reaped with the failed closure.
+    let (child_tx, child_rx) = mpsc::channel();
+    if let Err(e) = thread::Builder::new()
+        .name("termigator-supervise".to_owned())
+        .spawn(move || {
+            // recv fails only if the starter died before sending; then nothing runs.
+            if let Ok(child) = child_rx.recv() {
+                let _ = tx.send(supervise(child, out, out_files, cap, err, &flag, timeout));
+            }
+        })
+    {
+        return Err(thread_failed(child, e));
+    }
+    // The receiver is the thread just started, blocked on this send: it cannot fail.
+    let _ = child_tx.send(child);
+    Ok(Running { cancel, rx, pid })
+}
+
+/// A child that already started must not outlive a failed thread: kill its group and reap
+/// it, so nothing is left running and no zombie stays (Phase 4).
+fn thread_failed(mut child: Child, e: std::io::Error) -> RunnerError {
+    platform::group_kill(child.id());
+    let _ = child.wait();
+    RunnerError::Thread(e)
 }
 
 type Captured = (Vec<u8>, bool);
 
-fn capture<R: Read + Send + 'static>(mut r: R, cap: usize) -> JoinHandle<Captured> {
-    thread::spawn(move || {
-        let (mut data, mut truncated) = (Vec::new(), false);
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = r.read(&mut buf) {
-            if n == 0 {
-                break;
+fn capture<R: Read + Send + 'static>(
+    mut r: R,
+    cap: usize,
+) -> std::io::Result<JoinHandle<Captured>> {
+    thread::Builder::new()
+        .name("termigator-capture".to_owned())
+        .spawn(move || {
+            let (mut data, mut truncated) = (Vec::new(), false);
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let room = cap.saturating_sub(data.len());
+                data.extend_from_slice(&buf[..n.min(room)]);
+                truncated |= n > room;
             }
-            let room = cap.saturating_sub(data.len());
-            data.extend_from_slice(&buf[..n.min(room)]);
-            truncated |= n > room;
-        }
-        (data, truncated)
-    })
+            (data, truncated)
+        })
 }
 
 fn supervise(
@@ -277,9 +335,8 @@ fn supervise(
         }
         thread::sleep(TICK);
     }
-    let status = child
-        .wait()
-        .unwrap_or_else(|_| platform::exit_status_success());
+    // A failed wait is an unknown end, never a fabricated success.
+    let status = child.wait().ok();
     let join = |h: Option<JoinHandle<Captured>>| h.and_then(|h| h.join().ok()).unwrap_or_default();
     let read = |path: &std::path::Path| {
         let data = std::fs::read(path).unwrap_or_default();

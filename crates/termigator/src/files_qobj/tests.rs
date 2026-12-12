@@ -3,6 +3,7 @@
 use super::*;
 use crate::files_helper_qobj::scp_plan_json;
 use crate::files_sync_qobj::plan_json;
+use crate::gate_start::begin_attempt;
 use termigator_core::config::doc;
 use termigator_core::remote::sync::{SyncAction, SyncOp};
 
@@ -17,36 +18,6 @@ fn entry(name: &str, is_dir: bool) -> RemoteEntry {
         link_target: Vec::new(),
         owner: "u:g".to_owned(),
     }
-}
-
-#[test]
-fn err_text_is_the_last_line_or_the_exit_code() {
-    assert_eq!(
-        err_text(b"warning\nPermission denied\n", 1),
-        "Permission denied"
-    );
-    assert_eq!(err_text(b"  \n", 3), "failed (exit 3)");
-    assert_eq!(err_text(b"", 124), "failed (exit 124)");
-}
-
-#[test]
-fn clash_question_lists_ten_names_and_an_ellipsis() {
-    let names: Vec<String> = (1..=12).map(|i| format!("f{i}")).collect();
-    let q = clash_question(&names, "/srv");
-    assert!(
-        q.starts_with("12 item(s) already exist in /srv:\n  • f1\n"),
-        "{q}"
-    );
-    assert!(
-        q.contains("  • f10\n  …\n\nOverwrite them, or skip them?"),
-        "{q}"
-    );
-    assert!(!q.contains("f11"), "{q}");
-    let one = clash_question(&names[..1], "/srv");
-    assert_eq!(
-        one,
-        "1 item(s) already exist in /srv:\n  • f1\n\nOverwrite them, or skip them?"
-    );
 }
 
 #[test]
@@ -67,15 +38,6 @@ fn delete_questions_name_what_goes() {
     assert_eq!(
         delete_question_text(&[&file, &file]),
         "Delete 2 remote item(s)?\n  • f.txt\n  • f.txt\nThis cannot be undone."
-    );
-}
-
-#[test]
-fn listing_status_counts_shown_total_and_folders() {
-    let entries = [entry("a", true), entry("b", false), entry(".c", false)];
-    assert_eq!(
-        listing_status("box", b"/srv", 2, &entries),
-        "box · /srv — 2 shown (3 total, 1 dir(s))"
     );
 }
 
@@ -200,10 +162,287 @@ fn scp_plan_runs_in_the_terminal_and_pauses_an_external_one() {
     assert_eq!(scp_plan_json(&cfg, &rdp, &name, "/x", true), json!({}));
 }
 
+// ---- Stage 2.1b: supervised spawn -----------------------------------------------------------
+
+fn os_argv(items: &[&str]) -> Vec<OsString> {
+    items.iter().map(OsString::from).collect()
+}
+
+/// The classification follows the real argv: the app's three ControlMaster options count
+/// only when they are all there and `ControlPersist` is actually active.
 #[test]
-fn upload_clash_names_are_the_dropped_names_the_folder_has() {
-    let there = [entry("a.txt", false), entry("conf", true)];
-    let paths = ["/tmp/x/a.txt", "/tmp/x/b.txt", "/home/u/conf"].map(String::from);
-    assert_eq!(upload_clash_names(&paths, &there), ["a.txt", "conf"]);
-    assert!(upload_clash_names(&paths, &[]).is_empty());
+fn classify_ssh_follows_the_real_argv() {
+    use termigator_core::proc::supervisor::{Observed, SshClass};
+    let helper = (SshClass::Helper, Observed::Foreground);
+    let persist = (SshClass::ControlPersist, Observed::ControlPersistForeground);
+    // Plain helper ssh: no ControlMaster options at all.
+    let plain = os_argv(&["ssh", "-o", "ConnectTimeout=10", "u@h", "exec sh -c 'ls'"]);
+    assert_eq!(classify_ssh(&plain), helper);
+    // The shape `ssh_control_opts` adds: all three options as separate `-o` pairs.
+    let app_opts = os_argv(&[
+        "ssh",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPath=/run/user/1/cm-%C",
+        "-o",
+        "ControlPersist=60",
+        "u@h",
+        "stat -c '%s %Y' -- '/x'",
+    ]);
+    assert_eq!(classify_ssh(&app_opts), persist);
+    // `ControlPersist=no` is not active persistence; a lone `ControlPersist` is not either
+    // (`ControlMaster` and `ControlPath` must be there too).
+    let off = os_argv(&[
+        "ssh",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPath=/run/user/1/cm-%C",
+        "-o",
+        "ControlPersist=no",
+        "u@h",
+        "ls",
+    ]);
+    assert_eq!(classify_ssh(&off), helper);
+    let lone = os_argv(&["ssh", "-o", "ControlPersist=60", "u@h", "ls"]);
+    assert_eq!(classify_ssh(&lone), helper);
+    // sshpass wraps ssh (`sshpass -e ssh …`): the options follow the `ssh` token. (The
+    // observed pid will be sshpass's, never the ssh inside it.)
+    let sshpass = os_argv(&[
+        "sshpass",
+        "-e",
+        "ssh",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPath=/run/user/1/cm-%C",
+        "-o",
+        "ControlPersist=60",
+        "u@h",
+        "ls",
+    ]);
+    assert_eq!(classify_ssh(&sshpass), persist);
+    // The combined `-oX=v` spelling means the same.
+    let joined = os_argv(&[
+        "ssh",
+        "-oControlMaster=auto",
+        "-oControlPath=/run/user/1/cm-%C",
+        "-oControlPersist=60",
+        "u@h",
+    ]);
+    assert_eq!(classify_ssh(&joined), persist);
+    // A mosh line has no direct ssh token (mosh runs that ssh only for the handshake).
+    let mosh = os_argv(&["mosh", "--ssh=ssh -o ControlMaster=auto", "u@h"]);
+    assert_eq!(classify_ssh(&mosh), helper);
+    // scp and sftp are the transfer faces of the same ssh configuration (T5): the same
+    // three options classify them as ControlPersist.
+    let scp = os_argv(&[
+        "scp",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPath=/run/user/1/cm-%C",
+        "-o",
+        "ControlPersist=60",
+        "-P",
+        "2222",
+        "/tmp/f",
+        "u@h.invalid:/r/f",
+    ]);
+    assert_eq!(classify_ssh(&scp), persist);
+    let sftp = os_argv(&[
+        "sftp",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPath=/run/user/1/cm-%C",
+        "-o",
+        "ControlPersist=60",
+        "-b",
+        "/tmp/batch",
+        "u@h.invalid",
+    ]);
+    assert_eq!(classify_ssh(&sftp), persist);
+    let plain_scp = os_argv(&["scp", "/tmp/f", "u@h.invalid:/r/f"]);
+    assert_eq!(classify_ssh(&plain_scp), helper);
+}
+
+/// A supervised spawn reports `spawned()` with the pid `Running` exposes, and `exited()`
+/// only once the caller holds the real outcome.
+#[cfg(unix)]
+#[test]
+fn supervised_spawn_tracks_the_attempt() {
+    use termigator_core::proc::supervisor::{EntryState, Supervisor};
+    let sup = Supervisor::new();
+    let mut cmd = Command::new(["/bin/sh", "-c", "echo ok"]);
+    cmd.env.insert("PATH".into(), "/usr/bin:/bin".into());
+    let (running, attempt) = supervised_spawn(&sup, cmd).expect("spawn");
+    let entry = sup.entry(attempt).expect("attempt is tracked");
+    assert_eq!(entry.state(), EntryState::Running);
+    assert_eq!(entry.observed_process_pid(), Some(running.pid()));
+    assert_eq!(entry.master_pid(), None, "no master discovery in 2.1b");
+    let out = running.wait().expect("outcome");
+    report_exit(&sup, attempt, &out);
+    assert!(sup.entry(attempt).is_none(), "resolved attempt is removed");
+}
+
+/// An outcome whose leader could not be reaped (`status == None`) is no exit: the
+/// Supervisor hears nothing and the attempt stays open for the shutdown sweep.
+#[cfg(unix)]
+#[test]
+fn report_exit_ignores_an_unreaped_outcome() {
+    use termigator_core::proc::runner::Outcome;
+    use termigator_core::proc::supervisor::{EntryState, Supervisor};
+    let sup = Supervisor::new();
+    let rx = sup.take_receiver().expect("receiver");
+    let mut cmd = Command::new(["/bin/sh", "-c", "true"]);
+    cmd.env.insert("PATH".into(), "/usr/bin:/bin".into());
+    let (running, attempt) = supervised_spawn(&sup, cmd).expect("spawn");
+    running.wait().expect("outcome");
+    let unreaped = Outcome {
+        status: None,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        timed_out: false,
+        cancelled: false,
+    };
+    assert_eq!(unreaped.code(), -1, "unknown end, never a success");
+    report_exit(&sup, attempt, &unreaped);
+    assert_eq!(
+        sup.entry(attempt).map(|e| e.state()),
+        Some(EntryState::Running),
+        "no exited() without a reap"
+    );
+    assert_eq!(rx.try_iter().count(), 1, "only AttemptSpawned");
+}
+
+/// A runner error is `spawn_failed()` — the process never came to be.
+#[test]
+fn supervised_spawn_reports_a_failed_spawn() {
+    use termigator_core::proc::supervisor::Supervisor;
+    let sup = Supervisor::new();
+    let e = supervised_spawn(&sup, Command::new(["/nonexistent/termigator-nope"]))
+        .expect_err("missing binary");
+    assert!(e.to_string().contains("cannot start"), "{e}");
+    let attempt = termigator_core::proc::supervisor::AttemptId::new(1);
+    assert!(sup.entry(attempt).is_none(), "resolved attempt is removed");
+}
+
+/// `begin()` refused (Supervisor shutting down): nothing runs, nothing is tracked.
+#[test]
+fn supervised_spawn_refuses_when_the_supervisor_shuts_down() {
+    use termigator_core::proc::supervisor::Supervisor;
+    let sup = Supervisor::new();
+    sup.shutdown();
+    let e = supervised_spawn(&sup, Command::new(["/bin/true"])).expect_err("shutdown");
+    assert!(e.to_string().contains("not started"), "{e}");
+}
+
+// ---- Stage 2.2c: gate-ready begin/spawn split -----------------------------------------------
+
+/// `spawn_attempt` reports `spawned()` with the pid, and the exit stays with
+/// the caller: only `report_exit` (after a real `wait()`) resolves the attempt.
+#[cfg(unix)]
+#[test]
+fn spawn_attempt_reports_the_spawn_and_the_exit_stays_with_the_caller() {
+    use termigator_core::proc::supervisor::{EntryState, Supervisor};
+    let sup = Supervisor::new();
+    let argv = os_argv(&["/bin/sh", "-c", "echo ok"]);
+    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let mut cmd = Command::new(argv.iter().cloned());
+    cmd.env.insert("PATH".into(), "/usr/bin:/bin".into());
+    let running = spawn_attempt(&sup, attempt, cmd).expect("spawn");
+    let entry = sup.entry(attempt).expect("tracked");
+    assert_eq!(entry.state(), EntryState::Running);
+    assert_eq!(entry.observed_process_pid(), Some(running.pid()));
+    let out = running.wait().expect("outcome");
+    assert!(sup.entry(attempt).is_some(), "nothing resolved yet");
+    report_exit(&sup, attempt, &out);
+    assert!(sup.entry(attempt).is_none(), "resolved by the caller");
+}
+
+/// A runner refusal in `spawn_attempt` is `spawn_failed()` — the process never
+/// came to be, and the attempt is resolved (removed).
+#[test]
+fn spawn_attempt_reports_a_failed_spawn() {
+    use termigator_core::proc::supervisor::Supervisor;
+    let sup = Supervisor::new();
+    let argv = os_argv(&["/nonexistent/termigator-nope"]);
+    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let e = spawn_attempt(&sup, attempt, Command::new(argv.iter().cloned()))
+        .expect_err("missing binary");
+    assert!(e.to_string().contains("cannot start"), "{e}");
+    assert!(sup.entry(attempt).is_none(), "resolved attempt is removed");
+}
+
+// ---- Stage 2.1d-a: run_blocking_on ----------------------------------------------------------
+
+/// `run_blocking_on` spawns on the begun attempt and reports the whole
+/// lifecycle itself: `spawned` on the way in, `exited` (status 0) once the
+/// runner reaped.
+#[cfg(unix)]
+#[test]
+fn run_blocking_on_reports_spawn_and_exit() {
+    use termigator_core::proc::supervisor::{SupEvent, Supervisor};
+    let sup = Supervisor::new();
+    let rx = sup.take_receiver().expect("receiver");
+    let argv = os_argv(&["/bin/sh", "-c", "echo ok"]);
+    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let done = run_blocking_on(&sup, attempt, &argv, BTreeMap::new(), 10).expect("done");
+    assert_eq!(done.rc, 0);
+    let events: Vec<SupEvent> = rx.try_iter().collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SupEvent::AttemptSpawned { .. })),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SupEvent::AttemptExited { status: 0, .. })),
+        "{events:?}"
+    );
+    assert!(sup.entry(attempt).is_none(), "resolved attempt is removed");
+}
+
+/// A runner refusal in `run_blocking_on` is the 127 `Done` with the error text,
+/// reported as `spawn_failed()` — the attempt is resolved (removed).
+#[test]
+fn run_blocking_on_reports_a_failed_spawn() {
+    use termigator_core::proc::supervisor::Supervisor;
+    let sup = Supervisor::new();
+    let argv = os_argv(&["/nonexistent/termigator-nope"]);
+    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let done = run_blocking_on(&sup, attempt, &argv, BTreeMap::new(), 10).expect("done");
+    assert_eq!(done.rc, 127);
+    assert!(
+        String::from_utf8_lossy(&done.err).contains("cannot start"),
+        "{}",
+        String::from_utf8_lossy(&done.err)
+    );
+    assert!(sup.entry(attempt).is_none(), "resolved attempt is removed");
+}
+
+// ---- Stage 2.1g: the as-user shell start parked at the gate ----------------------------------
+
+/// The release rule for a shell start parked at the gate (U3/U4): a release whose
+/// round no longer matches the parked one is stale — the start was cancelled or
+/// replaced, so it is abandoned (the attempt withdrawn, the env wiped) instead of
+/// being spawned.
+#[test]
+fn a_parked_shell_start_of_another_round_is_stale() {
+    use super::as_user::stale_parked;
+    assert!(
+        !stale_parked(3, 3),
+        "the current round is still the parked one"
+    );
+    assert!(stale_parked(3, 4), "a gen bump abandons the parked start");
+    assert!(
+        stale_parked(4, 3),
+        "a release behind the current round is stale too"
+    );
 }

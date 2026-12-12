@@ -64,7 +64,7 @@ Item {
     }
 
     function readLook() {
-        return JSON.parse(core.look(connJson, host.schemes(), host.dark));
+        return core.look(connJson, host.schemes(), host.dark);
     }
 
     // Applies settings to an open tab: font / scheme / scrollback only when they changed (a
@@ -200,6 +200,14 @@ Item {
         }
     }
 
+    // The start failed (synchronously from `start()`, or after the gate let a
+    // parked start through): a critical box and no tab.
+    function failStart(err) {
+        finished = true;
+        area.message(err);
+        Qt.callLater(() => area.closeTab(tab));
+    }
+
     function begin() {
         const c = host.carry;
         host.carry = null;
@@ -219,12 +227,11 @@ Item {
         };
         const err = core.start(JSON.stringify(request));
         if (err !== "") {
-            // A critical box and no tab.
-            finished = true;
-            area.message(err);
-            Qt.callLater(() => area.closeTab(tab));
+            failStart(err);
             return;
         }
+        // A start parked at the gate keeps the tab open without a session: poll
+        // without a pty does nothing, the overlay shows what it waits for.
         pollTimer.start();
         host.sessionBegan(tab);
     }
@@ -248,10 +255,13 @@ Item {
     TerminalCore {
         id: core
 
-        onEffects: json => {
-            for (const e of JSON.parse(json))
+        onEffects: effects => {
+            for (const e of effects)
                 s.apply(e);
         }
+        // A parked start failed after the gate let it through: like a
+        // synchronous error from start().
+        onStartFailed: err => s.failStart(err)
         onExited: {
             s.finished = true;
             pollTimer.stop();

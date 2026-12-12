@@ -30,6 +30,9 @@ Item {
     property string savedShape: ""
     property int savedCurrent: 0
     property int savedActive: 0
+    property var movedTab: null
+    property int movedTabId: 0
+    property var movedSession: null
     readonly property string longTitle: "beta and a title longer than thirty-two characters"
 
     function fail(reason) {
@@ -58,16 +61,13 @@ Item {
         return null;
     }
 
-    function tree() {
-        return JSON.parse(area.controller.tree());
+    function layout() {
+        return area.controller.layout();
     }
 
-    // Pane views in the tree's depth-first order.
+    // Pane views in the layout's depth-first order.
     function panes() {
-        const out = [];
-        const walk = n => n.children.forEach(c => c.type === "split" ? walk(c) : out.push(area.paneViews[c.id]));
-        walk(tree().root);
-        return out;
+        return layout().panes.map(p => area.paneViews[p.id]);
     }
 
     function titles(view) {
@@ -150,7 +150,7 @@ Item {
     function parentOrientation(paneId) {
         let out = "";
         const walk = n => n.children.forEach(c => c.type === "split" ? walk(c) : (c.id === paneId ? out = n.orientation : null));
-        walk(tree().root);
+        walk(layout().root);
         return out;
     }
 
@@ -207,14 +207,14 @@ Item {
         },
         () => press(shell, Qt.Key_D, Qt.ControlModifier | Qt.ShiftModifier),
         () => {
-            const t = tree();
+            const t = layout();
             expect(area.paneCount === 3 && t.root.children[0].type === "split" && t.root.children[0].orientation === "v", "split down nests");
             const below = panes()[1];
             expect(area.activePane === below.paneId && below.tabIds.length === 0 && below.accent, "empty new pane");
             press(shell, Qt.Key_X, Qt.ControlModifier | Qt.ShiftModifier);
         },
         () => {
-            expect(area.paneCount === 2 && tree().root.children[0].type === "pane", "close pane unwraps");
+            expect(area.paneCount === 2 && layout().root.children[0].type === "pane", "close pane unwraps");
             expect(area.activePane === 0, "active " + area.activePane);
             press(shell, Qt.Key_S, Qt.ControlModifier | Qt.AltModifier);
         },
@@ -250,9 +250,9 @@ Item {
         () => {
             const left = panes()[0];
             const tab = area.activeTab;
-            expect(texts(area.tabMenuEntries(tab, false)) === "Rename tab…,Duplicate tab,Reconnect,-,Log output to file…,Record (asciinema)…,-,Detach to window,Split right,Split down,Close pane,-,Close tab", texts(area.tabMenuEntries(tab, false)));
+            expect(texts(area.tabMenuEntries(tab, false)) === "Rename tab…,Duplicate tab,Reconnect,-,Log output to file…,Record (asciinema)…,-,Detach to window,Split left,Split right,Split up,Split down,Close pane,-,Close tab", texts(area.tabMenuEntries(tab, false)));
             left.openMenu(tab);
-            expect(left.menu.visible && left.menu.count === 13, "menu items " + left.menu.count);
+            expect(left.menu.visible && left.menu.count === 15, "menu items " + left.menu.count);
             left.menu.close();
             tab.closing.connect(() => ++check.closings);
             area.tabReopened.connect(() => ++check.reopened);
@@ -448,7 +448,8 @@ Item {
         // A double click on the tab renames it (the active pane, where addTab puts it).
         () => {
             shell.requestActivate();
-            if (area.messageBox.visible || !shell.active)
+            // The picker closed above is a modal popup window on Windows: it blocks the mouse until its exit transition ends.
+            if (area.messageBox.visible || area.picker.visible || !shell.active)
                 return retry;
             const view = area.paneViews[area.activePane];
             const tab = area.addTab({
@@ -535,7 +536,7 @@ Item {
         () => {
             const p = panes();
             expect(p.length === 2 && titles(p[0]) === "Local shell|gamma|web|d1" && p[0].current === 3, "centre: " + p.map(titles).join(" / "));
-            expect(area.shape(tree().root) === "h(0," + p[1].paneId + ")", "centre: shape " + area.shape(tree().root));
+            expect(layout().shape_key === "h(0," + p[1].paneId + ")", "centre: shape " + layout().shape_key);
             // A plain click still selects (below the drag threshold).
             const btn = tabButton(p[0], area.tabList.find(t => t.title === "gamma"));
             const c = btn.mapToItem(null, btn.width / 3, btn.height / 2);
@@ -560,7 +561,7 @@ Item {
         () => {
             const p = panes();
             expect(p.length === 3 && titles(p[0]) === "d1" && titles(p[1]) === "Local shell|gamma|web" && titles(p[2]) === longTitle, "outer left: " + p.map(titles).join(" / "));
-            expect(tree().root.orientation === "h" && tree().root.children[0].id === p[0].paneId, "outer left: first in the root");
+            expect(layout().root.orientation === "h" && layout().root.children[0].id === p[0].paneId, "outer left: first in the root");
             area.closeTab(area.tabList.find(t => t.title === "d1"), false, true);
             expect(area.paneCount === 2 && titles(panes()[0]) === "Local shell|gamma|web", "layout back");
         },
@@ -569,7 +570,7 @@ Item {
             shell.requestActivate();
             const [left, right] = panes();
             right.focusCurrent(); // a real drag starts on a clicked tab, so its pane is the active one
-            const before = area.controller.tree();
+            const before = JSON.stringify(area.controller.layout());
             area.beginTabDrag(right.currentTab, right);
             const p = left.mapToItem(area, left.width / 2 + area.dockGuide * 1.25, left.height / 2);
             area.updateTabDrag(p);
@@ -577,17 +578,17 @@ Item {
             press(shell, Qt.Key_Escape, 0);
             expect(area.tabDrag === null, "Esc did not cancel");
             area.finishTabDrag();
-            expect(area.controller.tree() === before, "a cancelled drag changed the tree");
+            expect(JSON.stringify(area.controller.layout()) === before, "a cancelled drag changed the tree");
         },
         // Issue #7: an empty pane (split of a one-tab pane) takes a tab dropped on its top sector
         // whole, instead of splitting again.
         () => {
             const [left, right] = panes();
-            check.savedShape = area.shape(tree().root);
+            check.savedShape = layout().shape_key;
             check.savedCurrent = left.current;
             check.savedActive = area.activePane;
             area.setActive(right.paneId);
-            area.split(true);
+            area.split("bottom");
             expect(area.paneCount === 3 && panes()[2].tabIds.length === 0, "empty pane below the right one");
         },
         () => {
@@ -605,14 +606,67 @@ Item {
             expect(area.paneCount === 2 && titles(left) === "Local shell|gamma|web", "web back: " + panes().map(titles).join(" / "));
             area.select(left, check.savedCurrent);
             area.setActive(right.paneId);
-            area.split(true);
+            area.split("bottom");
             const btn = findNamed(panes()[2], "closeEmptyPane");
             expect(btn && btn.visible, "no Close pane button in the empty pane");
             const c = btn.mapToItem(null, btn.width / 2, btn.height / 2);
             Probe.click(shell, c.x, c.y, Qt.LeftButton, 1, 0);
         },
         () => {
-            expect(area.paneCount === 2 && area.shape(tree().root) === check.savedShape, "Close pane button: " + area.shape(tree().root));
+            expect(area.paneCount === 2 && layout().shape_key === check.savedShape, "Close pane button: " + layout().shape_key);
+            area.setActive(check.savedActive);
+        },
+        // Issue #12: Split left / Split up, then Ctrl+Shift+arrows carrying the tab itself.
+        () => {
+            shell.requestActivate();
+            area.setActive(check.savedActive);
+            check.movedTab = area.addTab({
+                "title": "mv",
+                "inner": check.idle
+            }, {
+                "pane": panes()[1].paneId
+            });
+            check.movedTabId = check.movedTab.tabId;
+            check.movedSession = check.movedTab.session;
+            shell.shellActions.actions["view.split_left"].trigger();
+        },
+        () => {
+            const p = panes();
+            expect(area.paneCount === 3 && titles(p[1]) === "mv" && p[1].x < p[2].x, "split left: " + p.map(titles).join(" / "));
+            expect(area.activePane === p[1].paneId && area.tabById(check.movedTabId) === check.movedTab, "split left kept the tab");
+            shell.shellActions.actions["view.split_up"].trigger();
+        },
+        () => {
+            const p = panes();
+            expect(area.paneCount === 4 && p[1].tabIds.length === 0 && titles(p[2]) === "mv", "split up: " + p.map(titles).join(" / "));
+            expect(p[1].y < p[2].y && Math.abs(p[1].x - p[2].x) < 1, "split up is above");
+            shell.requestActivate();
+            area.setActive(p[2].paneId);
+            press(shell, Qt.Key_Up, Qt.ControlModifier | Qt.ShiftModifier);
+        },
+        () => {
+            const p = panes();
+            expect(area.paneCount === 3 && titles(p[1]) === "mv", "Ctrl+Shift+Up: " + p.map(titles).join(" / "));
+            expect(area.tabById(check.movedTabId) === check.movedTab && check.movedTab.session === check.movedSession, "the same tab and session moved up");
+            expect(area.activePane === p[1].paneId && p[1].current === 0, "the moved tab is current in its new pane " + p[1].current);
+            press(shell, Qt.Key_Right, Qt.ControlModifier | Qt.ShiftModifier);
+        },
+        () => {
+            const p = panes();
+            expect(area.paneCount === 2 && titles(p[1]) === longTitle + "|mv", "Ctrl+Shift+Right: " + p.map(titles).join(" / "));
+            expect(area.activePane === p[1].paneId && p[1].current === 1 && area.tabById(check.movedTabId) === check.movedTab, "moved into the neighbour");
+            area.setActive(p[1].paneId);
+            press(shell, Qt.Key_Right, Qt.ControlModifier | Qt.ShiftModifier);
+        },
+        () => {
+            const p = panes();
+            expect(area.paneCount === 3 && titles(p[2]) === "mv" && p[2].x > p[1].x, "edge: split right " + p.map(titles).join(" / "));
+            expect(area.tabById(check.movedTabId) === check.movedTab && check.movedTab.session === check.movedSession, "edge: the same tab and session");
+            area.closeTab(check.movedTab, false, true);
+        },
+        () => {
+            const p = panes();
+            expect(area.paneCount === 2 && layout().shape_key === check.savedShape && titles(p[0]) === "Local shell|gamma|web" && titles(p[1]) === longTitle, "back after the moves: " + layout().shape_key);
             area.setActive(check.savedActive);
         },
     ]
@@ -794,7 +848,14 @@ Item {
         repeat: true
         running: !check.failed && check.step < check.steps.length
         onTriggered: {
-            if (check.steps[check.step]() !== check.retry)
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== check.retry)
                 ++check.step;
         }
     }

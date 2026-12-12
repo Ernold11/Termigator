@@ -42,6 +42,8 @@ git -C "$REPO" describe --exact-match --tags --match "v$VERSION" HEAD >/dev/null
   RELEASE="0.git$(git -C "$REPO" rev-parse --short HEAD)"
 SRC="$(mktemp -d)"
 trap 'rm -rf "$SRC"' EXIT
+# RPM's Version allows no hyphen: a pre-release 0.10.0-beta.1 is 0.10.0~beta.1 (sorts before 0.10.0).
+VERSION="$(printf %s "$VERSION" | tr - '~')"
 log "Exporting git HEAD as termigator-$VERSION.tar.gz"
 git -C "$REPO" archive --prefix="termigator-$VERSION/" HEAD | gzip >"$SRC/termigator-$VERSION.tar.gz"
 # Packaging tooling, not application code: the worktree copy wins.

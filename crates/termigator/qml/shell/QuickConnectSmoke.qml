@@ -144,7 +144,12 @@ Item {
                 return;
             }
             if (check.step < check.steps.length) {
-                check.steps[check.step]();
+                try {
+                    check.steps[check.step]();
+                } catch (e) {
+                    check.fail("step " + check.step + " threw: " + e);
+                    return;
+                }
                 ++check.step;
             }
         }

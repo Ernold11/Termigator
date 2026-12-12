@@ -52,6 +52,10 @@ fn panes_tabs_detach_and_restore_offscreen() {
     let log = run.log();
     assert!(status.success(), "exit {status}, stderr:\n{log}");
     assert!(
+        !log.contains("RangeError"),
+        "a JS stack overflow, stderr:\n{log}"
+    );
+    assert!(
         log.contains("termigator u3: closed detached"),
         "quitting did not end the detached tab, stderr:\n{log}"
     );
@@ -98,11 +102,17 @@ fn panes_tabs_detach_and_restore_offscreen() {
     assert!(status.success(), "exit {status}, stderr:\n{}", again.log());
 }
 
-/// Docking tabs onto every side of random panes, 150 times: the app must not crash.
+/// Docking tabs onto every side of random panes, 150 times: the app must not crash, and no
+/// rebuild re-enters itself (a pane taking focus while the splitters were rebuilt re-ran the
+/// rebuild until the JS stack overflowed, which the run survived).
 #[test]
 fn many_docks_do_not_crash() {
     let mut run = launch("u3-stress", STRESS_CONFIG, &[CHECK, "--u3-stress"]);
     let status = run.wait(120, |_| {});
     let log = run.log();
     assert!(status.success(), "exit {status}, stderr:\n{log}");
+    assert!(
+        !log.contains("RangeError"),
+        "a JS stack overflow, stderr:\n{log}"
+    );
 }

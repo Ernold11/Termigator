@@ -114,7 +114,14 @@ Item {
                 console.log("files check: step", check.step, "busy", check.panel ? check.panel.files.busy : "-", "status:", check.panel ? check.panel.files.status : "-");
             if (++check.waited > 200)
                 return check.bail("timeout, jobs: " + panel.transfers.jobsJson() + " status: " + panel.files.status);
-            if (check.steps[check.step]() !== false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.bail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== false) {
                 check.step++;
                 check.waited = 0;
             }

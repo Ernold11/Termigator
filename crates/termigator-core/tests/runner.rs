@@ -2,6 +2,7 @@
 // Unix-only for now: uses modes, symlinks, sockets or sh stubs.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::disallowed_methods)]
 
 use std::{
     os::unix::process::ExitStatusExt,
@@ -27,7 +28,7 @@ fn alive(pid: &str) -> bool {
 #[test]
 fn bytes_on_both_streams_incl_non_utf8() {
     let o = run(sh(r"printf '\377\376ok'; printf '\200err' >&2"));
-    assert!(o.status.success());
+    assert!(o.status.expect("reaped").success());
     assert_eq!(o.stdout, b"\xff\xfeok");
     assert_eq!(o.stderr, b"\x80err");
     assert!(!o.timed_out && !o.cancelled && !o.stdout_truncated);
@@ -36,7 +37,7 @@ fn bytes_on_both_streams_incl_non_utf8() {
 #[test]
 fn nonzero_exit() {
     let o = run(sh("exit 7"));
-    assert_eq!(o.status.code(), Some(7));
+    assert_eq!(o.status.expect("reaped").code(), Some(7));
     assert_eq!(o.code(), 7);
 }
 
@@ -48,7 +49,7 @@ fn timeout_kills_the_whole_group() {
     let o = run(c);
     assert!(o.timed_out && !o.cancelled);
     assert!(t.elapsed() < Duration::from_secs(5));
-    assert!(o.status.signal().is_some());
+    assert!(o.status.expect("reaped").signal().is_some());
     let child = String::from_utf8(o.stdout).unwrap().trim().to_string();
     assert!(!alive(&child), "grandchild {child} survived");
 }
@@ -59,7 +60,7 @@ fn term_ignoring_child_is_killed_after_grace() {
     c.timeout = Some(Duration::from_millis(200));
     let o = run(c);
     assert!(o.timed_out);
-    assert_eq!(o.status.signal(), Some(9));
+    assert_eq!(o.status.expect("reaped").signal(), Some(9));
 }
 
 #[test]
@@ -80,7 +81,7 @@ fn cancel_after_finish_is_harmless() {
     let h = r.cancel_handle();
     let o = r.wait().unwrap();
     h.cancel();
-    assert!(o.status.success() && !o.cancelled);
+    assert!(o.status.expect("reaped").success() && !o.cancelled);
 }
 
 #[test]
@@ -88,6 +89,16 @@ fn stdin_is_delivered() {
     let mut c = sh("cat");
     c.stdin = b"\x00in\xffput".to_vec();
     assert_eq!(run(c).stdout, b"\x00in\xffput");
+}
+
+#[test]
+fn pid_is_the_started_process() {
+    // The leader is the /bin/sh itself, and `$$` inside it prints exactly that pid.
+    let r = spawn(sh("echo $$")).unwrap();
+    let pid = r.pid();
+    assert!(pid > 0, "a real pid");
+    let o = r.wait().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), pid.to_string());
 }
 
 #[test]
@@ -115,7 +126,7 @@ fn output_cap_truncates_without_blocking_the_child() {
     let mut c = sh("head -c 1000000 /dev/zero; head -c 10 /dev/zero >&2");
     c.max_output = 4096;
     let o = run(c);
-    assert!(o.status.success());
+    assert!(o.status.expect("reaped").success());
     assert_eq!(o.stdout.len(), 4096);
     assert!(o.stdout_truncated);
     assert_eq!(o.stderr.len(), 10);

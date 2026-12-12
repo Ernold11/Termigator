@@ -1,0 +1,349 @@
+import QtQuick
+
+// End-to-end check (tests/e2e_ssh.rs): the app against a real OpenSSH server (the tg-e2e container
+// of scripts/e2e-sshd.sh) reached through the test's TCP proxy, which counts the connections
+// (one per login) and can hold each one back to make the login slow. The test passes the scenario
+// (`--e2e=<name>`) and the connection entry (`--e2e-entry=<json>`), then checks the proxy, the
+// server and the leftover processes after this side quits.
+//
+// Every step runs every 100 ms until it returns something other than false (30 s at most).
+// Markers on stderr: `E2E_STEP <name>` when a step is done, `E2E_DONE` at the end.
+Item {
+    id: check
+
+    required property var shell
+    property var panel: null
+    property var files: null
+    property int step: 0
+    property int waited: 0
+    property bool failed: false
+    property bool sawWait: false
+    property bool opened: false
+    property bool asUserAsked: false
+    property bool cded: false
+
+    function arg(name) {
+        return Qt.application.arguments.filter(a => a.startsWith(name + "=")).map(a => a.slice(name.length + 1))[0] || "";
+    }
+
+    readonly property string scenario: arg("--e2e")
+    readonly property string entryJson: arg("--e2e-entry")
+
+    function fail(reason) {
+        failed = true;
+        console.error("E2E_FAILED " + scenario + " at step " + step + " (" + steps[step].name + "): " + reason);
+        Qt.exit(1);
+    }
+
+    function expect(ok, what) {
+        if (!ok && !failed)
+            fail(what);
+        return ok;
+    }
+
+    function find(name, item) {
+        if (item.objectName === name)
+            return item;
+        for (const c of item.children) {
+            const f = find(name, c);
+            if (f)
+                return f;
+        }
+        return null;
+    }
+
+    // The Files side panel follows the active session; created lazily on the first visit.
+    function showFiles() {
+        shell.sideTabBar.currentIndex = 1;
+        panel = find("filesPanel", shell.contentItem);
+        files = panel ? panel.files : null;
+        return files !== null;
+    }
+
+    function listed() {
+        return files.hasTarget && files.cwd !== "" && !files.busy;
+    }
+
+    readonly property var start: {
+        "name": "ready",
+        "fn": () => {
+            if (!shell.openConnection || !shell.sideTabBar)
+                return false;
+            expect(entryJson !== "", "no --e2e-entry");
+        }
+    }
+
+    readonly property var quit: {
+        "name": "quit",
+        "fn": () => {
+            console.info("E2E_DONE");
+            shell.requestQuit();
+        }
+    }
+
+    readonly property var scenarios: ({
+            // Two tabs to one host started in the same tick (like a session restore): the second
+            // waits at the ControlMaster gate and rides the first one's master — one login.
+            "two_tabs": [start,
+                {
+                    "name": "open two",
+                    "fn": () => {
+                        shell.openConnection(entryJson);
+                        shell.openConnection(entryJson);
+                    }
+                },
+                {
+                    "name": "files lists",
+                    "fn": () => showFiles() && listed()
+                },
+                {
+                    "name": "settle",
+                    // The startup commands of both tabs run after their login.
+                    "fn": () => check.hold(3000)
+                }, quit],
+            // Files opened while the tab is still logging in (the proxy holds the login back):
+            // the listing waits at the gate for the tab's master instead of a login of its own.
+            "files_waits": [start,
+                {
+                    "name": "open tab and files",
+                    "fn": () => {
+                        shell.openConnection(entryJson);
+                        expect(showFiles(), "no Files panel");
+                    }
+                },
+                {
+                    "name": "files lists",
+                    "fn": () => {
+                        // Evidence for the test that the gate's wait path ran (not a fast login).
+                        if (!check.sawWait && files.status.indexOf("Waiting for the terminal") >= 0) {
+                            check.sawWait = true;
+                            console.info("E2E_SAW_WAIT");
+                        }
+                        return listed();
+                    }
+                },
+                {
+                    "name": "settle",
+                    "fn": () => check.hold(1000)
+                }, quit],
+            // Several uploads at once to the home folder: all through the tab's master.
+            "upload": [start, openAndList(), startUpload(),
+                {
+                    "name": "uploads done",
+                    "fn": () => {
+                        const j = jobs();
+                        if (!j.every(x => x.state === "done" || x.state === "failed" || x.state === "cancelled"))
+                            return false;
+                        expect(j.every(x => x.state === "done"), "jobs " + JSON.stringify(j.map(x => x.state + ":" + x.error)));
+                    }
+                }, quit],
+            // Quit while uploads run (the proxy throttles them): no scp may outlive the app.
+            "quit_mid_upload": [start, openAndList(), startUpload(),
+                {
+                    "name": "uploading",
+                    "fn": () => jobs().some(x => x.state === "running") && check.hold(1500)
+                }, quit],
+            // Files as another user (`sudo su - func`): the long-lived `ssh -tt` rides the
+            // tab's master — one login — lists func's home, then Stop ends it.
+            "as_user": [start, openAndList(), asUserReady(),
+                {
+                    "name": "stop as user",
+                    "fn": () => files.stopAsUser()
+                },
+                {
+                    "name": "as user off",
+                    "fn": () => panel.asUser.state === "off" && listed()
+                }, quit],
+            // As another user started while the tab still logs in (the proxy holds the login):
+            // the shell waits at the gate. Then quit with the shell still up: it ends with the app.
+            "as_user_waits": [start,
+                {
+                    "name": "open tab, files and as user",
+                    "fn": () => {
+                        shell.openConnection(entryJson);
+                        if (!showFiles() || !files.hasTarget)
+                            return false;
+                        files.startAsUser();
+                        check.asUserAsked = true;
+                    }
+                }, asUserReady(), quit],
+            // The panel's position is per terminal tab (R21): two tabs whose shells cd to /tmp,
+            // Files browsed to /etc in tab A — tab B brings Files back to /tmp, returning to A
+            // goes back to /etc, the folder Files showed when A was left.
+            "follow_per_tab": [start,
+                {
+                    "name": "open two",
+                    "fn": () => {
+                        shell.openConnection(entryJson);
+                        shell.openConnection(entryJson);
+                    }
+                },
+                {
+                    "name": "both shells in tmp",
+                    "fn": () => {
+                        const area = shell.panesArea;
+                        if (!area || area.tabList.length !== 2)
+                            return false;
+                        if (!area.tabList.every(t => t.session && t.session.remoteCwd !== ""))
+                            return false;
+                        if (!check.cded) {
+                            area.tabList.forEach(t => t.session.ext.sendText("cd /tmp\n"));
+                            check.cded = true;
+                        }
+                        return area.tabList.every(t => t.session.remoteCwd === "/tmp")
+                            && showFiles() && listed() && files.cwd === "/tmp";
+                    }
+                },
+                {
+                    // The tab opened last (B) is in front: browse in A, the first one.
+                    "name": "switch to tab A",
+                    "fn": () => check.switchTab(0)
+                },
+                {
+                    "name": "files on A's tmp",
+                    "fn": () => listed() && files.cwd === "/tmp"
+                },
+                {
+                    "name": "browse to etc",
+                    "fn": () => {
+                        if (!listed())
+                            return false;
+                        files.navigate("/etc");
+                    }
+                },
+                {
+                    "name": "etc shown",
+                    "fn": () => {
+                        if (listed() && files.cwd === "/etc")
+                            return true;
+                        if (!files.busy && files.cwd !== "")
+                            files.navigate("/etc");
+                        return false;
+                    }
+                },
+                {
+                    "name": "switch to tab B",
+                    "fn": () => check.switchTab(1)
+                },
+                {
+                    "name": "files follows B to tmp",
+                    "fn": () => listed() && files.cwd === "/tmp"
+                },
+                {
+                    "name": "switch back to tab A",
+                    "fn": () => check.switchTab(0)
+                },
+                {
+                    "name": "files back to etc",
+                    "fn": () => listed() && files.cwd === "/etc"
+                }, quit]
+        })
+
+    function asUserReady() {
+        return {
+            "name": "as user lists func's home",
+            "fn": () => {
+                if (!check.asUserAsked && listed()) {
+                    files.startAsUser();
+                    check.asUserAsked = true;
+                }
+                const st = panel.asUser ? panel.asUser.state : "";
+                if (st === "failed")
+                    return fail("as user failed: " + files.asUser);
+                return st === "ready" && listed() && names().indexOf("FUNC_FILE") >= 0;
+            }
+        };
+    }
+
+    function names() {
+        const out = [];
+        for (let i = 0; i < panel.list.list.count; ++i)
+            out.push(JSON.parse(files.rowInfo(i)).name);
+        return out;
+    }
+
+    // The tab of `scenarios`' follow_per_tab: both tabs sit in the first pane, in creation order.
+    function switchTab(index) {
+        const area = shell.panesArea;
+        const tab = area.tabList[index];
+        const pv = area.viewOf(tab);
+        area.select(pv, pv.tabIds.indexOf(tab.tabId));
+    }
+
+    // Functions, not properties: `scenarios` may be evaluated before later properties.
+    function openAndList() {
+        return {
+        "name": "open and list",
+        "fn": () => {
+            if (!check.opened) {
+                shell.openConnection(entryJson);
+                check.opened = true;
+            }
+            return showFiles() && listed();
+        }
+        };
+    }
+
+    function startUpload() {
+        return {
+        "name": "start upload",
+        "fn": () => {
+            const local = arg("--e2e-local");
+            const names = arg("--e2e-files").split(",");
+            expect(local !== "" && names.length > 0, "no --e2e-local / --e2e-files");
+            panel.uploadPaths(names.map(n => local + "/" + n), -1);
+        }
+        };
+    }
+
+    function jobs() {
+        return JSON.parse(panel.transfers.jobsJson());
+    }
+
+    readonly property var steps: scenarios[scenario] || [
+        {
+            "name": "scenario",
+            "fn": () => fail("unknown scenario '" + scenario + "'")
+        }
+    ]
+
+    property real heldSince: 0
+
+    // A step that only lets time pass: false until `ms` went by since it first ran.
+    function hold(ms) {
+        const now = Date.now();
+        if (heldSince === 0)
+            heldSince = now;
+        if (now - heldSince < ms)
+            return false;
+        heldSince = 0;
+        return true;
+    }
+
+    Timer {
+        interval: 100
+        repeat: true
+        running: !check.failed && check.step < check.steps.length
+        onTriggered: {
+            const s = check.steps[check.step];
+            let r;
+            try {
+                r = s.fn();
+            } catch (e) {
+                check.fail("exception: " + e);
+                return;
+            }
+            if (check.failed)
+                return;
+            if (r === false) {
+                check.waited += 100;
+                if (check.waited > 30000)
+                    check.fail("timed out waiting; files status=" + (check.files ? check.files.status : "-"));
+                return;
+            }
+            console.info("E2E_STEP " + s.name);
+            check.waited = 0;
+            ++check.step;
+        }
+    }
+}

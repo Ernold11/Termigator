@@ -1,13 +1,14 @@
 //! MultiExec targets, broadcast line, per-target snippet expansion (no Qt, no I/O).
 //!
-//! Covers the broadcast line, the snippet run, the MultiExec targets and the
-//! banner text. The caller describes every embedded/detached tab as a [`TabInfo`]; this module only
-//! decides *which* tab ids receive input and *what* is sent. The C++ hub replays keys to the ids
-//! returned by [`multiexec_targets`] through `termigator_term_bridge::set_multiexec_targets`.
+//! Covers the broadcast line, the snippet run, the MultiExec targets and the session labels
+//! (the banner text lives in `MultiExecBanner.qml`). The caller describes every embedded/detached
+//! tab as a [`TabInfo`]; this module only decides *which* tab ids receive input and *what* is
+//! sent. The C++ hub replays keys to the ids returned by [`multiexec_targets`] through
+//! `termigator_term_bridge::set_multiexec_targets`.
 //!
-//! Rules: live embedded tabs that have a connection (so local shells never qualify), detached
-//! windows included; MultiExec additionally honours "Exclude from MultiExec", the line broadcast
-//! does not.
+//! Rules: live embedded tabs that have a connection (`conn` is set, so local shells never
+//! qualify), detached windows included. MultiExec and the line broadcast honour
+//! "Exclude from MultiExec" the same way.
 
 use std::collections::HashMap;
 
@@ -27,6 +28,8 @@ pub struct TabInfo {
     /// The session has not finished.
     pub alive: bool,
     pub has_connection: bool,
+    /// A local shell (informational: the rules rely on `conn` being unset — a local shell has
+    /// no connection object, so a stray "reboot" cannot hit this machine).
     pub local_shell: bool,
     /// "Exclude from MultiExec" is ticked.
     pub excluded: bool,
@@ -36,10 +39,11 @@ pub struct TabInfo {
 }
 
 fn live_remote(t: &TabInfo) -> bool {
-    t.embedded && t.alive && t.has_connection && !t.local_shell
+    t.embedded && t.alive && t.conn.is_some()
 }
 
-/// Live embedded remote sessions not excluded by the user, in the given order.
+/// Live embedded remote sessions not excluded by the user, in the given order: the MultiExec
+/// targets, and the broadcast's (it honours the exclusion too).
 pub fn multiexec_targets(tabs: &[TabInfo]) -> Vec<TabId> {
     tabs.iter()
         .filter(|t| live_remote(t) && !t.excluded)
@@ -47,9 +51,45 @@ pub fn multiexec_targets(tabs: &[TabInfo]) -> Vec<TabId> {
         .collect()
 }
 
-/// Live remote sessions for the line broadcast (exclusion is ignored).
+/// The broadcast's targets: the same sessions as [`multiexec_targets`].
 pub fn broadcast_targets(tabs: &[TabInfo]) -> Vec<&TabInfo> {
-    tabs.iter().filter(|t| live_remote(t)).collect()
+    tabs.iter()
+        .filter(|t| live_remote(t) && !t.excluded)
+        .collect()
+}
+
+/// `title (user@host)` / `title (host)` / `title`; `?` for an empty title. Two tabs to one host
+/// differ by title.
+pub fn target_label(t: &TabInfo) -> String {
+    let at = t
+        .conn
+        .as_ref()
+        .filter(|c| !c.host.is_empty())
+        .map_or_else(String::new, |c| {
+            let user = if c.user.is_empty() {
+                String::new()
+            } else {
+                format!("{}@", c.user)
+            };
+            format!(" ({user}{})", c.host)
+        });
+    let name = if t.title.is_empty() { "?" } else { &t.title };
+    format!("{name}{at}")
+}
+
+/// The labels of the target ids, in the given order.
+fn labels_of(tabs: &[TabInfo], ids: &[TabId]) -> Vec<String> {
+    ids.iter()
+        .filter_map(|id| tabs.iter().find(|t| t.id == *id))
+        .map(target_label)
+        .collect()
+}
+
+/// The MultiExec plan: the target ids and the banner's names (`"a, b"`).
+pub fn multiexec_plan(tabs: &[TabInfo]) -> (Vec<TabId>, String) {
+    let targets = multiexec_targets(tabs);
+    let names = labels_of(tabs, &targets).join(", ");
+    (targets, names)
 }
 
 pub const BROADCAST_TITLE: &str = "Broadcast to remote sessions";
@@ -63,15 +103,12 @@ pub fn broadcast_is_blank(text: &str) -> bool {
     text.chars().all(is_space)
 }
 
-/// Confirmation question: count, the text, and up to 12 session names ("…" after that).
+/// Confirmation question: count, the text, and up to 12 session labels ("…" after that).
 pub fn broadcast_confirmation(text: &str, targets: &[&TabInfo]) -> String {
     let mut listing = targets
         .iter()
         .take(12)
-        .map(|t| {
-            let n = if t.title.is_empty() { "?" } else { &t.title };
-            format!("  • {n}")
-        })
+        .map(|t| format!("  • {}", target_label(t)))
         .collect::<Vec<_>>()
         .join("\n");
     if targets.len() > 12 {
@@ -83,17 +120,43 @@ pub fn broadcast_confirmation(text: &str, targets: &[&TabInfo]) -> String {
     )
 }
 
+/// The broadcast's confirmation of `text` over `tabs`: `("", [])` for blank text (the send is
+/// silently dropped), [`NO_LIVE_SESSIONS`] when no target is open, else the question text
+/// (the listing inside) and the target ids.
+pub fn broadcast_question(
+    text: &str,
+    tabs: &[TabInfo],
+) -> Result<(String, Vec<TabId>), &'static str> {
+    if broadcast_is_blank(text) {
+        return Ok((String::new(), Vec::new()));
+    }
+    let targets = broadcast_targets(tabs);
+    if targets.is_empty() {
+        return Err(NO_LIVE_SESSIONS);
+    }
+    let ids = targets.iter().map(|t| t.id).collect();
+    Ok((broadcast_confirmation(text, &targets), ids))
+}
+
 /// The bytes sent to each target: the text with trailing newlines collapsed to a single one.
 pub fn broadcast_payload(text: &str) -> String {
     format!("{}\n", text.trim_end_matches('\n'))
 }
 
-/// Banner shown while MultiExec is on.
-pub fn multiexec_banner(count: usize) -> String {
-    format!(
-        "MultiExec — what you type goes to {count} remote session(s) \
-         (Ctrl+Alt+M or Session → MultiExec to stop; tab menu: Exclude from MultiExec)"
-    )
+/// Up to 12 "  • label" lines of the given tabs (as given, no filtering — the caller has
+/// already chosen them), "…" after that.
+pub fn target_listing(tabs: &[TabInfo]) -> String {
+    let names: Vec<String> = tabs.iter().map(target_label).collect();
+    let mut listing = names
+        .iter()
+        .take(12)
+        .map(|n| format!("  • {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if names.len() > 12 {
+        listing.push_str("\n  …");
+    }
+    listing
 }
 
 /// Snippet recipients: every MultiExec target when MultiExec is on, else the current tab if it

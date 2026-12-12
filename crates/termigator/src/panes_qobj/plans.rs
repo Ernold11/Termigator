@@ -37,13 +37,20 @@ pub fn local_shell(
     (inner, title, default_terminal_from_cfg(cfg))
 }
 
-/// The shell menu's entries as JSON: `[{id, label, available}]` (Windows lists missing shells too).
+/// The shell menu's entries: `[{id, label, available}]` (Windows lists missing shells too).
+pub fn local_shells_json_value(shells: &[LocalShell]) -> J {
+    json!(
+        shells
+            .iter()
+            .map(|s| json!({"id": s.id, "label": s.label, "available": s.available()}))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// [`local_shells_json_value`] as the JSON string the controllers that have not switched to
+/// `QVariant` yet hand to QML.
 pub fn local_shells_json(shells: &[LocalShell]) -> String {
-    let list: Vec<J> = shells
-        .iter()
-        .map(|s| json!({"id": s.id, "label": s.label, "available": s.available()}))
-        .collect();
-    J::Array(list).to_string()
+    local_shells_json_value(shells).to_string()
 }
 
 /// The extra environment of a spawn: a JSON object of strings (anything else is ignored).
@@ -98,8 +105,8 @@ fn set_last_session(cfg: &mut Value, value: Option<Value>) {
 
 /// On close: the snapshot when `window.session_restore`, else no `last_session`.
 pub fn save_snapshot(cfg: &mut Value, panes: &Panes, records: &HashMap<TabId, TabRecord>) {
-    let snap =
-        crate::shell_qobj::keep_session(cfg).then(|| panes.snapshot(&|t| records.get(&t).cloned()));
+    let snap = termigator_core::window::keep_session(cfg, crate::shell_qobj::restarting())
+        .then(|| panes.snapshot(&|t| records.get(&t).cloned()));
     set_last_session(cfg, snap);
 }
 
@@ -527,6 +534,30 @@ pub fn quick_plan(cfg: &Value, text: &str) -> Quick {
             conn,
         },
     }
+}
+
+/// What `quick_plan` hands QML: `{entry}`, `{error}` or `{inner, title, mode, conn}`.
+pub fn quick_json(q: &Quick) -> J {
+    match q {
+        Quick::Entry(e) => json!({"entry": e.to_json()}),
+        Quick::Error(e) => json!({"error": e}),
+        Quick::Open {
+            inner,
+            title,
+            mode,
+            conn,
+        } => json!({"inner": inner, "title": title, "mode": mode, "conn": conn.to_json()}),
+    }
+}
+
+/// What `reopen_plan` hands QML for a tab it can reopen (`{}` when it drops the tab).
+pub fn reopen_json(inner: &str, env: &[(String, Secret)], locked: bool) -> J {
+    json!({"inner": inner, "env": env_json(env), "locked": locked})
+}
+
+/// What `local_shell` hands QML.
+pub fn local_shell_json(inner: &str, title: &str, mode: &str) -> J {
+    json!({"inner": inner, "title": title, "mode": mode})
 }
 
 pub fn restore_json(tabs: &[RestoreTab]) -> J {

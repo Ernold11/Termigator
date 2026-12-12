@@ -10,6 +10,12 @@ Item {
     required property var shell
     property int step: 0
     property int waited: 0
+    // A step that throws ends the check (instead of running it again on every tick).
+    function threw(why) {
+        console.error("local cwd check: FAILED: " + why);
+        Qt.exit(1);
+    }
+
     function arg(name) {
         return Qt.application.arguments.filter(a => a.startsWith(name + "=")).map(a => a.slice(name.length + 1))[0] || "";
     }
@@ -76,7 +82,14 @@ Item {
                     "pane =", panel && panel.local ? JSON.stringify(panel.local.currentDir()) + " entries " + panel.local.model.count : "-");
                 return Qt.exit(1);
             }
-            if (check.steps[check.step]() !== false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.threw("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result !== false) {
                 check.step++;
                 check.waited = 0;
             }

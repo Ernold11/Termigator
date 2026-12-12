@@ -29,7 +29,7 @@ fn live_server() {
     };
     let mut argv: Vec<OsString> = ssh.split_whitespace().map(OsString::from).collect();
     argv.push(switch.into());
-    let sh = Shell::spawn(&argv, std::env::vars_os().collect()).unwrap();
+    let sh = Shell::spawn(&argv, std::env::vars_os().collect(), None).unwrap();
     let mut step = sh.settle();
     if let Step::Password(prompt) = &step {
         eprintln!("asked: {prompt:?}");

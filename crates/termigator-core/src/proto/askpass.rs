@@ -320,6 +320,16 @@ pub fn broker() -> Option<&'static Server> {
         .as_ref()
 }
 
+/// Closes the broker at app exit: its serving thread stops and its socket file goes. The
+/// static is never dropped, so without this every run left its socket behind. Starts nothing.
+pub fn shutdown_broker() {
+    if let Some(Some(server)) = BROKER.get() {
+        server.clear();
+        server.stop.store(true, Ordering::SeqCst);
+        let _ = fs::remove_file(&server.path);
+    }
+}
+
 /// Forgets the passwords the broker holds (the vault's key was dropped); a connection made after
 /// this registers its password again. Starts nothing when the broker never ran.
 pub fn forget_secrets() {

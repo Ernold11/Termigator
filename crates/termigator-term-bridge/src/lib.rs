@@ -6,9 +6,10 @@
 //!
 //! External ptys (ARCHITECTURE.md §4.1, ADR-3): Rust spawns the process
 //! (`termigator_core::proc::pty`), QML creates an `ExternalSession { sessionId: N }` and points one or
-//! more `QMLTermWidget.session` at it, and [`attach_ghostty_pty`] hands the master fd to that
-//! session. The session reads the fd with a `QSocketNotifier` on the GUI thread, feeds the engine
-//! and calls the [`PtyEvents`] handler synchronously with every chunk, every size change and EOF.
+//! more `QMLTermWidget.session` at it, and [`attach_ghostty_pty_feed`] puts that session in feed
+//! mode: a thread in the app reads the pty and calls [`feed_ghostty_pty`], the session feeds the
+//! engine and calls the [`PtyEvents`] handler synchronously with every chunk, every size change
+//! and EOF; input comes back through [`PtyEvents::write`].
 //!
 //! Views are disposable, sessions are not: to move a terminal (split, detach, attach), create the
 //! new `QMLTermWidget` with `session` set at creation, then destroy the old view; never reassign
@@ -27,13 +28,12 @@
 //! built-in colour schemes (Konsole's directories are scanned by `termigator-core`). KDE:
 //! [`register_toggle_shortcut`], [`set_activation_token`].
 
-pub mod engine;
 pub mod session;
+
+pub use termigator_term::engine;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-#[cfg(unix)]
-use std::os::fd::{AsRawFd, BorrowedFd};
 
 use session::SessionEngine;
 
@@ -61,22 +61,73 @@ mod ffi {
         #[rust_name = "register_probe_types"]
         fn registerProbeTypes();
 
-        /// Attaches a pty master to a `GhosttySession` (the application's only session type).
-        #[rust_name = "attach_ghostty_pty_fd"]
-        fn attachPtyGhostty(id: u64, fd: i32) -> Result<()>;
-
         /// Puts a `GhosttySession` in feed mode: output arrives by [`feed_ghostty_pty`], input leaves
         /// through `PtyEvents::write`, resizes through `PtyEvents::resized`. GUI thread only.
+        /// `epoch` is the registry-assigned attach generation, `holderToken` the immutable
+        /// object token the registry captured at registration: a mismatch throws (site 1,
+        /// attach always targets the initiating object).
         #[rust_name = "attach_ghostty_pty_feed_ffi"]
-        fn attachPtyFeed(id: u64) -> Result<()>;
+        fn attachPtyFeed(id: u64, epoch: u64, holderToken: u64) -> Result<()>;
 
-        /// Output of a feed-mode session's pty; any thread, delivered in order on the GUI thread.
+        /// Output of a session's pty; any thread, delivered in order on the GUI thread.
+        /// The delivery compares `epoch` against the object's own attach generation (G6).
         #[rust_name = "post_feed_pty"]
-        fn postFeedPtyGhostty(id: u64, data: &[u8]);
+        fn postFeedPtyGhostty(id: u64, epoch: u64, data: &[u8]);
 
-        /// End of a feed-mode session's pty; any thread, delivered after the output posted before.
+        /// End of a session's pty; any thread, delivered after the output posted before.
+        /// Identity compare as in `postFeedPtyGhostty` (E2).
         #[rust_name = "post_eof_pty"]
-        fn postEofPtyGhostty(id: u64);
+        fn postEofPtyGhostty(id: u64, epoch: u64);
+
+        /// Stops the feed reader of `(id, epoch)` from waiting for the GUI thread (back-pressure)
+        /// and discards its later output. Any thread; before the pty is closed.
+        #[rust_name = "cancel_feed_pty"]
+        fn cancelPtyFeedGhostty(id: u64, epoch: u64);
+
+        /// Which `GhosttySession` object currently holds the bridge id — its immutable object
+        /// token, `0` = none. The registry's production holder port. GUI thread only.
+        #[rust_name = "ghostty_session_holder"]
+        fn ghosttySessionHolder(id: u64) -> u64;
+
+        /// Failure path (plan §6/§8): the caller proved the object cannot own the session (its
+        /// start failed after registering), so it releases the C++ id claim — only when the
+        /// token matches. Never called by `close()`/`retire()`. GUI thread only.
+        #[rust_name = "release_session"]
+        fn releaseSession(id: u64, holderToken: u64);
+
+        // Test-only seam for the deterministic offscreen tests (commit 3, plan §9): direct
+        // entry into the generation-parameterized paths, plus the proof counter (D39).
+        #[doc(hidden)]
+        #[rust_name = "debug_invoke_eof"]
+        fn debugInvokeEof(id: u64, epoch: u64);
+        #[doc(hidden)]
+        #[rust_name = "debug_invoke_flush"]
+        fn debugInvokeFlush(id: u64, epoch: u64);
+        #[doc(hidden)]
+        #[rust_name = "debug_invoke_resize"]
+        fn debugInvokeResize(
+            id: u64,
+            epoch: u64,
+            cols: i32,
+            rows: i32,
+            cellWidth: i32,
+            cellHeight: i32,
+        );
+        #[doc(hidden)]
+        #[rust_name = "debug_attach_epoch"]
+        fn debugAttachEpoch(id: u64) -> u64;
+        #[doc(hidden)]
+        #[rust_name = "debug_attached"]
+        fn debugAttached(id: u64) -> bool;
+        #[doc(hidden)]
+        #[rust_name = "debug_pending_bytes"]
+        fn debugPendingBytes(id: u64) -> u64;
+        #[doc(hidden)]
+        #[rust_name = "debug_stale_drops"]
+        fn debugStaleDrops(id: u64) -> u64;
+        #[doc(hidden)]
+        #[rust_name = "debug_engine_snapshot"]
+        fn debugEngineSnapshot(id: u64) -> String;
 
         /// Sets the sessions MultiExec types into, by `sessionId`; an empty set turns it off. A
         /// key typed in a view of one of them is replayed into the others, each encoding it with
@@ -102,10 +153,10 @@ mod ffi {
     }
 
     extern "Rust" {
-        fn on_output(id: u64, data: &[u8]);
-        fn on_resize(id: u64, cols: u16, rows: u16);
-        fn on_write(id: u64, data: &[u8]);
-        fn on_eof(id: u64);
+        fn on_output(id: u64, epoch: u64, data: &[u8]);
+        fn on_resize(id: u64, epoch: u64, cols: u16, rows: u16, px_width: u16, px_height: u16);
+        fn on_write(id: u64, epoch: u64, data: &[u8]);
+        fn on_eof(id: u64, epoch: u64);
         fn on_toggle_shortcut();
 
         // One engine per terminal session.
@@ -196,6 +247,14 @@ pub use ffi::{
     set_activation_token, set_multiexec_targets,
 };
 
+/// Test-only seam (plan §9): direct entry into the bridge's generation-parameterized paths
+/// and the proof counter, for the deterministic offscreen tests (commit 3).
+#[doc(hidden)]
+pub use ffi::{
+    debug_attach_epoch, debug_attached, debug_engine_snapshot, debug_invoke_eof,
+    debug_invoke_flush, debug_invoke_resize, debug_pending_bytes, debug_stale_drops,
+};
+
 fn paste_is_safe(text: &str) -> bool {
     SessionEngine::paste_is_safe(text)
 }
@@ -215,15 +274,20 @@ fn new_session_engine(cols: u16, rows: u16, scrollback: i64) -> Box<SessionEngin
 }
 
 /// Receives what `ExternalSession`s see, on the GUI thread, synchronously.
+///
+/// Every method carries the **source-side epoch** of the emission context (plan §5): the
+/// C++ side captured it at attach/emission time and never derives it from a mutable current
+/// epoch, so an old event can never pose as a fresh one.
 pub trait PtyEvents {
-    /// Raw bytes as read from the master, before the emulation decodes them.
-    fn output(&mut self, id: u64, data: &[u8]);
-    /// The emulation changed the window size (TIOCSWINSZ already done).
-    fn resized(&mut self, _id: u64, _cols: u16, _rows: u16) {}
+    /// Raw bytes as read from the pty, before the emulation decodes them.
+    fn output(&mut self, id: u64, epoch: u64, data: &[u8]);
+    /// The emulation changed the window size (the pty is resized by the Rust side); `pixels`
+    /// is the text area in pixels (width, height), for TIOCSWINSZ.
+    fn resized(&mut self, _id: u64, _epoch: u64, _cols: u16, _rows: u16, _pixels: (u16, u16)) {}
     /// Read returned EOF or EIO: the child side is closed. Reap the child with `try_wait`.
-    fn eof(&mut self, id: u64);
-    /// Feed mode: the session wants these bytes written to the pty (queue them, never block).
-    fn write(&mut self, _id: u64, _data: &[u8]) {}
+    fn eof(&mut self, id: u64, epoch: u64);
+    /// The session wants these bytes written to the pty (queue them, never block).
+    fn write(&mut self, _id: u64, _epoch: u64, _data: &[u8]) {}
 }
 
 thread_local! {
@@ -233,27 +297,36 @@ thread_local! {
 
 /// Installs the handler for all `ExternalSession`s; call on the GUI thread.
 ///
-/// Events raised while the handler itself runs (it re-entered the event loop) are delivered, in
-/// order, right after it returns.
-pub fn set_pty_events(handler: Box<dyn PtyEvents>) {
-    HANDLER.with(|h| *h.borrow_mut() = Some(handler));
+/// Exactly one handler: a second call is **refused** (`false`) and the active handler is
+/// kept, so no router can silently replace another one's view of the sessions (plan §3).
+/// Events raised while the handler itself runs (it re-entered the event loop) are delivered,
+/// in order, right after it returns.
+pub fn set_pty_events(handler: Box<dyn PtyEvents>) -> bool {
+    HANDLER.with(|h| {
+        let mut guard = h.borrow_mut();
+        if guard.is_some() {
+            return false;
+        }
+        *guard = Some(handler);
+        true
+    })
 }
 
 /// An event that came while the handler was running, kept for after it.
 enum Pending {
-    Output(u64, Vec<u8>),
-    Resized(u64, u16, u16),
-    Eof(u64),
-    Write(u64, Vec<u8>),
+    Output(u64, u64, Vec<u8>),
+    Resized(u64, u64, u16, u16, (u16, u16)),
+    Eof(u64, u64),
+    Write(u64, u64, Vec<u8>),
 }
 
 impl Pending {
     fn deliver(self, h: &mut dyn PtyEvents) {
         match self {
-            Pending::Output(id, data) => h.output(id, &data),
-            Pending::Resized(id, cols, rows) => h.resized(id, cols, rows),
-            Pending::Eof(id) => h.eof(id),
-            Pending::Write(id, data) => h.write(id, &data),
+            Pending::Output(id, epoch, data) => h.output(id, epoch, &data),
+            Pending::Resized(id, epoch, cols, rows, px) => h.resized(id, epoch, cols, rows, px),
+            Pending::Eof(id, epoch) => h.eof(id, epoch),
+            Pending::Write(id, epoch, data) => h.write(id, epoch, &data),
         }
     }
 }
@@ -280,55 +353,76 @@ fn with_handler(f: impl FnOnce(&mut dyn PtyEvents), later: impl FnOnce() -> Pend
     });
 }
 
-fn on_output(id: u64, data: &[u8]) {
+fn on_output(id: u64, epoch: u64, data: &[u8]) {
     with_handler(
-        |h| h.output(id, data),
-        || Pending::Output(id, data.to_vec()),
+        |h| h.output(id, epoch, data),
+        || Pending::Output(id, epoch, data.to_vec()),
     );
 }
 
-fn on_resize(id: u64, cols: u16, rows: u16) {
+fn on_resize(id: u64, epoch: u64, cols: u16, rows: u16, px_width: u16, px_height: u16) {
+    let px = (px_width, px_height);
     with_handler(
-        |h| h.resized(id, cols, rows),
-        || Pending::Resized(id, cols, rows),
+        |h| h.resized(id, epoch, cols, rows, px),
+        || Pending::Resized(id, epoch, cols, rows, px),
     );
 }
 
-fn on_eof(id: u64) {
-    with_handler(|h| h.eof(id), || Pending::Eof(id));
+fn on_eof(id: u64, epoch: u64) {
+    with_handler(|h| h.eof(id, epoch), || Pending::Eof(id, epoch));
 }
 
-fn on_write(id: u64, data: &[u8]) {
-    with_handler(|h| h.write(id, data), || Pending::Write(id, data.to_vec()));
+fn on_write(id: u64, epoch: u64, data: &[u8]) {
+    with_handler(
+        |h| h.write(id, epoch, data),
+        || Pending::Write(id, epoch, data.to_vec()),
+    );
 }
 
-/// Attaches a pty master to the live `GhosttySession` whose `sessionId` is `id`, replacing the pty
-/// it had (a reconnect keeps the scrollback). The session duplicates `fd`, so the caller keeps
-/// ownership of its own. Fails when no such session exists. GUI thread only.
-#[cfg(unix)]
-pub fn attach_ghostty_pty(id: u64, fd: BorrowedFd<'_>) -> Result<(), cxx::Exception> {
-    ffi::attach_ghostty_pty_fd(id, fd.as_raw_fd())
+/// Which `GhosttySession` object (its immutable object token) currently holds the bridge id;
+/// `0` = none. The registry's production holder port. GUI thread only.
+pub fn ghostty_session_holder(id: u64) -> u64 {
+    ffi::ghostty_session_holder(id)
 }
 
-// Without file descriptors (Windows) sessions only use feed mode; the bridge still declares the
-// descriptor entry point, so name it here instead of an unused-function warning.
-#[cfg(not(unix))]
-const _: fn(u64, i32) -> Result<(), cxx::Exception> = ffi::attach_ghostty_pty_fd;
-
-/// Puts the live `GhosttySession` whose `sessionId` is `id` in feed mode (no descriptor: a thread
-/// reads the pty and calls [`feed_ghostty_pty`]). GUI thread only.
-pub fn attach_ghostty_pty_feed(id: u64) -> Result<(), cxx::Exception> {
-    ffi::attach_ghostty_pty_feed_ffi(id)
+/// Failure path (plan §6/§8): releases the C++ id claim of the object whose start failed
+/// after registering (token-checked; a mismatch changes nothing). GUI thread only.
+pub fn release_session(id: u64, holder_token: u64) {
+    ffi::release_session(id, holder_token);
 }
 
-/// Delivers pty output to a feed-mode session; callable from any thread, in order.
-pub fn feed_ghostty_pty(id: u64, data: &[u8]) {
-    ffi::post_feed_pty(id, data);
+/// Puts the live `GhosttySession` whose `sessionId` is `id` in feed mode (a thread reads the
+/// pty and calls [`feed_ghostty_pty`]; input and resizes come back through [`PtyEvents`]).
+/// `epoch` is the registry-assigned attach generation, `holder_token` the object token
+/// captured at registration; a holder mismatch throws. Fails when no such session exists.
+/// GUI thread only.
+pub fn attach_ghostty_pty_feed(
+    id: u64,
+    epoch: u64,
+    holder_token: u64,
+) -> Result<(), cxx::Exception> {
+    ffi::attach_ghostty_pty_feed_ffi(id, epoch, holder_token)
 }
 
-/// Tells a feed-mode session its pty is closed; callable from any thread, after the output.
-pub fn eof_ghostty_pty(id: u64) {
-    ffi::post_eof_pty(id);
+/// Delivers pty output to a session; callable from any thread, in order. `epoch` is
+/// the generation the reader captured at spawn. Blocks while 8 earlier chunks of the session still
+/// wait for the GUI thread (back-pressure, as a full pty gives); never blocks on
+/// the GUI thread itself.
+pub fn feed_ghostty_pty(id: u64, epoch: u64, data: &[u8]) {
+    ffi::post_feed_pty(id, epoch, data);
+}
+
+/// Stops the feed reader of `(id, epoch)` from waiting for the GUI thread and discards its later
+/// output: call it before closing a pty on the GUI thread (closing a ConPTY may wait
+/// for its output to be read).
+pub fn cancel_feed_ghostty_pty(id: u64, epoch: u64) {
+    ffi::cancel_feed_pty(id, epoch);
+}
+
+/// Tells a session its pty is closed; callable from any thread, after the output.
+/// `epoch` as in [`feed_ghostty_pty`].
+pub fn eof_ghostty_pty(id: u64, epoch: u64) {
+    ffi::post_eof_pty(id, epoch);
 }
 
 /// Registers the global "Show / hide Termigator" action with KGlobalAccel, with no default key (the
@@ -359,25 +453,57 @@ mod reentry_tests {
     struct Nested(Rc<RefCell<Vec<String>>>);
 
     impl PtyEvents for Nested {
-        fn output(&mut self, id: u64, data: &[u8]) {
-            self.0
-                .borrow_mut()
-                .push(format!("out {id} {}", String::from_utf8_lossy(data)));
+        fn output(&mut self, id: u64, epoch: u64, data: &[u8]) {
+            self.0.borrow_mut().push(format!(
+                "out {id}/{epoch} {}",
+                String::from_utf8_lossy(data)
+            ));
             if id == 1 {
-                on_output(2, b"inner");
-                on_eof(2);
+                on_output(2, 5, b"inner");
+                on_eof(2, 5);
             }
         }
-        fn eof(&mut self, id: u64) {
-            self.0.borrow_mut().push(format!("eof {id}"));
+        fn eof(&mut self, id: u64, epoch: u64) {
+            self.0.borrow_mut().push(format!("eof {id}/{epoch}"));
         }
     }
 
     #[test]
     fn events_from_inside_the_handler_come_after_it_in_order() {
         let log = Rc::new(RefCell::new(Vec::new()));
+        // Installs only on a fresh handler slot; a previous test's handler on this thread is
+        // kept (single-install), which this test tolerates by not asserting the result.
         set_pty_events(Box::new(Nested(Rc::clone(&log))));
-        on_output(1, b"outer");
-        assert_eq!(*log.borrow(), ["out 1 outer", "out 2 inner", "eof 2"]);
+        on_output(1, 4, b"outer");
+        // The source-side epochs survive the queue: the handler sees the exact epoch each
+        // emission context carried (never a derived current one).
+        assert_eq!(*log.borrow(), ["out 1/4 outer", "out 2/5 inner", "eof 2/5"]);
+    }
+
+    #[test]
+    fn repeated_install_never_replaces_the_handler() {
+        // Whatever handler is active on this thread (possibly another test's), a second
+        // install must be refused, not silently replace it.
+        let refused_log = Rc::new(RefCell::new(Vec::new()));
+        struct Replacer(Rc<RefCell<Vec<String>>>);
+        impl PtyEvents for Replacer {
+            fn output(&mut self, _id: u64, _epoch: u64, _data: &[u8]) {
+                self.0.borrow_mut().push("replaced".to_owned());
+            }
+            fn eof(&mut self, _id: u64, _epoch: u64) {
+                self.0.borrow_mut().push("replaced".to_owned());
+            }
+        }
+        // May become active (fresh thread) or be refused (a test before this one installed
+        // one); either way the next install must not take over.
+        set_pty_events(Box::new(Replacer(Rc::new(RefCell::new(Vec::new())))));
+        assert!(
+            !set_pty_events(Box::new(Replacer(Rc::clone(&refused_log)))),
+            "a repeated install must be refused, not silently replace the active handler"
+        );
+        // The refused handler never receives events.
+        on_output(1, 4, b"whatever");
+        on_eof(1, 4);
+        assert!(refused_log.borrow().is_empty());
     }
 }

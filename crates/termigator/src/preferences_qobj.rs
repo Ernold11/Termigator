@@ -2,12 +2,16 @@
 //! `Termigator.PreferencesController`.
 //!
 //! The dialog (`qml/preferences/PreferencesDialog.qml`) keeps the edited draft; this object only
-//! translates between the shared config and a flat JSON draft whose keys are the config keys of
+//! translates between the shared config (injected as an [`AppStateHandle`] in `initialize`,
+//! borrowed only for one call) and a flat JSON draft whose keys are the config keys of
 //! the `window` / `launch` sections. It holds no
 //! copy of the config; saving is `controller.persist()` in QML, which emits `configChanged`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::pin::Pin;
+
+use cxx_qt::CxxQtType;
 
 use cxx_qt_lib::{QString, QStringList};
 use serde_json::{Map, json};
@@ -24,7 +28,7 @@ use termigator_core::proto::rdp;
 use termigator_core::quick_history;
 use termigator_core::terminal_background::{self, BLUR_KEY, MIN_OPACITY, OPACITY_KEY};
 
-use crate::shell_qobj::with_app;
+use crate::shell_qobj::{self, AppState, AppStateHandle};
 
 /// The style used when nothing else is chosen: Kirigami's own Breeze look.
 pub const DEFAULT_QUICK_STYLE: &str = "org.kde.desktop";
@@ -144,14 +148,39 @@ pub mod qobject {
         #[qinvokable]
         fn local_shells(self: &PreferencesController) -> QString;
     }
+
+    impl cxx_qt::Initialize for PreferencesController {}
 }
 
 #[derive(Default)]
-pub struct PreferencesControllerRust;
+pub struct PreferencesControllerRust {
+    /// The handed-over application state, shared with the shell (injected in `initialize`):
+    /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
+    app: Option<AppStateHandle>,
+}
+
+impl cxx_qt::Initialize for qobject::PreferencesController {
+    fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the controller: the same state `AppController`
+        // reads and saves. There is no fallback — a missing `hand_over` fails here, loudly.
+        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+    }
+}
+
+impl PreferencesControllerRust {
+    /// Runs `f` with the injected shared state (the config `AppController` persists). The
+    /// borrow is held only inside `f` — no Qt call, signal emission or reentrant invokable
+    /// happens while it is held (a violation panics on the `try_borrow_mut` guard); the look
+    /// change of `apply` follows after it ends.
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "PreferencesController");
+        f(&mut app)
+    }
+}
 
 impl qobject::PreferencesController {
     fn load(&self) -> QString {
-        let json = with_app(|app| page_values(&app.cfg));
+        let json = self.with_state(|app| page_values(&app.cfg));
         QString::from(json.to_string().as_str())
     }
 
@@ -164,7 +193,7 @@ impl qobject::PreferencesController {
         let Some(draft) = crate::qml_json::value("apply", &draft.to_string()) else {
             return;
         };
-        let look = with_app(|app| {
+        let look = self.with_state(|app| {
             let before = (configured_ui_theme(&app.cfg), configured_accent(&app.cfg));
             apply_values(&mut app.cfg, &draft);
             let after = (configured_ui_theme(&app.cfg), configured_accent(&app.cfg));

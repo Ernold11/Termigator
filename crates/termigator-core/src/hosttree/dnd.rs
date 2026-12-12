@@ -5,8 +5,11 @@ use super::*;
 /// Where in a row the pointer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
+    /// The top edge: the drop goes before the row.
     Above,
+    /// The middle: the drop goes into the row (a folder, an entry's folder).
     On,
+    /// The bottom edge: the drop goes after the row.
     Below,
 }
 
@@ -25,35 +28,51 @@ pub fn drop_zone(row: &Row, y_fraction: f64) -> Option<Zone> {
     })
 }
 
-/// What a drop asks for (`entryMoved` / `entriesPlaced` / `folderMoved` of `SidebarTree`).
+/// What a drop asks for, before [`apply_drop`] changes the config; `HostListModel.dropRows`
+/// (QML `qml/sidebar/HostsPanel.qml`) hands the result to [`apply_drop`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropAction {
     /// Rejected or nothing to do.
     Ignore,
+    /// Put folder `path` into `parent` (a plain reparenting move).
     FolderMoved {
+        /// The folder being moved.
         path: String,
+        /// Destination folder (`""` = top level).
         parent: String,
     },
     /// Manual order: folder `path` goes before / after folder `anchor` (in its parent).
     FolderPlaced {
+        /// The folder being placed.
         path: String,
+        /// The folder it is placed next to.
         anchor: String,
+        /// Place after the anchor instead of before it.
         after: bool,
     },
+    /// Entries go to `group` and take the place next to `anchor` (a manual order).
     EntriesPlaced {
+        /// The dragged entries, in the order they were shown.
         moving: Vec<EntryRef>,
+        /// Destination folder (`""` = top level).
         group: String,
+        /// The entry they are placed next to.
         anchor: EntryRef,
+        /// Place after the anchor instead of before it.
         after: bool,
     },
+    /// Entries only change their folder; their order stays as it is.
     EntryMoves {
+        /// The dragged entries, in the order they were shown.
         moving: Vec<EntryRef>,
+        /// Destination folder (`""` = top level).
         group: String,
     },
 }
 
-/// `SidebarTree.dropEvent`: `current` is the dragged (current) row, `selected` the selected
-/// rows in tree order, `target` the row under the pointer and the zone (`None` = empty space).
+/// A drop as the sidebar row resolves it: `current` is the dragged (current) row, `selected` the
+/// selected rows in tree order, `target` the row under the pointer and the zone (`None` = empty
+/// space).
 pub fn resolve_drop(
     rows: &[Row],
     current: usize,
@@ -145,7 +164,8 @@ pub fn resolve_drop_sorted(
     }
 }
 
-/// Execute a [`DropAction`] on the config. `Ok(Some(entry))` is the entry to select afterwards.
+/// Execute a [`DropAction`] on the config. `Ok(Some(entry))` is the entry to select afterwards;
+/// `Err` is the message to show (a move the config refuses, e.g. a folder into itself).
 pub fn apply_drop(
     cfg: &mut Value,
     state: &mut TreeState,

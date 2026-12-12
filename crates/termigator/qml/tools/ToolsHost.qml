@@ -61,7 +61,7 @@ Item {
     }
 
     function autostart() {
-        JSON.parse(backend.autostartJson()).forEach(name => startTunnel(name));
+        backend.autostart().forEach(name => startTunnel(name));
     }
 
     // ---- snippets
@@ -69,7 +69,7 @@ Item {
     function manageSnippets() {
         const dlg = lastSnippets = snippetsComponent.createObject(shell, {
             "controller": shell.controller,
-            "initial": JSON.parse(backend.snippetsJson()),
+            "initial": backend.snippets(),
             "transientParent": shell
         });
         dlg.accepted.connect(() => {
@@ -89,7 +89,7 @@ Item {
             return;
         while (menu.count > 0)
             menu.removeItem(menu.itemAt(0));
-        const list = JSON.parse(backend.snippetsJson());
+        const list = backend.snippets();
         for (const sn of list)
             menu.addItem(snippetItem.createObject(null, {
                 "text": sn.name,
@@ -118,7 +118,7 @@ Item {
             panes.message(qsTr("Open an embedded terminal to send a snippet to."));
             return;
         }
-        const asked = JSON.parse(backend.snippetQuestions(sn.command));
+        const asked = backend.snippetQuestions(sn.command);
         const answers = {};
         const next = i => {
             if (i >= asked.length) {
@@ -162,8 +162,8 @@ Item {
             "controller": shell.controller,
             "count": count,
             "groups": groups,
-            "credentials": JSON.parse(backend.credentialNamesJson()),
-            "environments": JSON.parse(backend.environmentsJson()),
+            "credentials": backend.credentialNames(),
+            "environments": backend.environments(),
             "transientParent": shell
         });
         dlg.accepted.connect(() => {

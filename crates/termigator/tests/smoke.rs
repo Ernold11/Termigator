@@ -14,6 +14,33 @@ use termigator_core::single_instance;
 use termigator as _;
 
 #[test]
+fn qml_errors_finds_our_errors_only() {
+    let log = "\
+qrc:/qt/qml/Termigator/qml/sidebar/Sidebar.qml:42: TypeError: Cannot read property 'x' of null
+qrc:/qt/qml/org/kde/desktop/TabBar.qml:33: TypeError: Cannot read property 'height' of null
+qrc:/qt/qml/Termigator/qml/panes/PaneView.qml:228:29: QML TabButton: Binding loop detected for property \"width\"
+This plugin does not support propagateSizeHints()
+qt.qml.propertyCache.append: Member fillColor overrides a member of the base object
+qrc:/qt/qml/Termigator/qml/panes/PanesArea.qml:181: RangeError: Maximum call stack size exceeded
+qrc:/qt/qml/Termigator/qml/panes/PaneView.qml:300: ReferenceError: foo is not defined
+qrc:/qt/qml/Termigator/qml/shell/ShellWindow.qml:12: Error: Cannot assign to non-existent property \"bar\"
+qml: termigator layout: checking MasterPassword
+qrc:/qt/qml/org/kde/desktop/SplitView.qml:1551385120: RangeError: Maximum call stack size exceeded.
+";
+    let errors = common::qml_errors(log);
+    assert_eq!(
+        errors,
+        [
+            "qrc:/qt/qml/Termigator/qml/sidebar/Sidebar.qml:42: TypeError: Cannot read property 'x' of null",
+            "qrc:/qt/qml/Termigator/qml/panes/PanesArea.qml:181: RangeError: Maximum call stack size exceeded",
+            "qrc:/qt/qml/Termigator/qml/panes/PaneView.qml:300: ReferenceError: foo is not defined",
+            "qrc:/qt/qml/Termigator/qml/shell/ShellWindow.qml:12: Error: Cannot assign to non-existent property \"bar\"",
+            "qrc:/qt/qml/org/kde/desktop/SplitView.qml:1551385120: RangeError: Maximum call stack size exceeded.",
+        ]
+    );
+}
+
+#[test]
 fn shell_window_runs_offscreen() {
     // A config file exists, so no first-run notice.
     // TERMIGATOR_ALT_MENU: the Windows lone-Alt menu, so the check can press it here.

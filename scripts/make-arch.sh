@@ -37,6 +37,9 @@ USERNS=()
 VERSION="$(git -C "$REPO" show HEAD:Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
 git -C "$REPO" describe --exact-match --tags --match "v$VERSION" HEAD >/dev/null 2>&1 ||
   VERSION="$VERSION+git$(git -C "$REPO" rev-parse --short HEAD)"
+# pkgver allows no hyphen: a pre-release 0.10.0-beta.1 becomes 0.10.0beta.1, which vercmp
+# still sorts before 0.10.0.
+VERSION="${VERSION//-/}"
 SRC="$(mktemp -d)"
 trap 'rm -rf "$SRC"' EXIT
 log "Exporting git HEAD as termigator-$VERSION.tar.gz"

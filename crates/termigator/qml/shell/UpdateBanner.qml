@@ -1,6 +1,8 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import Termigator
 
 // "Termigator X is available": start() asks GitHub for the latest release when it is due (every
 // few hours, sooner after a failure, window.check_updates; the decisions are in termigator-core
@@ -16,8 +18,22 @@ Kirigami.InlineMessage {
     // {"version", "url"} of the newer release, else empty.
     property string version
     property string url
-    // The release as the update dialog shows it (UpdateController.offerJson).
+    // The release as the update dialog shows it (UpdateController.offer()).
     property var offer: null
+
+    // The app controller (the shell window's `controller` alias), as EnvMark.qml reaches it.
+    readonly property var hostWindow: Window.window
+
+    // The running version (empty before the window's controller is there).
+    readonly property string currentVersion: {
+        const c = hostController();
+        return c ? c.version : "";
+    }
+
+    function hostController() {
+        const w = hostWindow;
+        return w && w.controller ? w.controller : null;
+    }
 
     // An answer came (the status bar re-reads what it found).
     signal checked
@@ -25,42 +41,38 @@ Kirigami.InlineMessage {
     signal details(var offer)
 
     function start() {
-        if (abortTimer.running) // one request at a time
+        const controller = hostController();
+        if (request.running || !controller) // one request at a time
             return;
-        const target = appController.updateCheckUrl();
+        const target = controller.updateCheckUrl();
         if (target === "")
             return;
-        const etag = appController.updateCheckEtag();
-        const xhr = new XMLHttpRequest();
-        xhr.onreadystatechange = () => {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
-                return;
-            abortTimer.stop();
+        request.fetch(target, controller.updateCheckEtag());
+    }
+
+    // The plain GitHub request (update_native.cpp): the transfer timeout stands in for the old
+    // abort timer.
+    UpdateFetch {
+        id: request
+
+        onFetched: (status, headers, body) => {
             // An error body (404 while the repository is private, a rate limit, a captive portal
             // page) is not a newer release; update_check schedules the retry.
-            const found = appController.updateCheckResult(xhr.status, xhr.getAllResponseHeaders(), xhr.responseText);
+            const found = banner.hostController().updateCheckResult(status, headers, body);
             banner.checked();
-            if (found === "")
+            if (!found)
                 return;
-            const r = JSON.parse(found);
-            const offer = banner.updater.offerJson(r.body);
-            banner.offer = offer === "" ? null : JSON.parse(offer);
-            banner.url = r.url;
-            banner.version = r.version;
-        };
-        xhr.open("GET", target);
-        xhr.setRequestHeader("Accept", "application/vnd.github+json");
-        if (etag !== "")
-            xhr.setRequestHeader("If-None-Match", etag);
-        abortTimer.xhr = xhr;
-        abortTimer.start();
-        xhr.send();
+            const offer = banner.updater.offer(found.body);
+            banner.offer = !offer ? null : offer;
+            banner.url = found.url;
+            banner.version = found.version;
+        }
     }
 
     visible: version !== ""
     type: Kirigami.MessageType.Information
     showCloseButton: true
-    text: qsTr("Termigator %1 is available (you have %2).").arg(version).arg(appController.version)
+    text: qsTr("Termigator %1 is available (you have %2).").arg(version).arg(currentVersion)
     Accessible.role: Accessible.AlertMessage
     Accessible.name: text
     actions: [
@@ -77,7 +89,9 @@ Kirigami.InlineMessage {
         Kirigami.Action {
             text: qsTr("Skip This Version")
             onTriggered: {
-                appController.skipUpdate(banner.version);
+                const c = banner.hostController();
+                if (c)
+                    c.skipUpdate(banner.version);
                 banner.version = "";
             }
         }
@@ -86,17 +100,5 @@ Kirigami.InlineMessage {
     onVisibleChanged: {
         if (!visible)
             version = "";
-    }
-
-    Timer {
-        id: abortTimer
-
-        property var xhr: null
-
-        interval: 20000
-        onTriggered: {
-            if (xhr)
-                xhr.abort();
-        }
     }
 }

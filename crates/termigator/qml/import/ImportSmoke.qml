@@ -141,7 +141,14 @@ Item {
         repeat: true
         running: !check.failed && check.step < check.steps.length
         onTriggered: {
-            if (check.steps[check.step]() === false) {
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result === false) {
                 if (++check.waits > 100)
                     check.fail("timed out waiting");
                 return;

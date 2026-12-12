@@ -52,15 +52,18 @@ fn numbers(version: &str) -> Option<Vec<u64>> {
 }
 
 /// True when `candidate` is a higher plain version than `current` (`0.1.10` > `0.1.9`,
-/// `0.2` > `0.1.9`); false when either one is not a plain dotted number.
+/// `0.2` > `0.1.9`), or the same numbers as a pre-release `current` (`0.10.0` >
+/// `0.10.0-beta.1`: a beta moves on to its final release); false when `candidate` is not
+/// a plain dotted number. A build suffix (`+git…`) is not a pre-release.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
+    let pre_release = current.split('+').next().unwrap_or("").contains('-');
     let current = current.split(['+', '-']).next().unwrap_or("");
     match (numbers(candidate), numbers(current)) {
         (Some(mut a), Some(mut b)) => {
             let n = a.len().max(b.len());
             a.resize(n, 0);
             b.resize(n, 0);
-            a > b
+            a > b || (pre_release && a == b)
         }
         _ => false,
     }
@@ -174,6 +177,36 @@ pub fn latest_release(body: &str) -> Option<Release> {
 pub fn newer_release(body: &str, current: &str, skipped: &str) -> Option<Release> {
     latest_release(body).filter(|r| {
         is_newer(&r.version, current) && r.version != skipped.trim_start_matches(['v', 'V'])
+    })
+}
+
+/// The update dialog's view of an [`Offer`] (the same JSON as before it lived here):
+/// `{version, current, url, notes, newer, skipped, installable, installer: {name, url, size},
+/// signature: {name, url}}`. `skipped` is the version the user dismissed (compared without the
+/// `v`/`V` tag prefix); `installable` needs `can_install` (this installation is updatable) and an
+/// installer in the offer.
+pub fn offer_view(offer: &Offer, current: &str, skipped: &str, can_install: bool) -> J {
+    let version = &offer.release.version;
+    let (installer, signature) =
+        offer
+            .installer
+            .as_ref()
+            .map_or((json!(null), json!(null)), |(exe, sig)| {
+                (
+                    json!({"name": exe.name, "url": exe.url, "size": exe.size}),
+                    json!({"name": sig.name, "url": sig.url}),
+                )
+            });
+    json!({
+        "version": version,
+        "current": current,
+        "url": offer.release.url,
+        "notes": offer.notes,
+        "newer": is_newer(version, current),
+        "skipped": *version == skipped.trim_start_matches(['v', 'V']),
+        "installable": can_install && offer.installer.is_some(),
+        "installer": installer,
+        "signature": signature,
     })
 }
 
@@ -342,6 +375,14 @@ mod tests {
         assert!(is_newer("0.1.4", "0.1.3+git7511464"));
         // Not comparable: never "newer".
         assert!(!is_newer("0.1.4-rc1", "0.1.3"));
+        // A beta moves on to its final release and later ones, never back or sideways.
+        assert!(is_newer("0.10.0", "0.10.0-beta.1"));
+        assert!(is_newer("v0.10.1", "0.10.0-beta.1"));
+        assert!(is_newer("0.10.0", "0.10.0-beta.1+git7511464"));
+        assert!(!is_newer("0.9.0", "0.10.0-beta.1"));
+        assert!(!is_newer("0.10.0-beta.2", "0.10.0-beta.1"));
+        // A git build of the final release is not a pre-release.
+        assert!(!is_newer("0.10.0", "0.10.0+git7511464"));
         assert!(!is_newer("nightly", "0.1.3"));
         assert!(!is_newer("", "0.1.3"));
     }
@@ -446,6 +487,62 @@ mod tests {
         let notes = offer(&body, false).expect("offer").notes;
         assert!(notes.len() <= NOTES_MAX + '…'.len_utf8());
         assert!(notes.ends_with('…'));
+    }
+
+    #[test]
+    fn offer_view_is_the_dialogs_json() {
+        let body = answer(&format!(
+            r#"{{"name": "termigator-0.6.0-setup.exe", "browser_download_url": "{DL}/termigator-0.6.0-setup.exe", "size": 80000000}},
+               {{"name": "termigator-0.6.0-setup.exe.minisig", "browser_download_url": "{DL}/termigator-0.6.0-setup.exe.minisig"}}"#
+        ));
+        let o = offer(&body, false).expect("offer");
+        let v = offer_view(&o, "0.5.0", "", true);
+        assert_eq!(
+            v,
+            json!({
+                "version": "0.6.0",
+                "current": "0.5.0",
+                "url": "https://github.com/Ernold11/Termigator/releases/tag/v0.6.0",
+                "notes": "Added:\n- Updates",
+                "newer": true,
+                "skipped": false,
+                "installable": true,
+                "installer": {
+                    "name": "termigator-0.6.0-setup.exe",
+                    "url": format!("{DL}/termigator-0.6.0-setup.exe"),
+                    "size": 80_000_000,
+                },
+                "signature": {
+                    "name": "termigator-0.6.0-setup.exe.minisig",
+                    "url": format!("{DL}/termigator-0.6.0-setup.exe.minisig"),
+                },
+            })
+        );
+        // Skipped compares without the tag's v prefix.
+        assert_eq!(
+            offer_view(&o, "0.5.0", "v0.6.0", true)["skipped"],
+            json!(true)
+        );
+        assert_eq!(
+            offer_view(&o, "0.5.0", "0.6.0", true)["skipped"],
+            json!(true)
+        );
+        // Not newer, and nothing to install without a signed installer in the offer.
+        assert_eq!(offer_view(&o, "0.6.0", "", true)["newer"], json!(false));
+        let unsigned = offer(
+            &answer(r#"{"name": "SHA256SUMS", "browser_download_url": "https://github.com/Ernold11/Termigator/releases/download/v0.6.0/SHA256SUMS"}"#),
+            false,
+        )
+        .expect("offer");
+        assert_eq!(
+            offer_view(&unsigned, "0.5.0", "", true)["installable"],
+            json!(false)
+        );
+        // Not this installation's update: the dialog offers the release page.
+        assert_eq!(
+            offer_view(&o, "0.5.0", "", false)["installable"],
+            json!(false)
+        );
     }
 
     #[test]

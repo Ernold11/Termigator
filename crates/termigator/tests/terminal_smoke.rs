@@ -3,7 +3,7 @@
 //! commands, the session log and the recording, the "Session stopped" overlay with R and Enter,
 //! auto-reconnect, bell / activity marks, MultiExec, settings applied to open tabs. This side reads
 //! what the check wrote to disk and what the config became.
-// The sessions are sh scripts (trap, stty, printf); Windows' feed mode is run on Unix too.
+// The sessions are sh scripts (trap, stty, printf); the pty path is the same feed path as on Windows.
 #![cfg(unix)]
 
 mod common;
@@ -21,7 +21,8 @@ const CONFIG: &str = "window:\n  confirm_close: false\n  confirm_close_tab: fals
                       connections:\n- {label: dist, host: dh}\n";
 const CHECK: &str = "--smoke-check=terminal/TerminalSmoke.qml";
 
-/// Runs the check once; `env` selects the pty wiring of the app (`TERMIGATOR_PTY_FEED`).
+/// Runs the check; the app's one pty wiring (a reader thread feeds the session, input and
+/// resizes go back through Rust).
 fn check(name: &str, env: &[(&str, &str)]) {
     // An empty HOME: the developer's ~/.local/share/konsole schemes would set the background opacity.
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("termigator-{name}-home"));
@@ -79,11 +80,4 @@ fn check(name: &str, env: &[(&str, &str)]) {
 #[test]
 fn terminal_tabs_offscreen() {
     check("u4-terminal", &[]);
-}
-
-/// The I/O mode Windows has to use (ConPTY has no descriptor to watch), here on Linux through
-/// `TERMIGATOR_PTY_FEED`: a reader thread feeds the session, input and resizes go back through Rust.
-#[test]
-fn terminal_tabs_offscreen_feed_mode() {
-    check("u4-terminal-feed", &[("TERMIGATOR_PTY_FEED", "1")]);
 }

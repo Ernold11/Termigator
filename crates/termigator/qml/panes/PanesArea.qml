@@ -10,7 +10,8 @@ import Termigator
 //
 // What it sets on the shell: openConnection, quickConnectHandler, openInner, newLocalShell,
 // liveSessions, the window title, the handlers of the pane / tab actions (file.new_tab,
-// view.split_*, view.close_pane, view.next_tab / prev_tab, tabs.goto_*, session.rename /
+// view.split_*, view.move_tab_*, view.close_pane, view.next_tab / prev_tab, tabs.goto_*,
+// session.rename /
 // duplicate / reconnect / detach / close_tab), and `last_session` on shuttingDown()
 // (window.session_restore); restores it at start. Connection tabs keep their entry in
 // PaneTab.conn (detectDistro: one opened from the host list).
@@ -50,6 +51,8 @@ FocusScope {
     property var disconnectNotice: null
 
     readonly property alias controller: controller
+    readonly property alias tabComponent: tabComponent
+    readonly property alias rdpHost: rdpTabs
     readonly property alias terminalHost: terminals
     readonly property alias messageBox: messageBox
     readonly property alias questionBox: questionBox
@@ -66,6 +69,9 @@ FocusScope {
     readonly property int liveCount: tabList.filter(t => t.embedded && t.live).length
     property var rootSplit: null
     property string shapeKey: ""
+    // True while rebuild() moves the panes: focus jumping between them then is not the user's
+    // choice, and acting on it re-entered sync() and rebuilt again until the JS stack overflowed.
+    property bool rebuilding: false
     property size pendingWindowSize: Qt.size(0, 0)
     readonly property alias picker: picker
     property alias tabDrag: tabDragger.tabDrag // see TabDrag.qml
@@ -106,27 +112,22 @@ FocusScope {
         questionBox.open();
     }
 
-    // ---- the tree -> the views
-
-    function shape(node) {
-        if (node.type === "pane")
-            return String(node.id);
-        return node.orientation + "(" + node.children.map(shape).join(",") + ")";
-    }
+    // ---- the layout -> the views
 
     function sync() {
-        const tree = JSON.parse(controller.tree());
+        const layout = controller.layout();
         const loc = {};
-        const panes = [];
-        const walk = node => node.children.forEach(c => c.type === "split" ? walk(c) : panes.push(c));
-        walk(tree.root);
+        for (const l of layout.tab_loc)
+            loc[l.tab] = l.window !== undefined ? {
+                "window": l.window,
+                "index": l.index
+            } : {
+                "pane": l.pane,
+                "index": l.index
+            };
         const seenPanes = {};
-        for (const p of panes) {
+        for (const p of layout.panes) {
             seenPanes[p.id] = true;
-            p.tabs.forEach((t, i) => loc[t] = {
-                    "pane": p.id,
-                    "index": i
-                });
             if (paneViews[p.id])
                 paneViews[p.id].main = p.main;
             else
@@ -137,22 +138,16 @@ FocusScope {
                 });
         }
         const seenWindows = {};
-        for (const d of tree.detached) {
+        for (const d of layout.detached)
             seenWindows[d.id] = true;
-            d.tabs.forEach((t, i) => loc[t] = {
-                    "window": d.id,
-                    "index": i
-                });
-        }
         tabLoc = loc;
-        for (const p of panes)
-            paneViews[p.id].setTabs(p.tabs, p.current === null ? -1 : p.current);
+        for (const p of layout.panes)
+            paneViews[p.id].setTabs(p.tabs, p.current);
         const hadFocus = area.activeFocus;
-        const key = shape(tree.root);
-        const rebuilt = key !== shapeKey;
+        const rebuilt = layout.shape_key !== shapeKey;
         if (rebuilt) {
-            rebuild(tree.root);
-            shapeKey = key;
+            rebuild(layout.root);
+            shapeKey = layout.shape_key;
         }
         for (const id in paneViews) {
             if (!seenPanes[id]) {
@@ -161,7 +156,7 @@ FocusScope {
             }
         }
         const fresh = [];
-        for (const d of tree.detached) {
+        for (const d of layout.detached) {
             let w = windows[d.id];
             if (!w) {
                 // The size of the pane the tab came from, at least 480x320.
@@ -177,7 +172,7 @@ FocusScope {
                 windows[d.id] = w;
                 fresh.push(w);
             }
-            w.view.setTabs(d.tabs, d.current === null ? -1 : d.current);
+            w.view.setTabs(d.tabs, d.current);
         }
         for (const id in windows) {
             if (!seenWindows[id]) {
@@ -185,8 +180,8 @@ FocusScope {
                 delete windows[id];
             }
         }
-        activePane = tree.active;
-        paneCount = panes.length;
+        activePane = layout.active;
+        paneCount = layout.panes.length;
         activeTab = paneViews[activePane].currentTab;
         for (const w of fresh) {
             w.show();
@@ -223,13 +218,18 @@ FocusScope {
     function rebuild(json) {
         // Out of the old splitters before they go. Not to null: the panes would turn invisible and
         // visible again, which crashes QQuickSplitView (Qt 6); parkHolder keeps them visible.
-        for (const id in paneViews)
-            paneViews[id].parent = parkHolder;
-        const old = rootSplit;
-        rootSplit = buildSplit(json, splitHolder);
-        rootSplit.anchors.fill = splitHolder;
-        if (old)
-            old.destroy();
+        rebuilding = true;
+        try {
+            for (const id in paneViews)
+                paneViews[id].parent = parkHolder;
+            const old = rootSplit;
+            rootSplit = buildSplit(json, splitHolder);
+            rootSplit.anchors.fill = splitHolder;
+            if (old)
+                old.destroy();
+        } finally {
+            rebuilding = false;
+        }
         Qt.callLater(nudgeLayout, true);
         layoutCheck.restart();
     }
@@ -296,255 +296,27 @@ FocusScope {
 
     // ---- tabs
 
-    function makeTab(id, props) {
-        const tab = tabComponent.createObject(area, Object.assign({
-            "tabId": id,
-            "text": shortTitle(props.title || "")
-        }, props));
-        tabList = tabList.concat([tab]);
-        return tab;
-    }
-
-    function addTab(props, where, at) {
-        where = where || {};
-        let pos = at === undefined ? -1 : at;
-        let id = 0;
-        if (where.window !== undefined && windows[where.window])
-            id = controller.addWindowTab(where.window, pos);
-        if (id === 0) {
-            // A pane gone by now means the active one, at the end.
-            const pane = where.pane !== undefined && paneViews[where.pane] ? where.pane : activePane;
-            if (pane !== where.pane)
-                pos = -1;
-            id = controller.addTab(pane, pos);
-        }
-        const tab = makeTab(id, props);
-        sync();
-        viewOf(tab).focusCurrent();
-        return tab;
-    }
-
-    function select(view, index) {
-        if (view.windowId > 0)
-            controller.setWindowCurrent(view.windowId, index);
-        else
-            controller.setCurrent(view.paneId, index);
-        sync();
-        view.focusCurrent();
-    }
-
-    function setActive(pane) {
-        if (pane === activePane || !paneViews[pane])
-            return;
-        controller.setActive(pane);
-        sync();
-    }
-
-    function closeTab(tab, keepPane, sure) {
-        if (!tab || tabList.indexOf(tab) < 0)
-            return;
-        let q = tab.closeQuestion ? tab.closeQuestion() : "";
-        // User's decision 2026-11-12: a live session asks, under window.confirm_close_tab.
-        if (!q && !sure && tab.embedded && tab.live && shell.controller.windowBool("confirm_close_tab", true))
-            q = qsTr("This session is still running. Close the tab?");
-        if (q)
-            ask(q, () => finishClose(tab, keepPane));
-        else
-            finishClose(tab, keepPane);
-    }
-
-    function finishClose(tab, keepPane) {
-        if (tabList.indexOf(tab) < 0)
-            return;
-        // The keyboard was in the closing tab's pane / window (or nowhere): the tab shown there
-        // next takes it. Focus elsewhere (another pane, the host list) stays where it is.
-        const l = tabLoc[tab.tabId];
-        const pv = viewOf(tab);
-        const w = pv ? pv.Window.window : null;
-        const refocus = pv !== null && (pv.activeFocus || w === null || w.activeFocusItem === null);
-        tab.closingByUser = true;
-        tab.closing();
-        syncSizes();
-        controller.removeTab(tab.tabId, !!keepPane);
-        tabList = tabList.filter(t => t !== tab);
-        sync();
-        tab.destroy(); // after its views (destroyed in sync)
-        if (!refocus)
-            return;
-        if (l.window !== undefined && windows[l.window])
-            windows[l.window].view.focusCurrent();
-        else if (l.pane !== undefined && paneViews[l.pane])
-            paneViews[l.pane].focusCurrent();
-        else if (l.window === undefined && paneViews[activePane])
-            paneViews[activePane].focusCurrent();
-    }
-
-    function closePane(sure) {
-        const closing = paneViews[activePane].tabIds.map(tabById).filter(t => t);
-        const live = closing.filter(t => t.embedded && t.live).length;
-        // One chord must not end running sessions unasked (window.confirm_close_tab).
-        if (live > 0 && !sure && shell.controller.windowBool("confirm_close_tab", true)) {
-            ask(qsTr("%1 session(s) in this pane are still running. Close the pane?").arg(live), () => closePane(true));
-            return;
-        }
-        for (const t of closing) {
-            t.closingByUser = true;
-            t.closing();
-        }
-        syncSizes();
-        controller.closePane(activePane);
-        tabList = tabList.filter(t => closing.indexOf(t) < 0);
-        sync();
-        closing.forEach(t => t.destroy());
-    }
-
-    function split(vertical) {
-        const v = paneViews[activePane];
-        syncSizes();
-        controller.split(vertical, Math.round(vertical ? v.height : v.width));
-        sync();
-        paneViews[activePane].focusCurrent();
-    }
-
-    function cycleTab(step) {
-        const v = paneViews[activePane];
-        const n = v.tabIds.length;
-        if (n < 2)
-            return;
-        controller.setCurrent(activePane, ((v.current + step) % n + n) % n);
-        sync();
-        v.focusCurrent();
-    }
-
-    // Alt+1..8 = that tab, Alt+9 = the last one.
-    function gotoTab(n) {
-        const v = paneViews[activePane];
-        const count = v.tabIds.length;
-        const i = n === 9 ? count - 1 : n - 1;
-        if (count === 0 || i >= count)
-            return;
-        controller.setCurrent(activePane, i);
-        sync();
-        v.focusCurrent();
-    }
-
-    function renameTab(tab) {
-        viewOf(tab).rename(tab);
-    }
-
-    function applyRename(tab, text) {
-        const t = text.trim();
-        if (t !== "" && tabList.indexOf(tab) >= 0) {
-            tab.text = t;
-            tab.title = t; // restart / duplicate rebuild the tab from it
-        }
-    }
-
-    function duplicateTab(tab) {
-        if (!tab || !tab.embedded) {
-            message(qsTr("Duplicate is only available for embedded terminal tabs."));
-            return null;
-        }
-        if (tab.inner.trim() === "") {
-            message(qsTr("This tab has no stored command to duplicate."));
-            return null;
-        }
-        const l = tabLoc[tab.tabId];
-        return addTab(copyOf(tab), l.window !== undefined ? {
-            "window": l.window
-        } : {
-            "pane": l.pane
-        });
-    }
-
-    function copyOf(tab) {
-        return {
-            "title": tab.title || "Session",
-            "inner": tab.inner,
-            "conn": tab.conn,
-            "extraEnv": tab.extraEnv,
-            "content": tab.content,
-            "zoom": tab.zoom
-        };
-    }
-
-    // Session → Reconnect, tab menu → Reconnect (reconnect an embedded tab).
-    function reconnectTab(tab, sure) {
-        if (!tab || !tab.embedded) {
-            message(qsTr("Reconnect is only available for embedded terminal tabs."));
-            return null;
-        }
-        // Reconnecting ends the running session first.
-        if (!sure && tab.live && shell.controller.windowBool("confirm_close_tab", true)) {
-            ask(qsTr("This session is still running. Reconnect anyway (the running session ends)?"), () => reconnectTab(tab, true));
-            return null;
-        }
-        return reopen(tab, false);
-    }
-
-    function restartTab(tab) {
-        return tab && tabList.indexOf(tab) >= 0 ? reopen(tab, true) : null;
-    }
-
-    function reopen(tab, keepPane) {
-        if (tab.inner.trim() === "")
-            return null;
-        const l = tabLoc[tab.tabId];
-        const props = copyOf(tab);
-        finishClose(tab, keepPane);
-        const fresh = addTab(props, l.window !== undefined ? {
-            "window": l.window
-        } : {
-            "pane": l.pane
-        }, l.index);
-        tabReopened(tab, fresh);
-        return fresh;
-    }
-
-    // Windows: a remote desktop in a tab (the RDP control, RdpSession) stays in the main window — moved
-    // into another top-level it keeps its old frame, refuses display updates and shows a corner of
-    // the desktop (BACKLOG R12, to be fixed for 0.7.0).
-    function canDetach(tab) {
-        return !(tab && tab.session && typeof tab.session.setShown === "function");
-    }
-
-    function detachTab(tab) {
-        const v = viewOf(tab);
-        if (!v || !canDetach(tab))
-            return;
-        pendingWindowSize = Qt.size(Math.max(480, v.width), Math.max(320, v.height));
-        syncSizes();
-        controller.detachTab(tab.tabId);
-        sync();
-        viewOf(tab).focusCurrent();
-    }
-
-    function attachTab(tab) {
-        if (!tab)
-            return;
-        controller.attachTab(tab.tabId);
-        sync();
-        shell.raise();
-        shell.requestActivate();
-        viewOf(tab).focusCurrent();
-    }
-
-    function closeWindow(id) {
-        const w = windows[id];
-        const live = w.view.tabIds.map(tabById).filter(t => t && t.embedded && t.live).length;
-        if (live > 0 && shell.controller.windowBool("confirm_close", true)) {
-            w.closeBox.text = qsTr("%1 session(s) in this window are still running. Close them?").arg(live);
-            w.closeBox.open();
-        } else {
-            closeWindowTabs(id);
-        }
-    }
-
-    function closeWindowTabs(id) {
-        const w = windows[id];
-        if (w)
-            w.view.tabIds.map(tabById).forEach(t => closeTab(t, false, true));
-    }
+    function makeTab(id, props) { return tabOps.makeTab(id, props); }
+    function addTab(props, where, at) { return tabOps.addTab(props, where, at); }
+    function select(view, index) { return tabOps.select(view, index); }
+    function setActive(pane) { return tabOps.setActive(pane); }
+    function closeTab(tab, keepPane, sure) { return tabOps.closeTab(tab, keepPane, sure); }
+    function finishClose(tab, keepPane) { return tabOps.finishClose(tab, keepPane); }
+    function closePane(sure) { return tabOps.closePane(sure); }
+    function split(dock) { return tabOps.split(dock); }
+    function moveTabToward(dock) { return tabOps.moveTabToward(dock); }
+    function cycleTab(step) { return tabOps.cycleTab(step); }
+    function gotoTab(n) { return tabOps.gotoTab(n); }
+    function renameTab(tab) { return tabOps.renameTab(tab); }
+    function applyRename(tab, text) { return tabOps.applyRename(tab, text); }
+    function duplicateTab(tab) { return tabOps.duplicateTab(tab); }
+    function reconnectTab(tab, sure) { return tabOps.reconnectTab(tab, sure); }
+    function restartTab(tab) { return tabOps.restartTab(tab); }
+    function canDetach(tab) { return tabOps.canDetach(tab); }
+    function detachTab(tab) { return tabOps.detachTab(tab); }
+    function attachTab(tab) { return tabOps.attachTab(tab); }
+    function closeWindow(id) { return tabOps.closeWindow(id); }
+    function closeWindowTabs(id) { return tabOps.closeWindowTabs(id); }
 
     // ---- dragging a tab (TabDrag.qml; DockOverlay shows tabDrag)
 
@@ -599,244 +371,27 @@ FocusScope {
 
     // ---- opening (the shell's hooks)
 
-    // `error` is shown instead; embedded → a tab with `props` (conn…), else
-    // the external terminal.
     function open(inner, title, mode, env, error, props) {
-        if (error) {
-            message(error);
-            return;
-        }
-        if (inner.trim() === "") {
-            message(qsTr("No command for this entry."));
-            return;
-        }
-        const hasEnv = env && Object.keys(env).length > 0;
-        if (controller.isExternal(mode || "")) {
-            const err = controller.spawnExternal(inner, hasEnv ? JSON.stringify(env) : "");
-            if (err !== "")
-                message(err);
-            return;
-        }
-        addTab(Object.assign({
-            "title": title,
-            "inner": inner.trim(),
-            "extraEnv": hasEnv ? env : null
-        }, props));
+        return paneOpen.openTab(inner, title, mode, env, error, props);
     }
-
-    function openInner(inner, title, mode, extraEnvJson) {
-        open(inner, title, mode, extraEnvJson ? JSON.parse(extraEnvJson) : null, "", {});
-    }
-
-    // "WxH" in device pixels of the display this window is on, and of the active pane's tab
-    // area: the start size of an RDP session (launch.rdp_resolution `screen` / `pane`).
-    function screenSize() {
-        const ratio = Screen.devicePixelRatio || 1;
-        return Screen.width > 0 ? Math.round(Screen.width * ratio) + "x" + Math.round(Screen.height * ratio) : "";
-    }
-
-    function paneSize() {
-        const pv = paneViews[activePane];
-        const s = pv ? pv.contentSize() : Qt.size(0, 0);
-        const ratio = Screen.devicePixelRatio || 1;
-        return s.width > 0 && s.height > 0 ? Math.round(s.width * ratio) + "x" + Math.round(s.height * ratio) : "";
-    }
-
-    // A saved connection or favorite (open at an index).
-    function openConnection(entryJson) {
-        const p = JSON.parse(controller.connectionPlan(entryJson, screenSize(), paneSize()));
-        if (p.files) {
-            if (shell.openFilesTab)
-                shell.openFilesTab(entryJson);
-            return;
-        }
-        if (p.locked && unlockVault) {
-            unlockVault(() => area.openConnection(entryJson));
-            return;
-        }
-        if (p.stop !== undefined) {
-            message(p.stop);
-            return;
-        }
-        if (p.rdp) {
-            shell.controller.persist(); // the plan put it first in Recent
-            rdpTabs.openTab(p, entryJson);
-            return;
-        }
-        if (p.inner === undefined)
-            return; // not an entry
-        if (p.recent)
-            shell.controller.persist();
-        if (p.notice)
-            message(p.notice);
-        open(p.inner, p.title, p.mode, p.env, p.error, {
-            "conn": p.conn ? JSON.parse(entryJson) : null,
-            "detectDistro": p.distro
-        });
-    }
-
-    // The toolbar's quick connect (quick connect): "" once a tab opened, else the error.
-    function quickConnect(text) {
-        const p = JSON.parse(controller.quickPlan(text));
-        if (p.entry) {
-            shell.controller.persist(); // the plan put the name first in the history
-            openConnection(JSON.stringify(p.entry));
-            return "";
-        }
-        if (p.error)
-            return p.error;
-        open(p.inner, p.title, p.mode, null, "", {
-            "conn": p.conn
-        });
-        shell.controller.persist();
-        return "";
-    }
-
-    function newLocalShell(shellPath) {
-        const s = JSON.parse(controller.localShell(shellPath || ""));
-        openInner(s.inner, s.title, s.mode, "");
-    }
-
-    // Ctrl+Shift+T in a detached window — the default shell, embedded, in that window.
-    function newShellIn(windowId) {
-        const s = JSON.parse(controller.localShell(""));
-        addTab({
-            "title": s.title,
-            "inner": s.inner
-        }, {
-            "window": windowId
-        });
-    }
+    function openInner(inner, title, mode, extraEnvJson) { return paneOpen.openInner(inner, title, mode, extraEnvJson); }
+    function screenSize() { return paneOpen.screenSize(); }
+    function paneSize() { return paneOpen.paneSize(); }
+    function openConnection(entryJson) { return paneOpen.openConnection(entryJson); }
+    function quickConnect(text) { return paneOpen.quickConnect(text); }
+    function newLocalShell(shellPath) { return paneOpen.newLocalShell(shellPath); }
+    function newShellIn(windowId) { return paneOpen.newShellIn(windowId); }
 
     // ---- menus (tab bar context menu, detached window tab menu)
 
-    function tabMenuEntries(tab, detached) {
-        const emb = tab.embedded;
-        const hasConn = tab.conn !== null && typeof tab.conn === "object";
-        const log = tab.logActive ? {
-            "text": qsTr("Stop session log"),
-            "icon": "process-stop"
-        } : {
-            "text": qsTr("Log output to file…"),
-            "icon": "document-save"
-        };
-        log.fn = () => tab.logRequested();
-        const rec = tab.recordingActive ? {
-            "text": qsTr("Stop recording"),
-            "icon": "media-playback-stop"
-        } : {
-            "text": qsTr("Record (asciinema)…"),
-            "icon": "media-record"
-        };
-        rec.fn = () => tab.recordingRequested();
-        const rename = {
-            "text": qsTr("Rename tab…"),
-            "icon": "edit-rename",
-            "fn": () => renameTab(tab)
-        };
-        const close = {
-            "text": qsTr("Close tab"),
-            "icon": "tab-close",
-            "fn": () => closeTab(tab)
-        };
-        const dup = {
-            "text": qsTr("Duplicate tab"),
-            "icon": "tab-duplicate",
-            "enabled": emb,
-            "fn": () => duplicateTab(tab)
-        };
-        const reconnect = {
-            "text": qsTr("Reconnect"),
-            "icon": "view-refresh",
-            "enabled": emb
-        };
-        const addToHosts = {
-            "text": qsTr("Add to Hosts…"),
-            "icon": "list-add",
-            "enabled": shell.saveToHosts !== null,
-            "fn": () => shell.saveToHosts(tab.conn)
-        };
-        if (detached) {
-            reconnect.fn = () => restartTab(tab);
-            const out = [{
-                    "text": qsTr("Attach to main window"),
-                    "icon": "window-restore",
-                    "fn": () => attachTab(tab)
-                }, rename];
-            if (emb)
-                out.push(dup, reconnect);
-            if (hasConn)
-                out.push(addToHosts);
-            if (emb)
-                out.push("-", log, rec);
-            return out.concat(["-", close]);
-        }
-        reconnect.fn = () => reconnectTab(tab);
-        const out = [rename, dup, reconnect];
-        if (hasConn)
-            out.push({
-                "text": qsTr("Test connection…"),
-                "icon": "network-connect",
-                "enabled": testConnection !== null,
-                "fn": () => testConnection(JSON.stringify(tab.conn))
-            }, addToHosts);
-        out.push("-");
-        if (emb && hasConn)
-            out.push({
-                "text": qsTr("Exclude from MultiExec"),
-                "icon": "system-run",
-                "checkable": true,
-                "checked": tab.multiexecExcluded,
-                "fn": () => tab.multiexecExcluded = !tab.multiexecExcluded
-            });
-        if (emb)
-            out.push(log, rec);
-        return out.concat(["-", {
-                "text": qsTr("Detach to window"),
-                "icon": "window-new",
-                "enabled": canDetach(tab),
-                "fn": () => detachTab(tab)
-            }, {
-                "text": qsTr("Split right"),
-                "icon": "view-split-left-right",
-                "fn": () => split(false)
-            }, {
-                "text": qsTr("Split down"),
-                "icon": "view-split-top-bottom",
-                "fn": () => split(true)
-            }, {
-                "text": qsTr("Close pane"),
-                "icon": "view-close",
-                "fn": () => closePane()
-            }, "-", close]);
-    }
-
-    // The "+" button's press-and-hold menu (plus menu).
-    function shellMenuEntries() {
-        const out = [{
-                "text": qsTr("Local shell"),
-                "icon": shell.controller.themeIconName("utilities-terminal"),
-                "fn": () => newLocalShell("")
-            }];
-        // Linux: /etc/shells when there is a choice; Windows: cmd, PowerShell and WSL always, the
-        // ones not installed here greyed out.
-        const shells = JSON.parse(controller.localShells());
-        if (shells.length > 1 || shells.some(s => !s.available)) {
-            out.push("-");
-            for (const sh of shells)
-                out.push({
-                    "text": sh.label,
-                    "enabled": sh.available,
-                    "fn": () => newLocalShell(sh.id)
-                });
-        }
-        return out;
-    }
+    function menuAction(id, tab, detached) { return paneMenus.menuAction(id, tab, detached); }
+    function tabMenuEntries(tab, detached) { return paneMenus.tabMenuEntries(tab, detached); }
+    function shellMenuEntries() { return paneMenus.shellMenuEntries(); }
 
     // ---- start and exit
 
     function restore() {
-        const list = JSON.parse(controller.restore());
+        const list = controller.restore();
         if (list.length === 0)
             return;
         restoreFrom(list, 0, -1);
@@ -853,7 +408,7 @@ FocusScope {
                 "inner": r.inner
             };
             if (r.inner === undefined) {
-                const p = JSON.parse(controller.reopenPlan(JSON.stringify(r.entry)));
+                const p = controller.reopenPlan(JSON.stringify(r.entry));
                 if (p.locked && unlockVault && skip !== i) {
                     unlockVault(() => restoreFrom(list, i, -1), () => restoreFrom(list, i, i));
                     return;
@@ -1083,8 +638,14 @@ FocusScope {
         const a = shell.shellActions;
         a.handle("file.new_tab", () => area.newTabPicker ? picker.start() : area.newLocalShell(""));
         a.handle("file.connect_to", () => picker.start());
-        a.handle("view.split_right", () => area.split(false));
-        a.handle("view.split_down", () => area.split(true));
+        a.handle("view.split_left", () => area.split("left"));
+        a.handle("view.split_right", () => area.split("right"));
+        a.handle("view.split_up", () => area.split("top"));
+        a.handle("view.split_down", () => area.split("bottom"));
+        a.handle("view.move_tab_left", () => area.moveTabToward("left"));
+        a.handle("view.move_tab_right", () => area.moveTabToward("right"));
+        a.handle("view.move_tab_up", () => area.moveTabToward("top"));
+        a.handle("view.move_tab_down", () => area.moveTabToward("bottom"));
         a.handle("view.close_pane", () => area.closePane());
         a.handle("view.next_tab", () => area.cycleTab(1));
         a.handle("view.prev_tab", () => area.cycleTab(-1));
@@ -1105,5 +666,20 @@ FocusScope {
         });
         a.handle("session.close_tab", () => area.closeTab(area.activeTab));
         Qt.callLater(area.restore);
+    }
+
+    TabOps {
+        id: tabOps
+        area: area
+    }
+
+    PaneOpen {
+        id: paneOpen
+        area: area
+    }
+
+    PaneMenus {
+        id: paneMenus
+        area: area
     }
 }

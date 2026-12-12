@@ -11,6 +11,7 @@ pub mod scp;
 pub mod serial;
 pub mod ssh;
 pub mod ssh_keys;
+pub mod ssh_master;
 pub mod support;
 pub mod telnet;
 pub mod tunnels;

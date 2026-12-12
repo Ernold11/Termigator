@@ -8,19 +8,28 @@
 //! `qml/shell/ShellWindow.qml` with `AppController` (`shell_qobj.rs`); the host list is
 //! `qml/sidebar/HostsPanel.qml` with `HostListModel` (`sidebar_qobj.rs`).
 
+pub mod app;
+
 mod editors_qobj;
 mod files_helper_qobj;
 mod files_qobj;
 mod files_sync_qobj;
+mod gate_start;
 mod import_qobj;
 mod job_windows;
 mod panes_qobj;
 mod platform;
 mod preferences_qobj;
 mod qml_json;
+mod qml_variant;
+
+/// Test-only helpers for the field-level Rust↔QML contract (audit 2 D-4).
+#[cfg(test)]
+mod qml_contract;
 mod rdp_windows;
 mod shell_qobj;
 mod sidebar_qobj;
+mod terminal_host_qobj;
 mod terminal_qobj;
 mod tools_qobj;
 mod transfers_qobj;
@@ -219,6 +228,12 @@ pub fn run() -> ExitCode {
     };
 
     trace("config loaded");
+    // The supervisor's event receiver goes to the gate pump thread started by
+    // `AppController::initialize` (Stage 2.1f, F3) — the old drain thread is
+    // gone. Without a controller (a smoke run without `ShellWindow`) nobody
+    // takes it; the events then wait in the channel until the process ends.
+    // The supervisor itself is still closed below, after the event loop.
+    let supervisor = startup.supervisor.clone();
     // QApplication, not QGuiApplication: qqc2-desktop-style paints through QStyle and
     // Qt.labs.platform falls back to QMenu / QSystemTrayIcon only when widgets are available.
     let mut app = QApplication::new();
@@ -274,6 +289,9 @@ pub fn run() -> ExitCode {
         ALPHA_WINDOWS.store(true, Ordering::Relaxed);
     }
     trace("controller handed over + terminal types registered");
+    // The session registry (epoch guards) lives from here on: `terminal_qobj::install_router`
+    // creates the one registry and installs the bridge's pty-events handler once
+    // (PHASE_1_IMPLEMENTATION_PLAN.md §2–§3).
     terminal_qobj::install_router();
     if std::env::var_os(SMOKE_TEST_ENV).is_some_and(|v| v != OsString::new()) {
         // Synthetic key presses for qml/shell/SmokeCheck.qml; never in a normal run.
@@ -298,15 +316,31 @@ pub fn run() -> ExitCode {
     trace("QML loaded (ShellWindow + panels)");
 
     let code = app_ref.exec();
+    // Stage 2.1f (F6): the gate registry stops first, while the QObjects are
+    // still alive — the `Refused` callbacks may touch them. The supervisor
+    // ends after that, with the QML objects gone.
+    let releases = shell_qobj::borrow_handle(&shell_qobj::app_state_handle())
+        .gates
+        .shutdown();
+    for release in releases {
+        release.fire();
+    }
+    // Stage 2.1g (U5): the as-user shells end here, synchronously, so they report their
+    // real `exited` to the Supervisor instead of the sweep's `AttemptUnresolved`. No
+    // orphaned `ssh -tt` is left behind (at most ~1 s per shell that ignores EOF).
+    termigator_core::remote::as_user::stop_all();
     // The QML objects own the control socket and its lock: gone before the new process asks.
     drop(engine);
+    // Close the Supervisor: every still-open attempt becomes `AttemptUnresolved` and the
+    // event channel closes (the gate pump thread ends after the queue has emptied). Nothing
+    // here waits for, kills or reaps a process.
+    supervisor.shutdown();
     shell_qobj::release_control();
     termigator_core::proto::ssh::remove_private_key_copies();
+    termigator_core::proto::askpass::shutdown_broker();
     // An update: the installer waits for this process to end and starts the new version itself;
     // only when it cannot start does this version come back as asked.
-    if !update_qobj::run_armed_installer()
-        && shell_qobj::RESTART.load(std::sync::atomic::Ordering::SeqCst)
-    {
+    if !update_qobj::run_armed_installer() && shell_qobj::restarting() {
         restart();
     }
     if let Some(dir) = warm_up {
@@ -333,11 +367,11 @@ fn restart() {
     let (_, args) = split_remote_args(std::env::args_os().skip(1));
     let args = args
         .into_iter()
-        .filter(|a| a != shell_qobj::RESTORE_ARG && a != "--warm-up");
+        .filter(|a| a != termigator_core::window::RESTORE_ARG && a != "--warm-up");
     let started = termigator_core::platform::self_exe().and_then(|exe| {
         std::process::Command::new(exe)
             .args(args)
-            .arg(shell_qobj::RESTORE_ARG)
+            .arg(termigator_core::window::RESTORE_ARG)
             .spawn()
     });
     if let Err(e) = started {

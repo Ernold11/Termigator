@@ -8,8 +8,14 @@
 //! [`parse_progress`] turns a line into [`Progress`].
 //!
 //! [`TransferQueue`] is the policy only: FIFO, at most `parallel` jobs running. It never spawns
-//! anything; the caller asks [`TransferQueue::startable`], starts those jobs and sets their
-//! state.
+//! anything; the caller asks [`TransferQueue::startable`], starts those jobs
+//! ([`TransferQueue::take_to_start`]) and feeds the workers' events to
+//! [`TransferQueue::apply`], which decides how an event changes a job. What a cancel or a
+//! shutdown does to each job, what a resume / retry builds and the counters are the queue's
+//! decisions too ([`TransferQueue::cancel`], [`TransferQueue::shutdown`],
+//! [`interrupted`], [`resumed`], [`retried`], [`TransferQueue::counts`],
+//! [`close_question`]); the caller only carries them out (process handles, the gate,
+//! signals).
 //!
 //! Golden fixtures: `compat/golden/transfers_*.json`, tests in
 //! `tests/remote_transfers.rs`.
@@ -28,9 +34,11 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::json;
 
 use crate::config::model::strip_space;
-use crate::remote::listing::Argv;
+use crate::proc::transfer::Event;
+use crate::remote::listing::{Argv, display_name};
 use crate::vault::Secret;
 
 pub const DEFAULT_PARALLEL: usize = 2;
@@ -195,6 +203,171 @@ pub fn split_updates(pending: &str, chunk: &str) -> (Vec<String>, String) {
     (lines, tail)
 }
 
+/// Text of the state column.
+pub fn state_text(job: &TransferJob) -> String {
+    match job.state {
+        JobState::Queued => "queued".to_owned(),
+        JobState::Running => match &job.progress {
+            None => "starting…".to_owned(),
+            Some(p) if !p.eta.is_empty() && p.eta != "--:--" => format!("{} · {}", p.size, p.eta),
+            Some(p) => p.size.clone(),
+        },
+        JobState::Done => "done".to_owned(),
+        JobState::Cancelled => "cancelled".to_owned(),
+        JobState::Failed => format!("failed: {}", job.error),
+    }
+}
+
+/// The JSON QML shows and `jobFinished` reports.
+pub fn job_json(job: &TransferJob, purpose: &str) -> String {
+    let percent = match (&job.progress, job.state) {
+        (_, JobState::Done) => 100,
+        (Some(Progress { percent, .. }), _) => i32::from(*percent),
+        _ => 0,
+    };
+    let speed = if job.state == JobState::Running {
+        job.progress.as_ref().map(|p| p.rate.clone())
+    } else {
+        None
+    };
+    let label = display_name(&job.label);
+    json!({
+        "id": job.id,
+        "upload": job.upload,
+        "label": format!("{} {}", job.direction(), label),
+        "plainLabel": label,
+        "tooltip": format!(
+            "{}  {}  {}",
+            job.local.display(),
+            if job.upload { "→" } else { "←" },
+            display_name(&job.remote)
+        ),
+        "local": job.local.display().to_string(),
+        "state": job.state.as_str(),
+        "percent": percent,
+        "speed": speed.unwrap_or_default(),
+        "stateText": state_text(job),
+        "error": job.error,
+        "purpose": purpose,
+    })
+    .to_string()
+}
+
+/// The G4 rewrite of a transfer's byte argv: the tokens `ControlMaster=auto` and
+/// `-oControlMaster=auto` become `no` — a gate fallback reuses a master if there
+/// is one and never claims the socket.
+pub fn ungated_argv(argv: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    argv.iter()
+        .map(|t| match t.as_slice() {
+            b"ControlMaster=auto" => b"ControlMaster=no".to_vec(),
+            b"-oControlMaster=auto" => b"-oControlMaster=no".to_vec(),
+            t => t.to_vec(),
+        })
+        .collect()
+}
+
+/// What closing a running job does: a start parked at the gate has no
+/// handle — its attempt is withdrawn (it never spawned) and the job is
+/// reported finished like a cancelled queued one; a started one is cancelled
+/// through its handle (the exit still comes from the real wait, cancel ≠ exit).
+#[derive(Debug, PartialEq, Eq)]
+pub enum StopRunning {
+    Withdraw,
+    CancelHandle,
+}
+
+/// The stopping rule for a running job: parked at the gate → withdraw the
+/// attempt; started → the usual handle cancel.
+pub fn stop_of_running(parked: bool) -> StopRunning {
+    if parked {
+        StopRunning::Withdraw
+    } else {
+        StopRunning::CancelHandle
+    }
+}
+
+/// "Transfers" or "Transfers — N active" (the tab title).
+pub fn title_text(active: i32) -> String {
+    if active > 0 {
+        format!("Transfers — {active} active")
+    } else {
+        "Transfers".to_owned()
+    }
+}
+
+/// Why a job that will not start fails (the gate refused the start, or the
+/// Supervisor refused to begin the attempt): the application is closing, no
+/// process was started.
+pub const CLOSING_TEXT: &str = "The application is closing.";
+
+/// The close question of a tab with `active` transfers running, else "".
+pub fn close_question(active: i32) -> String {
+    if active > 0 {
+        format!(
+            "{active} file transfer(s) are still in progress in this tab. Stop them and close it?"
+        )
+    } else {
+        String::new()
+    }
+}
+
+/// What [`TransferQueue::apply`] did with a worker event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// The event changed nothing (an unknown id, or progress on a job that
+    /// already finished): nothing to report.
+    Ignored,
+    /// The job's progress changed, it is not final yet.
+    Updated,
+    /// The job reached a final state.
+    Finished,
+}
+
+/// What the adapter carries out for a job [`TransferQueue::cancel`] or
+/// [`TransferQueue::shutdown`] decided about: the queue only sets the state,
+/// the step says how the caller finishes the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelStep {
+    /// A queued job became Cancelled: report it finished (jobUpdated +
+    /// jobFinished).
+    Report,
+    /// A start parked at the gate: withdraw the attempt (it never spawned)
+    /// and report the job like a cancelled queued one.
+    Withdraw,
+    /// A started job: cancel it through its handle — the exit still comes
+    /// from the real wait (cancel ≠ exit).
+    Stop,
+}
+
+/// A new job that resumes an interrupted download (sftp `reget`, scp cannot):
+/// a download again, the label says so, no argv (the worker builds it), the
+/// same environment.
+pub fn resumed(job: &TransferJob) -> TransferJob {
+    let mut label = job.label.clone();
+    label.extend_from_slice(" (resume)".as_bytes());
+    TransferJob::new(
+        false,
+        job.local.clone(),
+        job.remote.clone(),
+        label,
+        Vec::new(),
+        job.env.clone(),
+    )
+}
+
+/// A new job that retries an interrupted upload: the same command, label and
+/// environment as the job it replaces.
+pub fn retried(job: &TransferJob) -> TransferJob {
+    TransferJob::new(
+        true,
+        job.local.clone(),
+        job.remote.clone(),
+        job.label.clone(),
+        job.argv.clone(),
+        job.env.clone(),
+    )
+}
+
 /// Job list and the "what to start next" policy (FIFO, at most `parallel` running).
 #[derive(Debug)]
 pub struct TransferQueue {
@@ -271,6 +444,12 @@ impl TransferQueue {
         self.jobs[i].state.finished().then(|| self.jobs.remove(i))
     }
 
+    /// A failed or cancelled job (the resume / retry source).
+    pub fn interrupted(&self, id: u64) -> Option<&TransferJob> {
+        self.get(id)
+            .filter(|j| matches!(j.state, JobState::Failed | JobState::Cancelled))
+    }
+
     /// Removes and returns the finished jobs.
     pub fn clear_finished(&mut self) -> Vec<TransferJob> {
         let (gone, kept) = std::mem::take(&mut self.jobs)
@@ -283,5 +462,140 @@ impl TransferQueue {
     /// Any job not finished yet.
     pub fn active(&self) -> bool {
         self.jobs.iter().any(|j| !j.state.finished())
+    }
+
+    /// `(active, total)`: the unfinished jobs and all jobs.
+    pub fn counts(&self) -> (usize, usize) {
+        let active = self.jobs.iter().filter(|j| !j.state.finished()).count();
+        (active, self.jobs.len())
+    }
+
+    /// Marks the queued job Running and returns its clone to spawn; `None`
+    /// when the job is not queued any more — a nested [`TransferQueue::apply`]
+    /// (through the caller's pump) may already have finished an id the caller
+    /// still holds.
+    pub fn take_to_start(&mut self, id: u64) -> Option<TransferJob> {
+        let job = self.get_mut(id).filter(|j| j.state == JobState::Queued)?;
+        job.state = JobState::Running;
+        Some(job.clone())
+    }
+
+    /// Feeds a worker event to the job: how it changed, if at all.
+    ///
+    /// Progress on an unfinished job replaces its progress; a finished job
+    /// (or an unknown id) ignores it. A final event sets the final state —
+    /// except that a job the user cancelled stays cancelled whatever the
+    /// process did last — and [`Event::Failed`] stores its message as the
+    /// job's `error`.
+    pub fn apply(&mut self, id: u64, ev: &Event) -> Applied {
+        match ev {
+            Event::Progress {
+                percent,
+                size,
+                speed,
+                eta,
+            } => {
+                let Some(job) = self.get_mut(id).filter(|j| !j.state.finished()) else {
+                    return Applied::Ignored;
+                };
+                job.progress = Some(Progress {
+                    percent: *percent,
+                    size: size.clone(),
+                    rate: speed.clone(),
+                    eta: eta.clone(),
+                });
+                Applied::Updated
+            }
+            Event::Done => self.finalize(id, JobState::Done),
+            Event::Failed { message } => {
+                if let Some(job) = self.get_mut(id) {
+                    job.error = message.clone();
+                }
+                self.finalize(id, JobState::Failed)
+            }
+            Event::Cancelled => self.finalize(id, JobState::Cancelled),
+        }
+    }
+
+    /// The final state of a final event (`None` when the id is unknown).
+    fn finalize(&mut self, id: u64, state: JobState) -> Applied {
+        let Some(job) = self.get_mut(id) else {
+            return Applied::Ignored;
+        };
+        if job.state != JobState::Cancelled {
+            job.state = state;
+        }
+        Applied::Finished
+    }
+
+    /// A job that will not start (the gate refused, the Supervisor refused to
+    /// begin the attempt): nothing was spawned, it fails with
+    /// [`CLOSING_TEXT`].
+    pub fn fail_closing(&mut self, id: u64) {
+        if let Some(job) = self.get_mut(id) {
+            job.state = JobState::Failed;
+            job.error = CLOSING_TEXT.to_owned();
+        }
+    }
+
+    /// Cancels the jobs in `ids` — every job when `ids` is empty — and
+    /// returns what the caller has to carry out, in the order of `ids` (or of
+    /// the job list). A queued job becomes Cancelled and is reported finished
+    /// ([`CancelStep::Report`]); a running one becomes Cancelled and is
+    /// stopped through its handle, withdrawn instead when its start is parked
+    /// at the gate (`parked`); finished jobs and unknown ids are left alone.
+    pub fn cancel(&mut self, ids: &[u64], parked: impl Fn(u64) -> bool) -> Vec<(u64, CancelStep)> {
+        let targets: Vec<u64> = if ids.is_empty() {
+            self.jobs.iter().map(|j| j.id).collect()
+        } else {
+            ids.to_vec()
+        };
+        let mut steps = Vec::new();
+        for id in targets {
+            let Some(job) = self.get_mut(id) else {
+                continue;
+            };
+            match job.state {
+                JobState::Queued => {
+                    job.state = JobState::Cancelled;
+                    steps.push((id, CancelStep::Report));
+                }
+                JobState::Running => {
+                    job.state = JobState::Cancelled;
+                    let step = match stop_of_running(parked(id)) {
+                        StopRunning::Withdraw => CancelStep::Withdraw,
+                        StopRunning::CancelHandle => CancelStep::Stop,
+                    };
+                    steps.push((id, step));
+                }
+                _ => {}
+            }
+        }
+        steps
+    }
+
+    /// Closing a window or tab: every unfinished job becomes Cancelled, and
+    /// the caller withdraws a parked start ([`CancelStep::Withdraw`]) or
+    /// removes the handle and cancels it ([`CancelStep::Stop`], also for a
+    /// queued job — it never had a handle and is not reported finished here).
+    pub fn shutdown(&mut self, parked: impl Fn(u64) -> bool) -> Vec<(u64, CancelStep)> {
+        let ids: Vec<u64> = self
+            .jobs
+            .iter()
+            .filter(|j| !j.state.finished())
+            .map(|j| j.id)
+            .collect();
+        let mut steps = Vec::new();
+        for id in ids {
+            if let Some(job) = self.get_mut(id) {
+                job.state = JobState::Cancelled;
+            }
+            let step = match stop_of_running(parked(id)) {
+                StopRunning::Withdraw => CancelStep::Withdraw,
+                StopRunning::CancelHandle => CancelStep::Stop,
+            };
+            steps.push((id, step));
+        }
+        steps
     }
 }

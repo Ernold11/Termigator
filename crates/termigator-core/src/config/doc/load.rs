@@ -1,5 +1,6 @@
-//! PyYAML `safe_load` on libyaml's event parser: the Composer (one document, anchors
-//! and aliases) and the SafeConstructor (YAML 1.1 types, merge keys, dict semantics).
+//! PyYAML `safe_load` over libyaml's event parser: a Composer (one document, anchors and
+//! aliases) and a Constructor mirroring PyYAML's `SafeConstructor` (YAML 1.1 types, merge keys,
+//! dict semantics).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -35,6 +36,8 @@ fn error(mark: &Mark, message: impl Into<String>) -> YamlError {
     }
 }
 
+/// Parse `text` as one document; an empty stream is [`Value::Null`]. Every other top-level form
+/// (two documents, a node PyYAML's `SafeLoader` cannot construct) is an error.
 pub(super) fn load(text: &str) -> Result<Value, YamlError> {
     let mut parser = Parser::new();
     parser.set_input(text.as_bytes());
@@ -242,11 +245,11 @@ impl Constructor {
         }
     }
 
-    /// `SafeConstructor.construct_mapping`: flatten merges, then fill a dict.
+    /// PyYAML's `SafeConstructor.construct_mapping`: flatten merges, then fill a dict.
     fn mapping(&mut self, node: &Node) -> Result<Value, YamlError> {
         let mut out: Vec<(Value, Value)> = Vec::new();
         for (k, v) in self.flatten(node)? {
-            // flatten_mapping retags `=` keys as plain strings.
+            // PyYAML's `flatten_mapping` retags `=` keys as plain strings.
             let key = match scalar_tag(&k) {
                 Some(Tag::Value) => Value::Str("=".to_owned()),
                 _ => self.value(&k)?,
@@ -264,7 +267,7 @@ impl Constructor {
         Ok(Value::Map(out))
     }
 
-    /// `SafeConstructor.flatten_mapping`: pairs merged in through `<<` come first.
+    /// PyYAML's `SafeConstructor.flatten_mapping`: pairs merged in through `<<` come first.
     #[allow(clippy::type_complexity)]
     fn flatten(&mut self, node: &Node) -> Result<Vec<(Rc<Node>, Rc<Node>)>, YamlError> {
         let Kind::Map(pairs) = &node.kind else {

@@ -231,12 +231,6 @@ pub fn exit_signal(s: &ExitStatus) -> Option<i32> {
     s.signal()
 }
 
-/// A successful exit status, for when waiting itself failed.
-pub fn exit_status_success() -> ExitStatus {
-    use std::os::unix::process::ExitStatusExt;
-    ExitStatus::from_raw(0)
-}
-
 /// `EIO` on Linux and the BSDs: the pty reports a closed child side that way.
 const EIO: i32 = 5;
 
@@ -272,7 +266,18 @@ impl PtyIo {
         self.0.write_all(data)
     }
 
-    /// For the GUI's notifier; valid while `self` lives.
+    /// UTF-8 line editing: in canonical mode the tty erases whole characters, like Konsole's Pty
+    /// (the kernel's default termios has IUTF8 off).
+    pub fn set_utf8_input(&self) -> io::Result<()> {
+        use rustix::termios::{InputModes, OptionalActions, tcgetattr, tcsetattr};
+        let mut tio = tcgetattr(&self.0)?;
+        tio.input_modes |= InputModes::IUTF8;
+        tcsetattr(&self.0, OptionalActions::Now, &tio)?;
+        Ok(())
+    }
+
+    /// For tests and the no-Qt spike (the GUI reads the pty through `Pty::take_streams`);
+    /// valid while `self` lives.
     pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         std::os::fd::AsFd::as_fd(&self.0)
     }
@@ -330,12 +335,6 @@ pub fn runtime_tmp_dir() -> PathBuf {
 /// fsync of a directory, so a rename inside it survives a crash.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
-}
-
-/// Feed mode (the GUI is fed by a reader thread, not by a notifier on the master descriptor):
-/// always on Windows; on Unix only with `TERMIGATOR_PTY_FEED` set, so the mode can be tested there.
-pub fn use_feed() -> bool {
-    std::env::var_os("TERMIGATOR_PTY_FEED").is_some_and(|v| !v.is_empty())
 }
 
 /// Installed WSL distributions: none outside Windows.

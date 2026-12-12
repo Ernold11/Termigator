@@ -6,13 +6,16 @@ mod live;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
 use termigator_core::{
     config::doc::Value,
-    proc::transfer::{Event, TransferHandle, start, start_resume},
+    proc::{
+        supervisor::{AttemptId, Observed, SshClass, SupEvent, Supervisor},
+        transfer::{Event, Supervised, TransferHandle, start, start_resume},
+    },
     proto::{
         scp::{SftpResume, sftp_resume_argv_with},
         ssh::Env,
@@ -81,7 +84,7 @@ fn stub_scp_progress_and_done() {
     let _g = serial();
     let d = tmp("ok");
     script(&d, "scp", &format!("{METER}exit 0\n"));
-    let evs = collect(&start(job(&["scp", "a", "b"], &d)));
+    let evs = collect(&start(job(&["scp", "a", "b"], &d), None));
     assert_eq!(percents(&evs), [0, 45, 100]);
     assert_eq!(evs.last(), Some(&Event::Done));
     assert!(matches!(
@@ -100,7 +103,7 @@ fn stub_scp_failure_reports_last_text() {
         "scp",
         "echo 'scp: /x: No such file or directory'\nexit 1\n",
     );
-    let evs = collect(&start(job(&["scp", "a", "b"], &d)));
+    let evs = collect(&start(job(&["scp", "a", "b"], &d), None));
     assert_eq!(
         evs.last(),
         Some(&Event::Failed {
@@ -108,7 +111,7 @@ fn stub_scp_failure_reports_last_text() {
         })
     );
     script(&d, "scp", "exit 3\n");
-    let evs = collect(&start(job(&["scp", "a", "b"], &d)));
+    let evs = collect(&start(job(&["scp", "a", "b"], &d), None));
     assert_eq!(
         evs.last(),
         Some(&Event::Failed {
@@ -121,7 +124,7 @@ fn stub_scp_failure_reports_last_text() {
 fn missing_program_fails() {
     let _g = serial();
     let d = tmp("missing");
-    let evs = collect(&start(job(&["no-such-scp-r3"], &d)));
+    let evs = collect(&start(job(&["no-such-scp-r3"], &d), None));
     assert!(matches!(evs.as_slice(), [Event::Failed { .. }]));
 }
 
@@ -149,7 +152,7 @@ fn cancel_kills_the_whole_group() {
             pidfile.display()
         ),
     );
-    let h = start(job(&["scp", "a", "b"], &d));
+    let h = start(job(&["scp", "a", "b"], &d), None);
     // first progress event: the stub is running, the pid file follows immediately
     assert!(matches!(
         h.events().recv_timeout(Duration::from_secs(10)),
@@ -184,7 +187,7 @@ fn cancel_escalates_to_kill_when_term_is_ignored() {
         "scp",
         "trap '' TERM\nprintf 'a    1%%  1MB  1MB/s   00:50 ETA\\r'\nwhile :; do sleep 1; done\n",
     );
-    let h = start(job(&["scp", "a", "b"], &d));
+    let h = start(job(&["scp", "a", "b"], &d), None);
     assert!(matches!(
         h.events().recv_timeout(Duration::from_secs(10)),
         Ok(Event::Progress { .. })
@@ -199,7 +202,7 @@ fn cancel_before_start_still_cancels() {
     let _g = serial();
     let d = tmp("early");
     script(&d, "scp", "sleep 30\n");
-    let h = start(job(&["scp", "a", "b"], &d));
+    let h = start(job(&["scp", "a", "b"], &d), None);
     h.cancel();
     assert_eq!(collect(&h).last(), Some(&Event::Cancelled));
 }
@@ -268,7 +271,7 @@ fn resume_writes_private_batch_and_removes_it() {
             rec = rec.display()
         ),
     );
-    let h = start_resume(job(&[], &d), {
+    let h = start_resume(job(&[], &d), None, {
         let (local, remote) = (d.join("local"), d.join("remote"));
         move |batch| plan(&local, &remote, batch, None)
     });
@@ -287,7 +290,7 @@ fn resume_writes_private_batch_and_removes_it() {
 fn resume_build_error_fails_without_spawning() {
     let _g = serial();
     let d = tmp("resume-err");
-    let h = start_resume(job(&[], &d), |_| {
+    let h = start_resume(job(&[], &d), None, |_| {
         Err("Could not build the sftp command.".to_owned())
     });
     assert_eq!(
@@ -304,7 +307,7 @@ fn resume_of_a_hostile_name_never_starts_sftp_k15() {
     let _g = serial();
     let d = tmp("resume-k15");
     script(&d, "sftp", &format!("touch {}/sftp-ran\n", d.display()));
-    let h = start_resume(job(&[], &d), {
+    let h = start_resume(job(&[], &d), None, {
         let (local, remote) = (d.join("local"), d.join("x\n!touch pwned"));
         move |batch| plan(&local, &remote, batch, None)
     });
@@ -316,6 +319,146 @@ fn resume_of_a_hostile_name_never_starts_sftp_k15() {
     );
     assert!(!d.join("sftp-ran").exists(), "sftp was started");
     assert!(!d.join("pwned").exists());
+}
+
+// ---- supervised attempts (Stage 2.1d-b) ----
+
+fn supervisor_with_attempt() -> (Arc<Supervisor>, AttemptId, Receiver<SupEvent>) {
+    let supervisor = Arc::new(Supervisor::new());
+    let attempt = supervisor.begin(SshClass::Helper).expect("begin");
+    let rx = supervisor.take_receiver().expect("receiver");
+    (supervisor, attempt, rx)
+}
+
+fn supervised(supervisor: &Arc<Supervisor>, attempt: AttemptId) -> Supervised {
+    Supervised {
+        supervisor: Arc::clone(supervisor),
+        attempt,
+        observed: Observed::Foreground,
+    }
+}
+
+/// Everything already in the channel; the short timeout means "nothing more is coming".
+fn sup_events(rx: &Receiver<SupEvent>) -> Vec<SupEvent> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.recv_timeout(Duration::from_millis(500)) {
+        out.push(ev);
+    }
+    out
+}
+
+fn kinds(events: &[SupEvent]) -> Vec<&'static str> {
+    events
+        .iter()
+        .map(|e| match e {
+            SupEvent::AttemptSpawned { .. } => "spawned",
+            SupEvent::AttemptSpawnFailed { .. } => "spawn_failed",
+            SupEvent::AttemptCancelled { .. } => "cancelled",
+            SupEvent::AttemptWithdrawn { .. } => "withdrawn",
+            SupEvent::AttemptExited { .. } => "exited",
+            SupEvent::AttemptUnresolved { .. } => "unresolved",
+        })
+        .collect()
+}
+
+#[test]
+fn supervised_exit_zero_reports_spawned_then_exited() {
+    let _g = serial();
+    let d = tmp("sup-ok");
+    script(&d, "scp", "exit 0\n");
+    let (supervisor, attempt, rx) = supervisor_with_attempt();
+    let h = start(
+        job(&["scp", "a", "b"], &d),
+        Some(supervised(&supervisor, attempt)),
+    );
+    assert_eq!(collect(&h).last(), Some(&Event::Done));
+    let events = sup_events(&rx);
+    assert_eq!(kinds(&events), ["spawned", "exited"], "{events:?}");
+    assert!(matches!(
+        events[0],
+        SupEvent::AttemptSpawned {
+            attempt: a,
+            observed_process_pid: Some(_),
+            ..
+        } if a == attempt
+    ));
+    assert!(matches!(
+        events[1],
+        SupEvent::AttemptExited {
+            attempt: a,
+            status: 0,
+            ..
+        } if a == attempt
+    ));
+}
+
+#[test]
+fn supervised_missing_program_reports_spawn_failed() {
+    let _g = serial();
+    let d = tmp("sup-missing");
+    let (supervisor, attempt, rx) = supervisor_with_attempt();
+    let h = start(
+        job(&["no-such-scp-r3"], &d),
+        Some(supervised(&supervisor, attempt)),
+    );
+    assert!(matches!(collect(&h).as_slice(), [Event::Failed { .. }]));
+    let events = sup_events(&rx);
+    assert_eq!(kinds(&events), ["spawn_failed"], "{events:?}");
+    assert!(matches!(
+        events[0],
+        SupEvent::AttemptSpawnFailed { attempt: a, .. } if a == attempt
+    ));
+}
+
+#[test]
+fn supervised_cancel_reports_cancelled_before_exited() {
+    let _g = serial();
+    let d = tmp("sup-cancel");
+    script(
+        &d,
+        "scp",
+        "printf 'a    1%%  1MB  1MB/s   00:50 ETA\\r'\nsleep 30\n",
+    );
+    let (supervisor, attempt, rx) = supervisor_with_attempt();
+    let h = start(
+        job(&["scp", "a", "b"], &d),
+        Some(supervised(&supervisor, attempt)),
+    );
+    // The first progress event proves the worker is past the spawn report.
+    assert!(matches!(
+        h.events().recv_timeout(Duration::from_secs(10)),
+        Ok(Event::Progress { .. })
+    ));
+    h.cancel();
+    assert_eq!(collect(&h).last(), Some(&Event::Cancelled));
+    let events = sup_events(&rx);
+    assert_eq!(
+        kinds(&events),
+        ["spawned", "cancelled", "exited"],
+        "{events:?}"
+    );
+}
+
+#[test]
+fn supervised_resume_build_error_reports_withdrawn() {
+    let _g = serial();
+    let d = tmp("sup-resume-err");
+    let (supervisor, attempt, rx) = supervisor_with_attempt();
+    let h = start_resume(job(&[], &d), Some(supervised(&supervisor, attempt)), |_| {
+        Err("Could not build the sftp command.".to_owned())
+    });
+    assert_eq!(
+        collect(&h),
+        [Event::Failed {
+            message: "Could not build the sftp command.".to_owned()
+        }]
+    );
+    let events = sup_events(&rx);
+    assert_eq!(kinds(&events), ["withdrawn"], "{events:?}");
+    assert!(matches!(
+        events[0],
+        SupEvent::AttemptWithdrawn { attempt: a, .. } if a == attempt
+    ));
 }
 
 // ---- real binaries ----
@@ -377,7 +520,7 @@ fn real_scp_draws_its_meter_under_the_pty() {
         ],
         &d,
     );
-    let evs = collect(&start(j));
+    let evs = collect(&start(j, None));
     assert_eq!(evs.last(), Some(&Event::Done), "{evs:?}");
     assert_eq!(percents(&evs).last(), Some(&100));
     assert_eq!(fs::metadata(&dst).expect("dst").len(), 5_000_000);
@@ -402,7 +545,7 @@ fn real_sftp_resume_continues_a_partial_download() {
     let local = d.join("big [x].bin");
     fs::write(&local, &data[..2_500_000]).expect("partial"); // an interrupted download
     script(&d, "ssh", &format!("exec {}\n", srv.display()));
-    let h = start_resume(job(&[], &d), {
+    let h = start_resume(job(&[], &d), None, {
         let (local, src, ssh, sftp) = (local.clone(), src, d.join("ssh"), sftp);
         move |batch| {
             let (mut argv, text) = plan(&local, &src, batch, Some(&ssh))?;

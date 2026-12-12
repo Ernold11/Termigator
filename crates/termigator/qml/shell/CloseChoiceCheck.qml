@@ -229,7 +229,14 @@ Item {
         repeat: true
         running: check.step < check.steps.length && !check.quitting
         onTriggered: {
-            if (check.steps[check.step]() === false && ++check.waited < 100)
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            if (result === false && ++check.waited < 100)
                 return;
             check.waited = 0;
             ++check.step;

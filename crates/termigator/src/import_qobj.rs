@@ -11,7 +11,9 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
+use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QDateTime, QString};
 use serde_json::json;
 use termigator_core::config::doc::Value;
@@ -32,7 +34,8 @@ use termigator_core::import::windows::{PUTTY_REG, local_moba, local_putty_reg, l
 use termigator_core::paths::Paths;
 use termigator_core::vault::plaintext_password_count;
 
-use crate::shell_qobj::{set_in, with_app};
+use crate::shell_qobj::{self, AppState, AppStateHandle};
+use termigator_core::config::doc::set_in;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -116,10 +119,16 @@ pub mod qobject {
         #[qinvokable]
         fn restore(self: &ImportBackend, path: &QString) -> QString;
     }
+
+    impl cxx_qt::Initialize for ImportBackend {}
 }
 
 #[derive(Default)]
-pub struct ImportBackendRust;
+pub struct ImportBackendRust {
+    /// The handed-over application state, shared with the shell (injected in `initialize`):
+    /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
+    app: Option<AppStateHandle>,
+}
 
 /// What QML shows after an action.
 #[derive(Debug, PartialEq)]
@@ -179,14 +188,36 @@ fn file_stamp(s: Stamp) -> String {
     )
 }
 
+impl cxx_qt::Initialize for qobject::ImportBackend {
+    fn initialize(mut self: Pin<&mut Self>) {
+        // Injected once, when QML constructs the backend: the same state `AppController` reads
+        // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
+        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+    }
+}
+
+impl ImportBackendRust {
+    /// Runs `f` with the injected shared state (the config `AppController` persists). The
+    /// borrow is held only inside `f` — no Qt call, signal emission or reentrant invokable
+    /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
+    /// follows after it ends.
+    fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
+        let mut app = shell_qobj::borrow_app(&self.app, "ImportBackend");
+        f(&mut app)
+    }
+}
+
 impl qobject::ImportBackend {
     fn import_moba(&self, path: &QString) -> QString {
         if path.is_empty()
             && let Some((_, text)) = local_moba()
         {
-            return with_app(|app| moba_text(&mut app.cfg, &text, &local_user())).json();
+            return self
+                .with_state(|app| moba_text(&mut app.cfg, &text, &local_user()))
+                .json();
         }
-        with_app(|app| moba(&mut app.cfg, &path_of(path), &local_user())).json()
+        self.with_state(|app| moba(&mut app.cfg, &path_of(path), &local_user()))
+            .json()
     }
 
     fn moba_local(&self) -> QString {
@@ -231,14 +262,17 @@ impl qobject::ImportBackend {
         let picked = path.to_string();
         if picked.is_empty() && cfg!(windows) {
             let rows = parse_putty_reg(&local_putty_reg(), &local_user());
-            return with_app(|app| putty_rows(&mut app.cfg, rows, &local_user())).json();
+            return self
+                .with_state(|app| putty_rows(&mut app.cfg, rows, &local_user()))
+                .json();
         }
         let source = if picked.is_empty() {
             default_sessions_dir().unwrap_or_default()
         } else {
             PathBuf::from(picked)
         };
-        with_app(|app| putty(&mut app.cfg, &source, &local_user())).json()
+        self.with_state(|app| putty(&mut app.cfg, &source, &local_user()))
+            .json()
     }
 
     fn ssh_config_path(&self) -> QString {
@@ -251,7 +285,8 @@ impl qobject::ImportBackend {
     }
 
     fn import_ssh_config(&self, path: &QString) -> QString {
-        with_app(|app| ssh_config(&mut app.cfg, &path_of(path), &home(), &local_user())).json()
+        self.with_state(|app| ssh_config(&mut app.cfg, &path_of(path), &home(), &local_user()))
+            .json()
     }
 
     fn remmina_found(&self) -> bool {
@@ -267,11 +302,12 @@ impl qobject::ImportBackend {
             .map(PathBuf::from)
             .collect();
         let sources = remmina_sources(&picked, &home());
-        with_app(|app| remmina(&mut app.cfg, &sources, &home())).json()
+        self.with_state(|app| remmina(&mut app.cfg, &sources, &home()))
+            .json()
     }
 
     fn ssh_export_count(&self) -> i32 {
-        with_app(|app| {
+        self.with_state(|app| {
             i32::try_from(export_ssh_config(seq(&app.cfg, "connections"), stamp_now()).exported)
                 .unwrap_or(i32::MAX)
         })
@@ -288,11 +324,12 @@ impl qobject::ImportBackend {
     }
 
     fn export_ssh_config(&self, path: &QString) -> QString {
-        with_app(|app| ssh_export(&app.cfg, &path_of(path), &home(), stamp_now())).json()
+        self.with_state(|app| ssh_export(&app.cfg, &path_of(path), &home(), stamp_now()))
+            .json()
     }
 
     fn plaintext_passwords(&self) -> i32 {
-        with_app(|app| i32::try_from(plain_passwords(&app.cfg)).unwrap_or(i32::MAX))
+        self.with_state(|app| i32::try_from(plain_passwords(&app.cfg)).unwrap_or(i32::MAX))
     }
 
     fn default_backup_path(&self) -> QString {
@@ -301,11 +338,12 @@ impl qobject::ImportBackend {
     }
 
     fn backup(&self, path: &QString) -> QString {
-        with_app(|app| backup_zip(&app.paths, &path_of(path))).json()
+        self.with_state(|app| backup_zip(&app.paths, &path_of(path)))
+            .json()
     }
 
     fn restore(&self, path: &QString) -> QString {
-        with_app(|app| {
+        self.with_state(|app| {
             let out = restore_zip(&app.paths, &path_of(path));
             if out.changed {
                 match save::load(&app.paths) {

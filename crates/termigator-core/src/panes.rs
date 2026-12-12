@@ -1,14 +1,16 @@
 //! Split-pane tree, tabs and the `last_session` snapshot (split, remove,
 //! detach, snapshot and restore).
 //!
-//! A pure structure, no Qt and no I/O (ADR-10): QML gets it as JSON ([`Panes::to_json`]) and builds
-//! its `SplitView` recursively. Tabs are opaque [`TabId`]s; titles, connections and sessions live
-//! with the caller, which hands them in through a closure when a snapshot is taken.
+//! A pure structure, no Qt and no I/O (ADR-10): QML gets the layout ([`Panes::layout_json`],
+//! [`Panes::to_json`] before it) and builds its `SplitView` recursively. Tabs are opaque [`TabId`]s;
+//! titles, connections and sessions live with the caller, which hands them in through a closure when
+//! a snapshot is taken.
 //!
 //! Model:
 //! - the root is always a splitter (initially horizontal) holding the permanent *main* pane;
-//! - splitting a pane inside a splitter of the same orientation inserts a sibling (its size share is
-//!   halved), the other orientation wraps the pane in a new two-child splitter;
+//! - splitting a pane inside a splitter of the same orientation inserts a sibling on the requested
+//!   side (its size share is halved), the other orientation wraps the pane in a new two-child
+//!   splitter; a tab moves into the pane next to it ([`Panes::neighbour`], [`Panes::move_tab_toward`]);
 //! - a pane that runs out of tabs is removed (the main flag moves to another pane) and a splitter
 //!   left with one child (other than the root) is replaced by that child; only the last pane stays;
 //! - panes are listed depth-first; exactly one is *active* (the one new tabs and splits go to);
@@ -221,6 +223,65 @@ fn collect(split: &Split, out: &mut Vec<PaneId>) {
             Node::Pane(p) => out.push(*p),
             Node::Split(s) => collect(s, out),
         }
+    }
+}
+
+/// A pane's rectangle in the pane area, normalised to `0..=1` in both axes.
+#[derive(Debug, Clone, Copy)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn right(self) -> f64 {
+        self.x + self.w
+    }
+
+    fn bottom(self) -> f64 {
+        self.y + self.h
+    }
+}
+
+/// The panes under `split` and their rectangles. Shares come from the splitter sizes QML
+/// reported; a missing or partial size list (a splitter no view has laid out yet) divides the
+/// space evenly, as QML does.
+fn collect_rects(split: &Split, rect: Rect, out: &mut Vec<(PaneId, Rect)>) {
+    let n = split.children.len();
+    let known = split.sizes.len() == n && split.sizes.iter().all(|&s| s > 0);
+    let total: f64 = if known {
+        split.sizes.iter().map(|&s| s as f64).sum()
+    } else {
+        n as f64
+    };
+    let mut offset = 0.0;
+    for (i, child) in split.children.iter().enumerate() {
+        let share = if known {
+            split.sizes[i] as f64 / total
+        } else {
+            1.0 / n as f64
+        };
+        let child_rect = match split.orientation {
+            Orientation::Horizontal => Rect {
+                x: rect.x + offset * rect.w,
+                y: rect.y,
+                w: share * rect.w,
+                h: rect.h,
+            },
+            Orientation::Vertical => Rect {
+                x: rect.x,
+                y: rect.y + offset * rect.h,
+                w: rect.w,
+                h: share * rect.h,
+            },
+        };
+        match child {
+            Node::Pane(id) => out.push((*id, child_rect)),
+            Node::Split(s) => collect_rects(s, child_rect, out),
+        }
+        offset += share;
     }
 }
 
@@ -457,18 +518,20 @@ impl Panes {
         Ok(new)
     }
 
-    /// Split `pane` (the caller passes the focused one). Returns the new pane, which
-    /// becomes active. With `move_current_tab` and at least two tabs the pane's current tab moves
-    /// into the new pane. `extent` is the size along the new splitter that a nested split divides
-    /// (used as `max(200, extent)`); it is ignored when the split extends an existing splitter.
+    /// Split `pane` (the caller passes the focused one) towards `dock` (a side, never `Center`).
+    /// Returns the new pane, which becomes active. With `move_current_tab` and at least two tabs
+    /// the pane's current tab moves into the new pane. `extent` is the size along the new splitter
+    /// that a nested split divides (used as `max(200, extent)`); it is ignored when the split
+    /// extends an existing splitter.
     pub fn split(
         &mut self,
         pane: PaneId,
-        orientation: Orientation,
+        dock: Dock,
         move_current_tab: bool,
         extent: i64,
     ) -> Result<PaneId, PaneError> {
-        let new = self.insert_pane(pane, orientation, false, extent)?;
+        let orientation = dock.orientation().ok_or(PaneError::BadDock)?;
+        let new = self.insert_pane(pane, orientation, dock.before(), extent)?;
         let src = &mut self.pane_mut(pane)?.list;
         let moving = if move_current_tab && src.tabs.len() >= 2 {
             src.current.map(|c| {
@@ -494,6 +557,90 @@ impl Panes {
             s.sizes = sizes;
         }
         Ok(())
+    }
+
+    /// The pane sharing an edge with `pane` on the `dir` side (a side, never `Center`): the one
+    /// whose edge touches the source's edge, with the longest coverage along it. A tie goes to the
+    /// smaller id. Geometry comes from the splitter sizes ([`Panes::set_sizes`]); a splitter without
+    /// a usable size list divides the space evenly.
+    pub fn neighbour(&self, pane: PaneId, dir: Dock) -> Option<PaneId> {
+        let (horizontal, forward) = match dir {
+            Dock::Left => (true, false),
+            Dock::Right => (true, true),
+            Dock::Top => (false, false),
+            Dock::Bottom => (false, true),
+            Dock::Center => return None,
+        };
+        let mut rects = Vec::new();
+        collect_rects(
+            &self.root,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            &mut rects,
+        );
+        let src = rects.iter().find(|(id, _)| *id == pane).map(|(_, r)| *r)?;
+        let mut best: Option<(PaneId, f64)> = None;
+        for &(id, r) in &rects {
+            if id == pane {
+                continue;
+            }
+            let (gap, overlap) = if horizontal {
+                let gap = if forward {
+                    r.x - src.right()
+                } else {
+                    r.right() - src.x
+                };
+                (gap, src.bottom().min(r.bottom()) - src.y.max(r.y))
+            } else {
+                let gap = if forward {
+                    r.y - src.bottom()
+                } else {
+                    r.bottom() - src.y
+                };
+                (gap, src.right().min(r.right()) - src.x.max(r.x))
+            };
+            if gap.abs() > 1e-9 || overlap <= 1e-9 {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((bid, bo)) => {
+                    overlap > bo + 1e-9 || ((overlap - bo).abs() <= 1e-9 && id < bid)
+                }
+            };
+            if better {
+                best = Some((id, overlap));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    /// Move `tab` to the pane on `dir`'s side of its own pane ([`Panes::neighbour`]) as its current
+    /// tab; with no such pane (the edge of the pane area) the tab's own pane is split towards `dir`
+    /// and the tab takes the new half. A detached window's tab stays where it is (returned
+    /// unchanged); a pane's only tab at the edge changes nothing, as in [`Panes::move_tab`].
+    /// `extent` as in [`Panes::split`].
+    pub fn move_tab_toward(
+        &mut self,
+        tab: TabId,
+        dir: Dock,
+        extent: i64,
+    ) -> Result<Location, PaneError> {
+        if dir.orientation().is_none() {
+            return Err(PaneError::BadDock);
+        }
+        let loc = self.locate(tab).ok_or(PaneError::NoSuchTab(tab))?;
+        let Location::Pane(pane) = loc else {
+            return Ok(loc);
+        };
+        match self.neighbour(pane, dir) {
+            Some(next) => self.move_tab(tab, Location::Pane(next), Dock::Center, None, extent),
+            None => self.move_tab(tab, Location::Pane(pane), dir, None, extent),
+        }
     }
 
     /// Close a tab (`_close_terminal_tab_at`). An emptied non-main pane is removed (and splitters
@@ -758,6 +905,46 @@ impl Panes {
                "children": kids})
     }
 
+    /// The layout QML builds its views from ([`Panes::layout_json`] for the JSON form).
+    pub fn layout(&self) -> PaneLayout {
+        let mut panes = Vec::new();
+        let mut tab_loc = Vec::new();
+        layout_walk(&self.root, &self.panes, &mut panes, &mut tab_loc);
+        let detached = self
+            .windows
+            .iter()
+            .map(|w| {
+                for (i, &t) in w.list.tabs.iter().enumerate() {
+                    tab_loc.push((
+                        t,
+                        LayoutLoc::Window {
+                            window: w.id,
+                            index: i,
+                        },
+                    ));
+                }
+                LayoutWindow {
+                    id: w.id,
+                    tabs: w.list.tabs.clone(),
+                    current: w.list.current.map_or(-1, |c| c as i64),
+                }
+            })
+            .collect();
+        PaneLayout {
+            root: self.split_json(&self.root),
+            active: self.active,
+            panes,
+            detached,
+            tab_loc,
+            shape_key: split_shape(&self.root),
+        }
+    }
+
+    /// [`Panes::layout`] as JSON, what `PanesController::layout` hands to QML.
+    pub fn layout_json(&self) -> J {
+        self.layout().to_json()
+    }
+
     /// `_session_snapshot`. `record` describes an embedded terminal tab, `None` for any other
     /// (Files, …) which is left out.
     pub fn snapshot(&self, record: &dyn Fn(TabId) -> Option<TabRecord>) -> Value {
@@ -808,6 +995,118 @@ impl Panes {
     }
 }
 
+/// A pane as [`Panes::layout`] lists it: `current` is `-1` when the pane has no current tab.
+#[derive(Debug, Clone)]
+pub struct LayoutPane {
+    pub id: PaneId,
+    pub main: bool,
+    pub tabs: Vec<TabId>,
+    pub current: i64,
+}
+
+/// A detached window as [`Panes::layout`] lists it: `current` is `-1` when it has no current tab.
+#[derive(Debug, Clone)]
+pub struct LayoutWindow {
+    pub id: WindowId,
+    pub tabs: Vec<TabId>,
+    pub current: i64,
+}
+
+/// Where a tab lives for [`Panes::layout`]: the pane (or detached window) and the index there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutLoc {
+    Pane { pane: PaneId, index: usize },
+    Window { window: WindowId, index: usize },
+}
+
+/// The pane tree plus what QML used to compute from [`Panes::to_json`] in JS:
+/// the panes depth-first (the order [`Panes::list_panes`] gives), the detached windows, where each
+/// tab lives and the shape key (`"<id>"` for a pane, `"<orientation>(<child>,<child>)"` for a
+/// splitter; the root splitter included). `root` is the same node JSON as [`Panes::to_json`]'s
+/// `"root"`.
+#[derive(Debug, Clone)]
+pub struct PaneLayout {
+    pub root: J,
+    pub active: PaneId,
+    pub panes: Vec<LayoutPane>,
+    pub detached: Vec<LayoutWindow>,
+    pub tab_loc: Vec<(TabId, LayoutLoc)>,
+    pub shape_key: String,
+}
+
+impl PaneLayout {
+    /// [`Panes::layout`] as the JSON QML reads: `tab_loc` entries are
+    /// `{tab, pane, index}` or `{tab, window, index}`.
+    pub fn to_json(&self) -> J {
+        json!({
+            "root": self.root,
+            "active": self.active,
+            "panes": self.panes.iter().map(|p| json!({
+                "id": p.id, "main": p.main, "tabs": p.tabs, "current": p.current,
+            })).collect::<Vec<_>>(),
+            "detached": self.detached.iter().map(|d| json!({
+                "id": d.id, "tabs": d.tabs, "current": d.current,
+            })).collect::<Vec<_>>(),
+            "tab_loc": self.tab_loc.iter().map(|(tab, at)| match at {
+                LayoutLoc::Pane { pane, index } => {
+                    json!({"tab": tab, "pane": pane, "index": index})
+                }
+                LayoutLoc::Window { window, index } => {
+                    json!({"tab": tab, "window": window, "index": index})
+                }
+            }).collect::<Vec<_>>(),
+            "shape_key": self.shape_key,
+        })
+    }
+}
+
+/// The panes of `s` depth-first and where their tabs live.
+fn layout_walk(
+    s: &Split,
+    store: &[Pane],
+    panes: &mut Vec<LayoutPane>,
+    tab_loc: &mut Vec<(TabId, LayoutLoc)>,
+) {
+    for child in &s.children {
+        match child {
+            Node::Pane(id) => {
+                if let Some(p) = store.iter().find(|p| p.id == *id) {
+                    panes.push(LayoutPane {
+                        id: p.id,
+                        main: p.main,
+                        tabs: p.list.tabs.clone(),
+                        current: p.list.current.map_or(-1, |c| c as i64),
+                    });
+                    for (i, &t) in p.list.tabs.iter().enumerate() {
+                        tab_loc.push((
+                            t,
+                            LayoutLoc::Pane {
+                                pane: p.id,
+                                index: i,
+                            },
+                        ));
+                    }
+                }
+            }
+            Node::Split(s) => layout_walk(s, store, panes, tab_loc),
+        }
+    }
+}
+
+/// The key `shape()` used to build in QML: a pane is its id, a splitter its orientation and
+/// children in parentheses.
+fn split_shape(s: &Split) -> String {
+    let kids: Vec<String> = s
+        .children
+        .iter()
+        .map(|c| match c {
+            Node::Pane(id) => id.to_string(),
+            Node::Split(s) => split_shape(s),
+        })
+        .collect();
+    format!("{}({})", s.orientation.code(), kids.join(","))
+}
+
 /// Which dock zone a pointer at (`x`, `y`) hits in a pane of `w` × `h` (pane coordinates).
 /// `None` outside the pane. First the guide cross: five squares of side `guide`, one in the middle
 /// and one on each side of it (spacing `1.25 * guide`), shown only when the whole cross fits
@@ -851,3 +1150,6 @@ pub fn hit_zone(w: f64, h: f64, x: f64, y: f64, guide: f64) -> Option<Dock> {
 mod session;
 
 pub use session::*;
+
+/// The workflow's user-facing decisions: questions, refusals, tab navigation and the menus.
+pub mod actions;

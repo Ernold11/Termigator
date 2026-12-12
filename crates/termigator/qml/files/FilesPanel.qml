@@ -25,11 +25,9 @@ FocusScope {
     property bool statusInFooter: false
     // A local shell is in front: only this machine's folder, no host (FilesSidePanel.qml).
     property bool localMode: false
-    // "Follow terminal folder": the last folder the terminal reported, and whether following is
-    // paused because the user went elsewhere in Files (the button shows off meanwhile). A click
-    // on the button, or a cd in the terminal to another folder, takes it back up.
-    property string terminalDir: ""
-    property bool followPaused: false
+    // "Follow terminal folder" state lives in `files` (FilesCore) per terminal tab (R21):
+    // `followOn` (the button's switch, off while paused) and `followPaused` (the tip). The
+    // button, or a cd in the terminal to another folder, takes a pause back up.
     // Local mode: go to the shell's folder now (FilesSidePanel reads it).
     signal localFollowRequested
     // The terminal runs as another user than Files (`sudo su func`, FilesSidePanel probes it):
@@ -48,12 +46,13 @@ FocusScope {
     readonly property alias pathField: pathField
     readonly property alias transfersView: transfersView
     readonly property alias localLoader: localPaneLoader
-    readonly property alias saveDialog: saveFileDialog
-    readonly property alias messageBox: box
-    readonly property alias askBox: ask3
-    readonly property alias prompt: promptDialog
-    readonly property alias permissionsDialog: permDialog
-    readonly property alias bookmarkMenu: bookmarkMenu
+    readonly property alias saveDialog: dialogs.saveFileDialog
+    readonly property alias messageBox: dialogs.box
+    readonly property alias askBox: dialogs.askDialog
+    readonly property alias prompt: dialogs.promptDialog
+    readonly property alias permissionsDialog: dialogs.permissionsDialog
+    readonly property alias bookmarkMenu: dialogs.bookmarkMenu
+    readonly property alias uploadMenu: dialogs.uploadMenu
     readonly property var local: localPaneLoader.item
     // The status line: the remote side's, or for a local shell this machine's folder (the remote
     // side then only has its "open an SSH session" hint).
@@ -79,27 +78,20 @@ FocusScope {
         return helper.fileUrl(p);
     }
 
-    function copyText(text) {
-        clipboard.text = text;
-        clipboard.selectAll();
-        clipboard.copy();
-    }
+    function copyText(text) { return dialogs.copyText(text); }
 
-    function inform(text) {
-        box.text = text;
-        box.open();
-    }
+    function inform(text) { return dialogs.inform(text); }
 
     // QMessageBox.question Yes / No: `yes()` runs after Yes.
     function confirm(text, yes) {
-        ask3.mode = "yesno";
-        ask3.buttonTexts = {};
-        ask3.onAnswer = answer => {
+        askBox.mode = "yesno";
+        askBox.buttonTexts = {};
+        askBox.onAnswer = answer => {
             if (answer === "yes")
                 yes();
         };
-        ask3.text = text;
-        ask3.open();
+        askBox.text = text;
+        askBox.open();
     }
 
     // The name-clash question: Overwrite (Yes), Skip (No), Cancel = do nothing. `go(skipClashes)`.
@@ -108,19 +100,19 @@ FocusScope {
             go(false);
             return;
         }
-        ask3.mode = "yesnocancel";
-        ask3.buttonTexts = {
+        askBox.mode = "yesnocancel";
+        askBox.buttonTexts = {
             [MessageDialog.Yes]: qsTr("Overwrite"),
             [MessageDialog.No]: qsTr("Skip")
         };
-        ask3.onAnswer = answer => {
+        askBox.onAnswer = answer => {
             if (answer === "yes")
                 go(false);
             else if (answer === "no")
                 go(true);
         };
-        ask3.text = question;
-        ask3.open();
+        askBox.text = question;
+        askBox.open();
     }
 
     function rowsJson(rows) {
@@ -151,49 +143,6 @@ FocusScope {
         files.setTwoPane(session.twoPaneKey, on);
     }
 
-    function followDirectory(path) {
-        noteTerminalDir(path);
-        files.followDirectory(path, followTool.checked);
-    }
-
-    // The terminal reported `path` (each prompt reports it, changed or not): a different folder
-    // ends a pause.
-    function noteTerminalDir(path) {
-        const changed = path !== terminalDir;
-        terminalDir = path;
-        if (followPaused && changed) {
-            followPaused = false;
-            followTool.checked = true;
-        }
-    }
-
-    // The user went to another folder in Files: stop following until asked again.
-    function pauseFollow() {
-        if (!followTool.checked)
-            return;
-        followPaused = true;
-        followTool.checked = false;
-    }
-
-    // The Follow button (or the local pane's copy of it) clicked: on goes to the terminal's
-    // folder at once, off stops following until clicked again.
-    function setFollow(on) {
-        if (followTool.checked !== on)
-            followTool.checked = on;
-        if (on)
-            resumeFollow();
-        else
-            followPaused = false;
-    }
-
-    function resumeFollow() {
-        followPaused = false;
-        if (localMode)
-            localFollowRequested();
-        else if (terminalDir !== "")
-            files.followDirectory(terminalDir, true);
-    }
-
     // ---- flows
 
     function activate(row) {
@@ -219,21 +168,21 @@ FocusScope {
         if (!files.hasTarget)
             return;
         const name = remote.info(row).name;
-        saveFileDialog.row = row;
-        saveFileDialog.title = qsTr("Download %1").arg(name);
-        saveFileDialog.currentFile = pathToUrl(helper.homeDir() + "/" + name);
-        saveFileDialog.open();
+        saveDialog.row = row;
+        saveDialog.title = qsTr("Download %1").arg(name);
+        saveDialog.currentFile = pathToUrl(helper.homeDir() + "/" + name);
+        saveDialog.open();
     }
 
     // Several items and/or folders → pick a local folder; folders go recursively.
     function downloadMany(rows) {
         if (!files.hasTarget || rows.length === 0)
             return;
-        folderDialog.rows = rows;
-        folderDialog.title = qsTr("Download %1 item(s) to folder").arg(rows.length);
-        folderDialog.currentFolder = pathToUrl(helper.homeDir());
-        folderDialog.mode = "download";
-        folderDialog.open();
+        dialogs.folderDialog.rows = rows;
+        dialogs.folderDialog.title = qsTr("Download %1 item(s) to folder").arg(rows.length);
+        dialogs.folderDialog.currentFolder = pathToUrl(helper.homeDir());
+        dialogs.folderDialog.mode = "download";
+        dialogs.folderDialog.open();
     }
 
     function downloadInto(rows, target) {
@@ -244,16 +193,16 @@ FocusScope {
     function uploadFiles() {
         if (!files.hasTarget || files.cwd === "")
             return;
-        openDialog.open();
+        dialogs.openDialog.open();
     }
 
     function uploadFolder() {
         if (!files.hasTarget || files.cwd === "")
             return;
-        folderDialog.title = qsTr("Upload folder to remote host");
-        folderDialog.currentFolder = pathToUrl(helper.homeDir());
-        folderDialog.mode = "upload";
-        folderDialog.open();
+        dialogs.folderDialog.title = qsTr("Upload folder to remote host");
+        dialogs.folderDialog.currentFolder = pathToUrl(helper.homeDir());
+        dialogs.folderDialog.mode = "upload";
+        dialogs.folderDialog.open();
     }
 
     // Local files / folders into the folder of `row` (-1: the current one).
@@ -278,7 +227,7 @@ FocusScope {
 
     // The name prompt of the local pane's menu (New folder, Rename).
     function askText(title, label, text, done) {
-        promptDialog.ask(title, label, text, null, 0, done);
+        prompt.ask(title, label, text, null, 0, done);
     }
 
     function mkdir() {
@@ -288,14 +237,14 @@ FocusScope {
         }
         if (!files.hasTarget || files.busy || files.cwd === "")
             return;
-        promptDialog.ask(qsTr("New remote folder"), qsTr("Folder name:"), "", null, 0, text => files.mkdir(text));
+        prompt.ask(qsTr("New remote folder"), qsTr("Folder name:"), "", null, 0, text => files.mkdir(text));
     }
 
     function rename(row) {
         if (!files.hasTarget || files.busy)
             return;
         const name = remote.info(row).name;
-        promptDialog.ask(qsTr("Rename"), qsTr("New name:"), name, null, 0, text => files.rename(row, text));
+        prompt.ask(qsTr("Rename"), qsTr("New name:"), name, null, 0, text => files.rename(row, text));
     }
 
     function renameSelected() {
@@ -342,7 +291,7 @@ FocusScope {
             return;
         const json = rowsJson(rows);
         const i = JSON.parse(files.permissionsInfo(json));
-        permDialog.ask(i.what, i.mode, i.anyDir, (mode, recursive) => files.chmod(json, mode, recursive));
+        permissionsDialog.ask(i.what, i.mode, i.anyDir, (mode, recursive) => files.chmod(json, mode, recursive));
     }
 
     // Remote rows dropped on the local pane — only if they still belong to the host and folder
@@ -357,23 +306,14 @@ FocusScope {
     }
 
     // Compare / sync a local folder with the current remote one.
-    function synchronize(localDir) {
-        if (!files.hasTarget || files.cwd === "")
-            return null;
-        const dlg = syncComponent.createObject(filesRoot, {
-            "localDir": localDir || twoPaneDir(),
-            "binding": files.bindingJson()
-        });
-        dlg.open();
-        return dlg;
-    }
+    function synchronize(localDir) { return dialogs.synchronize(localDir); }
 
     function fillBookmarks() {
         while (bookmarkMenu.count > 0)
             bookmarkMenu.takeItem(0).destroy();
         const s = JSON.parse(files.bookmarkState());
         const add = (text, fn, enabled) => {
-            bookmarkMenu.addItem(menuItem.createObject(null, {
+            bookmarkMenu.addItem(dialogs.menuItemRef.createObject(null, {
                 "text": text,
                 "run": fn,
                 "enabled": enabled
@@ -382,7 +322,7 @@ FocusScope {
         add(qsTr("Bookmark this folder"), () => files.addBookmark(), s.canAdd);
         add(qsTr("Remove bookmark"), () => files.removeBookmark(), s.canRemove);
         if (s.marks.length > 0)
-            bookmarkMenu.addItem(separator.createObject(null));
+            bookmarkMenu.addItem(dialogs.separatorRef.createObject(null));
         for (const m of s.marks)
             add(m, () => files.navigate(m), true);
     }
@@ -515,9 +455,16 @@ FocusScope {
                 objectName: "toolFollow"
                 icon.name: "folder-sync"
                 checkable: true
-                checked: true
-                onToggled: filesRoot.setFollow(checked)
-                tip: filesRoot.followPaused ? filesRoot.followPausedTip : qsTr("Follow terminal folder — go where the session cd's to (bash, zsh, fish, sh: set up at login,\nsee Preferences → Terminal; by hand: terminal right-click → Enable folder tracking in this shell)")
+                checked: filesRoot.files.followOn
+                onToggled: {
+                    filesRoot.files.setFollow(checked);
+                    // A click overwrites the binding: put it back, so a later pause shows.
+                    checked = Qt.binding(() => filesRoot.files.followOn);
+                    // In local mode "on" goes to the shell's folder at once (FilesSidePanel).
+                    if (filesRoot.localMode && checked)
+                        filesRoot.localFollowRequested();
+                }
+                tip: filesRoot.files.followPaused ? filesRoot.followPausedTip : qsTr("Follow terminal folder — go where the session cd's to (bash, zsh, fish, sh: set up at login,\nsee Preferences → Terminal; by hand: terminal right-click → Enable folder tracking in this shell)")
             }
             Tool {
                 id: hiddenButton
@@ -577,225 +524,12 @@ FocusScope {
             }
         }
 
-        // SFTP cannot change user after login: say so when the terminal did (`sudo su func`).
-        // The text takes the full width (the side dock is narrow), the buttons go below it.
-        Rectangle {
-            id: userSwitchMessage
+        FilesBanners {
+        panel: filesRoot
+        Layout.fillWidth: true
+    }
 
-            readonly property var u: filesRoot.userSwitch
-            readonly property bool tracked: u !== null && u.pid === filesRoot.trackedShellPid
-            readonly property alias text: userSwitchLabel.text
-            readonly property alias deniedText: userSwitchDenied.text
-
-            objectName: "filesUserSwitch"
-            Layout.fillWidth: true
-            implicitHeight: userSwitchBox.implicitHeight + 12
-            visible: u !== null && !filesRoot.localMode && filesRoot.files.terminalUser !== filesRoot.dismissedUserSwitch && !(filesRoot.asUser !== null && filesRoot.asUser.state === "ready" && filesRoot.asUser.user === u.user)
-            color: Kirigami.Theme.neutralBackgroundColor
-            border.color: Kirigami.Theme.neutralTextColor
-            border.width: 1
-            radius: 3
-            Accessible.role: Accessible.AlertMessage
-            Accessible.name: userSwitchLabel.text + " " + userSwitchDenied.text
-
-            ColumnLayout {
-                id: userSwitchBox
-
-                anchors.fill: parent
-                anchors.margins: 6
-                spacing: 4
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    Kirigami.Icon {
-                        source: "dialog-warning"
-                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                        Layout.alignment: Qt.AlignTop
-                    }
-                    QQC2.Label {
-                        id: userSwitchLabel
-
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: {
-                            const u = userSwitchMessage.u;
-                            if (u === null)
-                                return "";
-                            const note = userSwitchMessage.tracked ? qsTr("Following its folder where %1 may go.").arg(u.login) : u.snippet ? "" : qsTr("Following its folder needs a bash or zsh prompt.");
-                            return qsTr("The terminal runs as %1; Files still works as %2 (SFTP cannot switch users).").arg(u.user).arg(u.login) + (note ? " " + note : "");
-                        }
-                    }
-                }
-                // A folder the terminal went to but the login user cannot open (`cd ~` as func).
-                RowLayout {
-                    objectName: "filesUserSwitchDenied"
-                    Layout.fillWidth: true
-                    visible: userSwitchDenied.text !== ""
-                    spacing: 6
-
-                    Kirigami.Icon {
-                        source: "folder-locked"
-                        color: Kirigami.Theme.negativeTextColor
-                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                        Layout.alignment: Qt.AlignTop
-                    }
-                    QQC2.Label {
-                        id: userSwitchDenied
-
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: filesRoot.files.listingError
-                    }
-                }
-                // Wraps in the narrow side dock instead of pushing the frame wider.
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 2
-
-                    QQC2.Button {
-                        objectName: "filesUserSwitchFollow"
-                        visible: userSwitchMessage.u !== null && userSwitchMessage.u.snippet && !userSwitchMessage.tracked
-                        text: qsTr("Follow its folder")
-                        icon.name: "folder-sync"
-                        QQC2.ToolTip.text: qsTr("Types a one-line prompt hook into the terminal (clearing the line being typed), so the shell reports its folder")
-                        QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        onClicked: filesRoot.shellTrackingRequested()
-                    }                    QQC2.Button {
-                        objectName: "filesUserSwitchBrowse"
-                        visible: filesRoot.asUser !== null && (filesRoot.asUser.state === "off" || filesRoot.asUser.state === "failed")
-                        text: qsTr("Browse as another user")
-                        icon.name: "system-switch-user"
-                        QQC2.ToolTip.text: filesRoot.asUser === null ? "" : qsTr("Experimental: runs %1 in a hidden terminal of its own").arg(filesRoot.asUser.command)
-                        QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        onClicked: filesRoot.files.startAsUser()
-                    }
-                    QQC2.Button {
-                        text: qsTr("Dismiss")
-                        onClicked: filesRoot.dismissedUserSwitch = filesRoot.files.terminalUser
-                    }
-                }
-            }
-        }
-
-        // Files as another user (experimental): starting, the server's password question, on.
-        Rectangle {
-            id: asUserFrame
-
-            readonly property var a: filesRoot.asUser
-            readonly property string state_: a === null ? "off" : a.state
-
-            objectName: "filesAsUser"
-            Layout.fillWidth: true
-            implicitHeight: asUserBox.implicitHeight + 12
-            visible: state_ !== "off" && !filesRoot.localMode
-            color: state_ === "failed" ? Kirigami.Theme.negativeBackgroundColor : Kirigami.Theme.neutralBackgroundColor
-            border.color: state_ === "failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
-            border.width: 1
-            radius: 3
-            Accessible.role: Accessible.AlertMessage
-            Accessible.name: asUserText.text
-
-            ColumnLayout {
-                id: asUserBox
-
-                anchors.fill: parent
-                anchors.margins: 6
-                spacing: 4
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    Kirigami.Icon {
-                        source: asUserFrame.state_ === "failed" ? "dialog-error" : asUserFrame.state_ === "password" ? "dialog-password" : "system-switch-user"
-                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                        Layout.alignment: Qt.AlignTop
-                    }
-                    QQC2.Label {
-                        id: asUserText
-
-                        objectName: "filesAsUserText"
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: {
-                            const a = asUserFrame.a;
-                            if (a === null)
-                                return "";
-                            switch (a.state) {
-                            case "starting":
-                                return qsTr("Switching user (experimental): %1 …").arg(a.command);
-                            case "password":
-                                return qsTr("The server asks (sent once, never saved):");
-                            case "ready":
-                                return qsTr("Files works as %1 (experimental).").arg(a.user);
-                            case "failed":
-                                return qsTr("Could not browse as another user: %1").arg(a.error);
-                            }
-                            return "";
-                        }
-                    }
-                }
-                QQC2.Label {
-                    objectName: "filesAsUserPrompt"
-                    Layout.fillWidth: true
-                    visible: asUserFrame.state_ === "password"
-                    wrapMode: Text.Wrap
-                    font.family: "monospace"
-                    text: asUserFrame.a !== null && asUserFrame.a.prompt ? asUserFrame.a.prompt : ""
-                }
-                QQC2.TextField {
-                    id: asUserPassword
-
-                    objectName: "filesAsUserPassword"
-                    Layout.fillWidth: true
-                    visible: asUserFrame.state_ === "password"
-                    echoMode: TextInput.Password
-                    Accessible.name: qsTr("Answer for the server")
-                    onVisibleChanged: if (visible)
-                        forceActiveFocus()
-                    onAccepted: asUserSend.clicked()
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 2
-
-                    QQC2.Button {
-                        id: asUserSend
-
-                        objectName: "filesAsUserSend"
-                        visible: asUserFrame.state_ === "password"
-                        text: qsTr("Send")
-                        onClicked: {
-                            const typed = asUserPassword.text;
-                            asUserPassword.text = "";
-                            filesRoot.files.answerAsUser(typed);
-                        }
-                    }                    QQC2.Button {
-                        objectName: "filesAsUserRetry"
-                        visible: asUserFrame.state_ === "failed"
-                        text: qsTr("Try again")
-                        onClicked: filesRoot.files.startAsUser()
-                    }
-                    QQC2.Button {
-                        objectName: "filesAsUserStop"
-                        text: asUserFrame.state_ === "ready" ? qsTr("Stop") : asUserFrame.state_ === "failed" ? qsTr("Close") : qsTr("Cancel")
-                        onClicked: {
-                            asUserPassword.text = "";
-                            filesRoot.files.stopAsUser();
-                        }
-                    }
-                }
-            }
-        }
-
-        // The remote half (path bar + list) and an optional local pane beside it.
+    // The remote half (path bar + list) and an optional local pane beside it.
         QQC2.SplitView {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -820,8 +554,9 @@ FocusScope {
                     onRemoteDropped: (payload, target) => filesRoot.downloadDropped(payload, target)
                     onDirChanged: path => filesRoot.files.setLocalDir(path)
                     onUserNavigated: {
+                        // The local pane went elsewhere: following pauses (in files, R21).
                         if (filesRoot.localMode)
-                            filesRoot.pauseFollow();
+                            filesRoot.files.userNavigated();
                     }
                 }
             }
@@ -926,146 +661,10 @@ FocusScope {
 
     property int authRetries: 0
 
-    function askPassword() {
-        promptDialog.ask(qsTr("Password"), qsTr("Password for %1:").arg(files.label), "", null, 0, pw => files.submitPassword(pw), true);
-    }
+    function askPassword() { return dialogs.askPassword(); }
 
-    Timer {
-        interval: 2000
-        repeat: true
-        running: filesRoot.files.authRequired && filesRoot.authRetries < 30 && Qt.platform.os !== "windows"
-        onTriggered: {
-            filesRoot.authRetries++;
-            filesRoot.files.refresh();
-        }
-    }
-
-    Connections {
-        target: filesRoot.files
-
-        function onNavigatedByUser() {
-            filesRoot.pauseFollow();
-        }
-
-        function onAuthRequiredChanged() {
-            if (!filesRoot.files.authRequired)
-                filesRoot.authRetries = 0;
-        }
-    }
-
-    // QML's way to the clipboard (QGuiApplication.clipboard().setText()).
-    TextEdit {
-        id: clipboard
-
-        visible: false
-    }
-
-    QQC2.Menu {
-        id: uploadMenu
-
-        QQC2.MenuItem {
-            text: qsTr("Upload files…")
-            onTriggered: filesRoot.uploadFiles()
-        }
-        QQC2.MenuItem {
-            text: qsTr("Upload folder…")
-            onTriggered: filesRoot.uploadFolder()
-        }
-    }
-
-    QQC2.Menu {
-        id: bookmarkMenu
-    }
-
-    MessageBox {
-        id: box
-
-        title: "Termigator"
-        buttons: MessageDialog.Ok
-    }
-
-    // Yes / No (/ Cancel); `onAnswer("yes" | "no")`.
-    MessageBox {
-        id: ask3
-
-        property string mode: "yesno"
-        property var onAnswer: null
-
-        title: "Termigator"
-        buttons: mode === "yesnocancel" ? (MessageDialog.Yes | MessageDialog.No | MessageDialog.Cancel) : (MessageDialog.Yes | MessageDialog.No)
-        onButtonClicked: (button, role) => {
-            const fn = onAnswer;
-            onAnswer = null;
-            if (fn)
-                fn(button === MessageDialog.Yes ? "yes" : (button === MessageDialog.No ? "no" : "cancel"));
-        }
-    }
-
-    PromptDialog {
-        id: promptDialog
-    }
-
-    PermissionsDialog {
-        id: permDialog
-    }
-
-    FileDialog {
-        id: openDialog
-
-        title: qsTr("Upload files to remote host")
-        fileMode: FileDialog.OpenFiles
-        onAccepted: filesRoot.uploadPaths(selectedFiles.map(u => filesRoot.urlToPath(u)), -1)
-    }
-
-    FileDialog {
-        id: saveFileDialog
-
-        property int row: -1
-
-        fileMode: FileDialog.SaveFile
-        onAccepted: filesRoot.files.downloadEntry(row, filesRoot.urlToPath(selectedFile))
-    }
-
-    FolderDialog {
-        id: folderDialog
-
-        property var rows: []
-        property string mode: "download"
-
-        onAccepted: {
-            const dir = filesRoot.urlToPath(selectedFolder).replace(/\/+$/, "");
-            if (mode === "upload")
-                filesRoot.uploadPaths([dir], -1);
-            else
-                filesRoot.downloadInto(rows, dir);
-        }
-    }
-
-    Component {
-        id: syncComponent
-
-        SyncDialog {
-            filesPanel: filesRoot
-            onClosed: destroy()
-        }
-    }
-
-    Component {
-        id: menuItem
-
-        QQC2.MenuItem {
-            property var run: null
-
-            onTriggered: {
-                if (run)
-                    run();
-            }
-        }
-    }
-
-    Component {
-        id: separator
-
-        QQC2.MenuSeparator {}
+    FilesDialogs {
+        id: dialogs
+        panel: filesRoot
     }
 }

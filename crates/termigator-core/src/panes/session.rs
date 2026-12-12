@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// A mapping value, keys in the given order.
 pub(super) fn map(pairs: Vec<(&str, Value)>) -> Value {
     Value::Map(
         pairs
@@ -11,6 +12,7 @@ pub(super) fn map(pairs: Vec<(&str, Value)>) -> Value {
     )
 }
 
+/// One leaf of the snapshot: its `tabs`, the `current` index and the `main` flag.
 pub(super) fn leaf_value(tabs: Vec<Value>, current: usize, main: bool) -> Value {
     map(vec![
         ("tabs", Value::Seq(tabs)),
@@ -69,10 +71,13 @@ pub enum RestoreSource {
 /// A tab [`restore`] has already placed in the tree and the caller must now open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoreTab {
+    /// The tab id the caller opens the session with.
     pub tab: TabId,
     /// The pane it was reopened into (the main pane for detached ones, before detaching).
     pub pane: PaneId,
+    /// The snapshot's title (`"Session"` when it stored none).
     pub title: String,
+    /// How to build the command: a connection entry or an inner shell command.
     pub source: RestoreSource,
     /// Already moved into a window of its own.
     pub detached: bool,
@@ -82,7 +87,9 @@ pub struct RestoreTab {
 /// (the pane stays in place).
 #[derive(Debug, Clone)]
 pub struct Restored {
+    /// The rebuilt tree, with every reopened tab already placed.
     pub panes: Panes,
+    /// The tabs to open, in the order [`restore`] describes.
     pub tabs: Vec<RestoreTab>,
 }
 
@@ -236,7 +243,9 @@ fn apply_sizes(node: &Value, split: &mut Split) {
     }
 }
 
-/// `_reopen_tab_record`: a tab added to `pane`, or `None` for records that are not reopened.
+/// Reopen one `tabs`/`detached` record: a tab added to `pane`, or `None` when the record is not
+/// a mapping, has neither a usable connection nor an inner command, or names a protocol that has
+/// no embedded tab (RDP, VNC).
 fn reopen(
     panes: &mut Panes,
     rec: &Value,

@@ -388,7 +388,7 @@ pub const ACTIONS: &[Action] = &[
     act(
         "view.fullscreen",
         "View",
-        "F&ull screen",
+        "&Full screen",
         "view-fullscreen",
         &["Ctrl+Shift+F11", "F11"],
     )
@@ -419,14 +419,30 @@ pub const ACTIONS: &[Action] = &[
     )
     .ctx(DisplayOnly),
     act(
+        "view.split_left",
+        "View",
+        "Split &left",
+        "view-split-left-right",
+        &[],
+    )
+    .sep()
+    .tip("Split the active pane into left and right halves, the new pane on the left"),
+    act(
         "view.split_right",
         "View",
         "Split &right",
         "view-split-left-right",
         &["Ctrl+(", "Ctrl+Shift+E"],
     )
-    .sep()
-    .tip("Split the active pane into left and right halves"),
+    .tip("Split the active pane into left and right halves, the new pane on the right"),
+    act(
+        "view.split_up",
+        "View",
+        "Split &up",
+        "view-split-top-bottom",
+        &[],
+    )
+    .tip("Split the active pane into top and bottom halves, the new pane on top"),
     act(
         "view.split_down",
         "View",
@@ -434,7 +450,42 @@ pub const ACTIONS: &[Action] = &[
         "view-split-top-bottom",
         &["Ctrl+)", "Ctrl+Shift+D"],
     )
-    .tip("Split the active pane into top and bottom halves"),
+    .tip("Split the active pane into top and bottom halves, the new pane below"),
+    act("view.move_tab", "View", "Mov&e tab", "go-next", &[])
+        .sep()
+        .sub(),
+    act(
+        "view.move_tab_left",
+        "View/Move tab",
+        "&Left",
+        "go-previous",
+        &["Ctrl+Shift+Left"],
+    )
+    .tip("Move the current tab to the pane on the left, or split at the edge of the area"),
+    act(
+        "view.move_tab_right",
+        "View/Move tab",
+        "&Right",
+        "go-next",
+        &["Ctrl+Shift+Right"],
+    )
+    .tip("Move the current tab to the pane on the right, or split at the edge of the area"),
+    act(
+        "view.move_tab_up",
+        "View/Move tab",
+        "&Up",
+        "go-up",
+        &["Ctrl+Shift+Up"],
+    )
+    .tip("Move the current tab to the pane above, or split at the edge of the area"),
+    act(
+        "view.move_tab_down",
+        "View/Move tab",
+        "&Down",
+        "go-down",
+        &["Ctrl+Shift+Down"],
+    )
+    .tip("Move the current tab to the pane below, or split at the edge of the area"),
     act(
         "view.close_pane",
         "View",
@@ -442,6 +493,7 @@ pub const ACTIONS: &[Action] = &[
         "view-close",
         &["Ctrl+Shift+X"],
     )
+    .sep()
     .tip("Close every tab in the active pane and remove the pane"),
     act(
         "view.next_tab",

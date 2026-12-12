@@ -70,7 +70,8 @@ Item {
     function afterBanner(b) {
         shell.controller.skipUpdate(b.version);
         b.version = "";
-        if (shell.controller.updateCheckResult(200, "", '{"tag_name":"v9.9.9","html_url":"https://github.com/x/y"}') !== "")
+        // A skipped version is never offered again (the answer is nothing).
+        if (shell.controller.updateCheckResult(200, "", '{"tag_name":"v9.9.9","html_url":"https://github.com/x/y"}'))
             return fail("skipped version offered again");
 
         box.open();

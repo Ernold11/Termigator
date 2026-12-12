@@ -16,12 +16,13 @@ FocusScope {
     required property var shell
     readonly property alias hosts: hostModel
     readonly property alias list: listView
-    readonly property alias search: searchField
-    readonly property alias messageBox: box
-    readonly property alias saveQuestion: saveQuestionBox
-    readonly property alias prompt: promptDialog
-    readonly property alias deleteFolderDialog: deleteFolder
-    readonly property alias testDialog: connectionTestDialog
+    readonly property alias search: toolbar.searchField
+    readonly property alias shellButton: toolbar.shellButton
+    readonly property alias messageBox: dialogs.messageBox
+    readonly property alias saveQuestion: dialogs.saveQuestionBox
+    readonly property alias prompt: dialogs.promptDialog
+    readonly property alias deleteFolderDialog: dialogs.deleteFolder
+    readonly property alias testDialog: dialogs.connectionTestDialog
     // Selected rows (sorted) and the current row; both reset with the model.
     property var selection: []
     property int currentRow: -1
@@ -37,8 +38,8 @@ FocusScope {
     property QQC2.Menu contextMenu: null
     property QQC2.Menu addMenu: null
     property QQC2.Menu shellMenu: null
-    readonly property var tools: JSON.parse(hostModel.toolsJson())
-    readonly property var iconChoices: JSON.parse(hostModel.iconChoicesJson())
+    readonly property var tools: hostModel.tools()
+    readonly property var iconChoices: hostModel.iconChoices()
 
     objectName: "hostsPanel"
 
@@ -46,14 +47,7 @@ FocusScope {
     property bool noConnections: false
 
     function updateEmpty() {
-        for (let r = 0; r < listView.count; r++) {
-            const i = info(r);
-            if (i && (i.kind === "connection" || i.kind === "group")) {
-                noConnections = false;
-                return;
-            }
-        }
-        noConnections = true;
+        return selectionOps.updateEmpty();
     }
 
     Connections {
@@ -68,119 +62,67 @@ FocusScope {
     // ---- rows and selection ------------------------------------------------------------
 
     function info(row) {
-        const text = row >= 0 ? hostModel.rowJson(row) : "";
-        return text === "" ? null : JSON.parse(text);
+        return selectionOps.info(row);
     }
 
     function setCurrent(row, select) {
-        currentRow = row;
-        if (select) {
-            selection = row >= 0 ? [row] : [];
-            anchorRow = row;
-        }
-        if (row >= 0)
-            listView.positionViewAtIndex(row, ListView.Contain);
+        return selectionOps.setCurrent(row, select);
     }
 
     function selectRange(from, to) {
-        const out = [];
-        for (let r = Math.min(from, to); r <= Math.max(from, to); ++r)
-            out.push(r);
-        selection = out;
+        return selectionOps.selectRange(from, to);
     }
 
     function toggleSelected(row) {
-        selection = selection.includes(row) ? selection.filter(r => r !== row) : selection.concat([row]).sort((a, b) => a - b);
-        anchorRow = row;
+        return selectionOps.toggleSelected(row);
     }
 
     function selectAll() {
-        selectRange(0, listView.count - 1);
+        return selectionOps.selectAll();
     }
 
     function toggle(row) {
-        const i = info(row);
-        if (!i || (i.kind !== "group" && i.kind !== "recent"))
-            return;
-        const kept = hostModel.setExpanded(row, !i.expanded, [currentRow].concat(selection));
-        currentRow = kept[0];
-        selection = kept.slice(1).filter(r => r >= 0);
+        return selectionOps.toggle(row);
     }
 
     function reveal(kind, index) {
-        setCurrent(hostModel.reveal(kind, index), true);
+        return selectionOps.reveal(kind, index);
     }
 
     // ---- outcomes, boxes and prompts ---------------------------------------------------
 
     // A mutation's outcome (sidebar_qobj.rs `Outcome`): save, report, select.
-    function finish(json, title) {
-        const o = JSON.parse(json);
-        if (o.changed)
-            shell.controller.persist();
-        if (o.copy !== null) {
-            clipboard.text = o.copy;
-            clipboard.selectAll();
-            clipboard.copy();
-        }
-        if (o.notice)
-            shell.notify(o.notice);
-        if (o.select)
-            reveal(o.select[0], o.select[1]);
-        else if (o.folder)
-            setCurrent(hostModel.groupRow(o.folder), true);
-        if (o.warning)
-            inform(o.warning, title, "warning");
-        else if (o.info)
-            inform(o.info, title);
+    function finish(o, title) {
+        return dialogs.finish(o, title);
     }
 
     function inform(text, title, icon) {
-        box.onYes = null;
-        box.title = title || "Termigator";
-        box.buttons = MessageDialog.Ok;
-        box.icon = icon || "information";
-        box.text = text;
-        box.open();
+        return dialogs.inform(text, title, icon);
     }
 
     function ask(text, onYes) {
-        box.onYes = onYes;
-        box.title = "Termigator";
-        box.buttons = MessageDialog.Yes | MessageDialog.No;
-        box.icon = "auto";
-        box.text = text;
-        box.open();
+        return dialogs.ask(text, onYes);
     }
 
     // ---- flows -----------------------------------------------
 
     function focusFilter() {
-        searchField.forceActiveFocus(Qt.ShortcutFocusReason);
-        searchField.selectAll();
+        return selectionOps.focusFilter();
     }
 
     function openEntry(i) {
-        if (shell.openConnection)
-            shell.openConnection(hostModel.openJson(i.kind, i.index)); // with the folder's environment
+        return selectionOps.openEntry(i);
     }
 
     function activate(row) {
-        const i = info(row);
-        if (!i)
-            return;
-        if (i.kind === "group" || i.kind === "recent")
-            toggle(row);
-        else
-            openEntry(i);
+        return selectionOps.activate(row);
     }
 
     // The editor's OK: "" once stored, else the reason, which the editor shows in place.
-    function store(json) {
-        const o = JSON.parse(json);
-        if (o.warning || o.info)
-            return o.warning || o.info;
-        finish(json);
+    function store(out) {
+        if (out.warning || out.info)
+            return out.warning || out.info;
+        finish(out);
         return "";
     }
 
@@ -201,16 +143,16 @@ FocusScope {
     function saveFromTab(conn) {
         if (!shell.openEditor)
             return;
-        const p = JSON.parse(hostModel.tabSavePlan(JSON.stringify(conn)));
+        const p = hostModel.tabSavePlan(JSON.stringify(conn));
         const addNew = () => shell.openEditor(p.kind, JSON.stringify(p.entry), p.entry.group || "", data => store(hostModel.storeEntry(p.kind, "", -1, data)));
         if (p.existing < 0) {
             addNew();
             return;
         }
-        saveQuestionBox.onYes = () => shell.openEditor(p.mergedKind, JSON.stringify(p.merged), "", data => store(hostModel.storeEntry(p.mergedKind, "connection", p.existing, data)));
-        saveQuestionBox.onNo = addNew;
-        saveQuestionBox.text = qsTr("“%1” is already in Hosts.\n\nUpdate that entry, or add a new one?").arg(p.existingLabel);
-        saveQuestionBox.open();
+        saveQuestion.onYes = () => shell.openEditor(p.mergedKind, JSON.stringify(p.merged), "", data => store(hostModel.storeEntry(p.mergedKind, "connection", p.existing, data)));
+        saveQuestion.onNo = addNew;
+        saveQuestion.text = qsTr("“%1” is already in Hosts.\n\nUpdate that entry, or add a new one?").arg(p.existingLabel);
+        saveQuestion.open();
     }
 
     function duplicate(i) {
@@ -224,14 +166,12 @@ FocusScope {
     function moveToGroup(i) {
         const choices = ["(top level)"].concat(hostModel.groupNames());
         const at = i.group ? choices.indexOf(i.group) : 0;
-        promptDialog.ask(qsTr("Move to folder"), qsTr("Folder (type a new name to create it; use / to nest, e.g. prod/web):"), "", choices, Math.max(at, 0), name => finish(hostModel.moveToGroup(i.kind, i.index, name)));
+        prompt.ask(qsTr("Move to folder"), qsTr("Folder (type a new name to create it; use / to nest, e.g. prod/web):"), "", choices, Math.max(at, 0), name => finish(hostModel.moveToGroup(i.kind, i.index, name)));
     }
 
     // After a delete the row that took the deleted one's place (else the last row) is current.
     function keepRow(row) {
-        if (currentRow < 0 && row >= 0 && listView.count > 0)
-            setCurrent(Math.min(row, listView.count - 1), true);
-        listView.forceActiveFocus();
+        return selectionOps.keepRow(row);
     }
 
     function removeEntry(i) {
@@ -244,7 +184,7 @@ FocusScope {
 
     function addGroup(parentPath) {
         const where = parentPath ? qsTr(" inside “%1”").arg(parentPath) : "";
-        promptDialog.ask(qsTr("New folder"), qsTr("Folder name%1\n(use / to nest deeper):").arg(where), "", null, 0, name => {
+        prompt.ask(qsTr("New folder"), qsTr("Folder name%1\n(use / to nest deeper):").arg(where), "", null, 0, name => {
             finish(hostModel.addGroup(parentPath, name));
             listView.forceActiveFocus();
         });
@@ -265,12 +205,11 @@ FocusScope {
         const i = info(row);
         if (!i || editingRow !== row)
             return "";
-        const json = i.kind === "group" ? hostModel.renameFolder(i.path, text) : hostModel.renameEntry(i.kind, i.index, text);
-        const o = JSON.parse(json);
-        if (o.warning)
-            return o.warning;
+        const out = i.kind === "group" ? hostModel.renameFolder(i.path, text) : hostModel.renameEntry(i.kind, i.index, text);
+        if (out.warning)
+            return out.warning;
         editingRow = -1;
-        finish(json);
+        finish(out);
         if (!blur)
             listView.forceActiveFocus();
         return "";
@@ -287,23 +226,23 @@ FocusScope {
         const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
         const choices = ["(top level)"].concat(hostModel.folderMoveTargets(path));
         const at = parentPath ? choices.indexOf(parentPath) : 0;
-        promptDialog.ask(qsTr("Move folder"), qsTr("Move “%1” with its contents into:").arg(path), "", choices, Math.max(at, 0), dest => finish(hostModel.moveFolder(path, dest)));
+        prompt.ask(qsTr("Move folder"), qsTr("Move “%1” with its contents into:").arg(path), "", choices, Math.max(at, 0), dest => finish(hostModel.moveFolder(path, dest)));
     }
 
     // An empty folder asks Yes / No; one with entries or subfolders asks where they go (into
     // the parent unless another choice is made).
     function deleteGroup(path) {
         const at = currentRow;
-        const done = json => {
-            finish(json);
+        const done = out => {
+            finish(out);
             keepRow(at);
         };
-        const c = JSON.parse(hostModel.folderContents(path));
-        if (c.question === null) {
+        const c = hostModel.folderContents(path);
+        if (!c.question) {
             ask(qsTr("Delete the empty folder “%1”?").arg(path), () => done(hostModel.deleteGroup(path)));
             return;
         }
-        deleteFolder.ask(path, c.question, c.parent, hostModel.folderMoveTargets(path), (mode, dest) => done(mode === "delete" ? hostModel.deleteGroup(path) : hostModel.deleteFolderInto(path, dest)));
+        deleteFolderDialog.ask(path, c.question, c.parent, hostModel.folderMoveTargets(path), (mode, dest) => done(mode === "delete" ? hostModel.deleteGroup(path) : hostModel.deleteFolderInto(path, dest)));
     }
 
     // Ctrl+C / Ctrl+X: the selection when the current row is in it, else the current row.
@@ -324,10 +263,7 @@ FocusScope {
 
     // Where New folder / New connection go from the list: the folder of `row`.
     function folderAt(row) {
-        const i = info(row);
-        if (!i || i.kind === "recent")
-            return "";
-        return i.kind === "group" ? i.path : i.group;
+        return selectionOps.folderAt(row);
     }
 
     function connectMany(indices) {
@@ -346,7 +282,7 @@ FocusScope {
 
     function bulkMove(indices) {
         const choices = ["(top level)"].concat(hostModel.groupNames());
-        promptDialog.ask(qsTr("Move to folder"), qsTr("Folder for %1 entries (type a new name to create it):").arg(indices.length), "", choices, 0, name => bulkApply(indices, {
+        prompt.ask(qsTr("Move to folder"), qsTr("Folder for %1 entries (type a new name to create it):").arg(indices.length), "", choices, 0, name => bulkApply(indices, {
             "group": name === "(top level)" ? "" : name
         }));
     }
@@ -368,11 +304,11 @@ FocusScope {
     }
 
     function testConnection(index) {
-        connectionTestDialog.test(hostModel.entryJson("connection", index));
+        testDialog.test(hostModel.entryJson("connection", index));
     }
 
     function runNettool(key, index) {
-        const o = JSON.parse(hostModel.nettool(index, key));
+        const o = hostModel.nettool(index, key);
         if (o.warning)
             inform(o.warning, qsTr("Network tools"), "warning");
         else if (o.cmd && shell.openInner)
@@ -411,476 +347,27 @@ FocusScope {
             runNettool(key, i.index);
     }
 
-    // ---- keys (context hostList) ----------------------------------------------------
+    // ---- keys: forwarded to HostsKeys.qml ----------------------------------------------
 
-    function deleteKey() {
-        const multi = hostModel.selectedConnections(selection);
-        if (multi.length > 1) {
-            bulkDelete(multi);
-            return;
-        }
-        const i = info(currentRow);
-        if (!i)
-            return;
-        if (i.kind === "group")
-            deleteGroup(i.path);
-        else if (i.kind === "connection" || i.kind === "favorite")
-            removeEntry(i);
-    }
+    function deleteKey() { return keys.deleteKey(); }
+    function cancelKey() { return keys.cancelKey(); }
+    function parentRow(row) { return keys.parentRow(row); }
+    function sideKey(right) { return keys.sideKey(right); }
+    function moveKey(delta) { return keys.moveKey(delta); }
+    function menuKey() { return keys.menuKey(); }
+    function navigate(row, modifiers) { return keys.navigate(row, modifiers); }
+    function listKey(event) { return keys.listKey(event); }
 
-    // Esc: drop a pending cut, else the selection (the current row stays); false: nothing to do.
-    function cancelKey() {
-        if (hostModel.cancelCut()) {
-            ++clipVersion;
-            shell.notify(qsTr("Cut cancelled."));
-            return true;
-        }
-        if (selection.length === 0)
-            return false;
-        selection = [];
-        return true;
-    }
+    // ---- menus: forwarded to HostsMenus.qml ---------------------------------------------
 
-    // The folder row above `row`, -1 at the top level.
-    function parentRow(row) {
-        const i = info(row);
-        for (let r = row - 1; i && r >= 0; --r) {
-            if (info(r).depth < i.depth)
-                return r;
-        }
-        return -1;
-    }
-
-    // QTreeView: Left collapses, else goes to the parent; Right expands, else to the first child.
-    function sideKey(right) {
-        const i = info(currentRow);
-        if (!i)
-            return;
-        const folder = i.kind === "group" || i.kind === "recent";
-        if (folder && i.expanded !== right)
-            toggle(currentRow);
-        else if (!right && parentRow(currentRow) >= 0)
-            setCurrent(parentRow(currentRow), true);
-        else if (right && folder) {
-            const next = info(currentRow + 1);
-            if (next && next.depth > i.depth)
-                setCurrent(currentRow + 1, true);
-        }
-    }
-
-    function moveKey(delta) {
-        const i = info(currentRow);
-        // A sorted list has no order of its own to change.
-        if (!i || hostModel.sortMode() !== "manual")
-            return;
-        if (i.kind === "connection" || i.kind === "favorite")
-            moveBy(i, delta);
-        else if (i.kind === "group")
-            finish(hostModel.moveFolderBy(i.path, delta));
-    }
-
-    // Manual / A–Z / Z–A of the list's context menu.
-    function sortMenu(menu) {
-        const s = sub(menu, qsTr("Sort"));
-        const now = hostModel.sortMode();
-        for (const [mode, text] of [["manual", qsTr("Manual (drag to reorder)")], ["az", qsTr("Name A–Z")], ["za", qsTr("Name Z–A")]]) {
-            const item = add(s, text, () => finish(hostModel.setSortMode(mode)), true, "");
-            item.checkable = true;
-            item.checked = now === mode;
-        }
-    }
-
-    // Menu key: at the current row, else at the viewport's top-left corner.
-    function menuKey() {
-        let row = currentRow;
-        if (row < 0)
-            row = listView.indexAt(0, listView.contentY);
-        const item = row >= 0 ? listView.itemAtIndex(row) : null;
-        const p = item ? item.mapToItem(listView, item.width / 2, item.height / 2) : Qt.point(0, 0);
-        openContextMenu(row, p.x, p.y);
-    }
-
-    function navigate(row, modifiers) {
-        if (listView.count === 0)
-            return;
-        row = Math.max(0, Math.min(listView.count - 1, row));
-        if (modifiers & Qt.ShiftModifier) {
-            currentRow = row;
-            selectRange(anchorRow >= 0 ? anchorRow : row, row);
-            listView.positionViewAtIndex(row, ListView.Contain);
-        } else {
-            setCurrent(row, !(modifiers & Qt.ControlModifier));
-        }
-    }
-
-    // Only for the list itself: a key the rename field (or anything else inside) leaves alone
-    // must not delete, rename or move rows.
-    function listKey(event) {
-        if (listView.Window.activeFocusItem !== listView) {
-            event.accepted = false;
-            return;
-        }
-        const mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
-        const key = event.key;
-        const page = Math.max(1, Math.floor(listView.height / 48));
-        if ((key === Qt.Key_Return || key === Qt.Key_Enter) && mods === 0)
-            activate(currentRow); // hostlist.connect
-        else if (key === Qt.Key_Up && mods === Qt.AltModifier)
-            moveKey(-1); // hostlist.move_up
-        else if (key === Qt.Key_Down && mods === Qt.AltModifier)
-            moveKey(1); // hostlist.move_down
-        else if (key === Qt.Key_Delete && mods === 0)
-            deleteKey(); // hostlist.delete
-        else if (key === Qt.Key_F2 && mods === 0)
-            startRename(currentRow); // hostlist.rename
-        else if (key === Qt.Key_Space && mods === 0) {
-            const i = info(currentRow); // hostlist.toggle
-            if (i && (i.kind === "group" || i.kind === "recent"))
-                toggle(currentRow);
-        } else if (key === Qt.Key_C && mods === Qt.ControlModifier)
-            copyRows(false); // hostlist.copy
-        else if (key === Qt.Key_X && mods === Qt.ControlModifier)
-            copyRows(true); // hostlist.cut
-        else if (key === Qt.Key_V && mods === Qt.ControlModifier)
-            pasteAt(currentRow); // hostlist.paste
-        else if (key === Qt.Key_N && mods === Qt.ControlModifier)
-            addGroup(folderAt(currentRow)); // hostlist.new_folder
-        else if (key === Qt.Key_Escape && mods === 0) {
-            if (!cancelKey()) { // hostlist.cancel
-                event.accepted = false;
-                return;
-            }
-        }
-        else if ((key === Qt.Key_F || key === Qt.Key_L) && mods === Qt.ControlModifier)
-            focusFilter(); // hostlist.focus_search
-        else if ((key === Qt.Key_F10 && mods === Qt.ShiftModifier) || (key === Qt.Key_Menu && mods === 0))
-            menuKey(); // hostlist.context_menu
-        else if (key === Qt.Key_A && mods === Qt.ControlModifier)
-            selectAll(); // hostlist.select_all
-        else if (key === Qt.Key_Up && (mods & ~(Qt.ShiftModifier | Qt.ControlModifier)) === 0)
-            navigate(currentRow < 0 ? 0 : currentRow - 1, mods);
-        else if (key === Qt.Key_Down && (mods & ~(Qt.ShiftModifier | Qt.ControlModifier)) === 0)
-            navigate(currentRow + 1, mods);
-        else if (key === Qt.Key_Home)
-            navigate(0, mods);
-        else if (key === Qt.Key_End)
-            navigate(listView.count - 1, mods);
-        else if (key === Qt.Key_PageUp)
-            navigate(currentRow - page, mods);
-        else if (key === Qt.Key_PageDown)
-            navigate(currentRow + page, mods);
-        else if ((key === Qt.Key_Left || key === Qt.Key_Right) && mods === 0)
-            sideKey(key === Qt.Key_Right);
-        else {
-            event.accepted = false;
-            return;
-        }
-        event.accepted = true;
-    }
-
-    // ---- menus -------------------------------------------------------------------------
-
-    function newMenu(title) {
-        const m = menuComponent.createObject(panel, {
-            "title": title || ""
-        });
-        if (title)
-            m.icon.name = hostModel.menuIcon(title);
-        return m;
-    }
-
-    function add(menu, text, fn, enabled, iconName, iconColor) {
-        const item = itemComponent.createObject(null, {
-            "text": text,
-            "run": fn,
-            "enabled": enabled === undefined ? true : enabled
-        });
-        item.icon.name = iconName === undefined ? hostModel.menuIcon(text) : iconName;
-        if (iconColor)
-            item.icon.color = iconColor;
-        menu.addItem(item);
-        return item;
-    }
-
-    // A menu entry with a filled dot in the category's colour. Icon tinting depends on the icon
-    // theme (Breeze's media-record is a fixed red picture), so draw the dot ourselves.
-    function addDot(menu, text, fn, color) {
-        const item = add(menu, text, fn, true, "");
-        const content = envItemContentComponent.createObject(item, {
-            "label": text,
-            "dotColor": color,
-            "menuItem": item
-        });
-        item.contentItem = content;
-        return item;
-    }
-
-    // The key of an entry beside its text (KeyedMenuContent).
-    function keyed(item, keys) {
-        item.shortcutText = keys;
-        item.contentItem = keyedContentComponent.createObject(item, {
-            "menuItem": item
-        });
-        return item;
-    }
-
-    // Cut / Copy / Paste of the row's menu (the same calls as Ctrl+X / Ctrl+C / Ctrl+V).
-    function clipItems(menu, row) {
-        keyed(add(menu, qsTr("Cut"), () => copyRows(true)), "Ctrl+X");
-        keyed(add(menu, qsTr("Copy"), () => copyRows(false)), "Ctrl+C");
-        keyed(add(menu, qsTr("Paste"), () => pasteAt(row), hostModel.hasClip()), "Ctrl+V");
-    }
-
-    function sep(menu) {
-        menu.addItem(separatorComponent.createObject(null));
-    }
-
-    function sub(menu, title) {
-        const s = newMenu(title);
-        menu.addMenu(s);
-        return s;
-    }
-
-    // Read on each menu build so a category edited in Settings shows up without a restart.
-    function envCategories() {
-        return JSON.parse(hostModel.environmentsJson());
-    }
-
-    function envName(id) {
-        const e = envCategories().find(c => c.id.toLowerCase() === String(id).toLowerCase());
-        return e ? e.name : id;
-    }
-
-    // Environment ▸ for a folder; entries inside without their own inherit it.
-    function envMenu(menu, path) {
-        const st = JSON.parse(hostModel.groupEnvironment(path));
-        const s = sub(menu, qsTr("Label"));
-        const inherited = st.inherited !== "" ? envName(st.inherited) : "";
-        const inheritText = st.own === "" && inherited !== "" ? qsTr("Inherit from parent (%1)").arg(inherited) : qsTr("Inherit from parent folder (none)");
-        const inherit = add(s, inheritText, () => finish(hostModel.setGroupEnvironment(path, "")), true, "");
-        inherit.checkable = true;
-        inherit.checked = st.own === "";
-        for (const en of envCategories()) {
-            const item = addDot(s, en.name, () => finish(hostModel.setGroupEnvironment(path, en.id)), en.color);
-            item.checkable = true;
-            item.checked = st.own.toLowerCase() === en.id.toLowerCase();
-        }
-    }
-
-    // The same menu for one entry; "" means "take the folder's".
-    function entryEnvMenu(menu, i) {
-        const st = JSON.parse(hostModel.entryEnvironment(i.kind, i.index));
-        const s = sub(menu, qsTr("Label"));
-        const inherited = st.inherited !== "" ? envName(st.inherited) : "";
-        const inheritText = inherited !== "" ? qsTr("Inherit from folder (%1)").arg(inherited) : qsTr("Inherit from folder (none)");
-        const inherit = add(s, inheritText, () => finish(hostModel.setEntryEnvironment(i.kind, i.index, "")), true, "");
-        inherit.checkable = true;
-        inherit.checked = st.own === "";
-        for (const en of envCategories()) {
-            const item = addDot(s, en.name, () => finish(hostModel.setEntryEnvironment(i.kind, i.index, en.id)), en.color);
-            item.checkable = true;
-            item.checked = st.own.toLowerCase() === en.id.toLowerCase();
-        }
-    }
-
-    function iconMenu(menu, indices) {
-        const s = sub(menu, qsTr("Set icon"));
-        add(s, qsTr("Default (by protocol / distro)"), () => bulkApply(indices, {
-            "icon": ""
-        }));
-        sep(s);
-        for (const c of iconChoices)
-            add(s, c[0], () => bulkApply(indices, {
-                "icon": c[1]
-            }), true, c[2]);
-    }
-
-    function fillMulti(menu, indices) {
-        const n = indices.length;
-        add(menu, qsTr("Connect %1 entries").arg(n), () => connectMany(indices), shell.openConnection !== null);
-        sep(menu);
-        add(menu, qsTr("Edit %1 entries…").arg(n), () => bulkEdit(indices), shell.openBulkEdit !== null);
-        add(menu, qsTr("Move %1 entries to folder…").arg(n), () => bulkMove(indices));
-        iconMenu(menu, indices);
-        sep(menu);
-        keyed(add(menu, qsTr("Cut"), () => copyRows(true)), "Ctrl+X");
-        keyed(add(menu, qsTr("Copy"), () => copyRows(false)), "Ctrl+C");
-        sep(menu);
-        keyed(add(menu, qsTr("Delete %1 entries…").arg(n), () => bulkDelete(indices)), "Del");
-    }
-
-    function copyLabel(protocol) {
-        switch (protocol) {
-        case "rdp":
-            return qsTr("Copy RDP command");
-        case "vnc":
-            return qsTr("Copy VNC command");
-        case "telnet":
-            return qsTr("Copy Telnet command");
-        case "serial":
-            return qsTr("Copy serial command");
-        }
-        return qsTr("Copy SSH command");
-    }
-
-    // The list's context menu.
-    function buildContextMenu(row) {
-        const m = newMenu("");
-        const i = info(row);
-        const editor = shell.openEditor !== null;
-        const toggleText = i && i.expanded ? qsTr("Collapse") : qsTr("Expand");
-        const manual = hostModel.sortMode() === "manual";
-        if (i && i.kind === "recent") {
-            keyed(add(m, toggleText, () => toggle(row)), "Space");
-            return m;
-        }
-        const multi = hostModel.selectedConnections(selection);
-        if (i && multi.length > 1 && selection.includes(row)) {
-            fillMulti(m, multi);
-            return m;
-        }
-        if (!i) {
-            keyed(addKind(m, qsTr("Add SSH connection…"), "ssh", undefined, editor), "Ctrl+Shift+N");
-            addKind(m, qsTr("Add RDP connection…"), "rdp", undefined, editor);
-            addKind(m, qsTr("Add VNC connection…"), "vnc", undefined, editor);
-            addKind(m, qsTr("Add Telnet connection…"), "telnet", undefined, editor);
-            addKind(m, qsTr("Add serial connection…"), "serial", undefined, editor);
-            addKind(m, qsTr("Add favorite command…"), "favorite", undefined, editor);
-            sep(m);
-            keyed(add(m, qsTr("New folder…"), () => addGroup("")), "Ctrl+N");
-            keyed(add(m, qsTr("Paste"), () => pasteAt(-1), hostModel.hasClip()), "Ctrl+V");
-            sep(m);
-            sortMenu(m);
-        } else if (i.kind === "group") {
-            const g = i.path;
-            keyed(add(m, toggleText, () => toggle(row)), "Space");
-            sep(m);
-            keyed(addKind(m, qsTr("Add SSH connection here…"), "ssh", g, editor), "Ctrl+Shift+N");
-            addKind(m, qsTr("Add RDP connection here…"), "rdp", g, editor);
-            addKind(m, qsTr("Add VNC connection here…"), "vnc", g, editor);
-            addKind(m, qsTr("Add Telnet connection here…"), "telnet", g, editor);
-            addKind(m, qsTr("Add serial connection here…"), "serial", g, editor);
-            addKind(m, qsTr("Add favorite command here…"), "favorite", g, editor);
-            sep(m);
-            keyed(add(m, qsTr("New subfolder…"), () => addGroup(g)), "Ctrl+N");
-            envMenu(m, g);
-            keyed(add(m, qsTr("Rename folder"), () => startRename(row)), "F2");
-            add(m, qsTr("Move folder to…"), () => moveFolder(g));
-            sep(m);
-            clipItems(m, row);
-            sep(m);
-            keyed(add(m, qsTr("Move up"), () => finish(hostModel.moveFolderBy(g, -1)), manual), "Alt+Up");
-            keyed(add(m, qsTr("Move down"), () => finish(hostModel.moveFolderBy(g, 1)), manual), "Alt+Down");
-            sortMenu(m); // also here: a full list has no empty space to right-click
-            sep(m);
-            keyed(add(m, qsTr("Delete folder…"), () => deleteGroup(g)), "Del");
-        } else {
-            const conn = i.kind === "connection";
-            keyed(add(m, qsTr("Connect / Run"), () => openEntry(i), shell.openConnection !== null), "Enter");
-            if (conn) {
-                add(m, qsTr("Test connection…"), () => testConnection(i.index));
-                if (i.protocol !== "serial") {
-                    const net = sub(m, qsTr("Network tools"));
-                    for (const t of tools)
-                        add(net, t[1], () => runNettool(t[0], i.index), shell.openInner !== null);
-                }
-                add(m, copyLabel(i.protocol), () => copyCommand(i.index));
-                add(m, qsTr("Copy address"), () => copyAddress(i.index));
-                if (i.protocol === "ssh") {
-                    sep(m);
-                    add(m, qsTr("Open files (SFTP)"), () => shell.openFilesTab(hostModel.entryJson("connection", i.index)), shell.openFilesTab !== null);
-                    add(m, qsTr("Upload file to host…"), () => shell.scpTransfer(hostModel.entryJson("connection", i.index), true), shell.scpTransfer !== null);
-                    add(m, qsTr("Download file from host…"), () => shell.scpTransfer(hostModel.entryJson("connection", i.index), false), shell.scpTransfer !== null);
-                }
-            }
-            sep(m);
-            add(m, qsTr("Edit…"), () => editEntry(i), editor);
-            keyed(add(m, qsTr("Rename"), () => startRename(row)), "F2");
-            add(m, qsTr("Duplicate entry"), () => duplicate(i));
-            add(m, qsTr("Move to folder…"), () => moveToGroup(i));
-            if (conn) {
-                entryEnvMenu(m, i);
-                iconMenu(m, [i.index]);
-            }
-            sep(m);
-            clipItems(m, row);
-            sep(m);
-            keyed(add(m, qsTr("Move up"), () => moveBy(i, -1), manual), "Alt+Up");
-            keyed(add(m, qsTr("Move down"), () => moveBy(i, 1), manual), "Alt+Down");
-            sortMenu(m); // also here: a full list has no empty space to right-click
-            sep(m);
-            keyed(add(m, qsTr("Delete…"), () => removeEntry(i)), "Del");
-        }
-        return m;
-    }
-
-    function openContextMenu(row, x, y) {
-        if (contextMenu)
-            contextMenu.destroy();
-        contextMenu = buildContextMenu(row);
-        contextMenu.popup(listView, x, y);
-    }
-
-    function importAction(id) {
-        return shell.shellActions.actions[id] ?? null;
-    }
-
-    // Kinds this machine cannot open (Windows: serial, VNC / Telnet without a client): greyed out
-    // with a short reason, so no one builds an entry that only fails when connecting.
-    function unavailableKinds() {
-        return JSON.parse(hostModel.kindSupport());
-    }
-
-    function kindNote(kind) {
-        return kind === "serial" ? qsTr("not on Windows yet") : kind === "vnc" ? qsTr("no VNC viewer") : kind === "telnet" ? qsTr("no telnet client") : qsTr("not available");
-    }
-
-    function addKind(menu, text, kind, group, editor) {
-        const why = unavailableKinds()[kind];
-        return add(menu, why ? text + " (" + kindNote(kind) + ")" : text, () => addEntry(kind, group), editor && !why);
-    }
-
-    function buildAddMenu() {
-        const editor = shell.openEditor !== null;
-        const m = newMenu("");
-        addKind(m, qsTr("SSH connection…"), "ssh", undefined, editor);
-        addKind(m, qsTr("RDP connection…"), "rdp", undefined, editor);
-        addKind(m, qsTr("VNC connection…"), "vnc", undefined, editor);
-        addKind(m, qsTr("Telnet connection…"), "telnet", undefined, editor);
-        addKind(m, qsTr("Serial connection…"), "serial", undefined, editor);
-        addKind(m, qsTr("Favorite command…"), "favorite", undefined, editor);
-        add(m, qsTr("Folder…"), () => addGroup(""));
-        sep(m);
-        // The importers: the File → Import actions, live once something handles them.
-        for (const [text, id] of [[qsTr("Import MobaXterm sessions…"), "file.import.mobaxterm"], [qsTr("Import PuTTY sessions…"), "file.import.putty"], [qsTr("Import SuperPuTTY sessions…"), "file.import.superputty"], [qsTr("Import ~/.ssh/config hosts…"), "file.import.ssh_config"], [qsTr("Import Remmina profiles…"), "file.import.remmina"]]) {
-            const act = importAction(id);
-            const linuxOnly = id === "file.import.remmina" && Qt.platform.os !== "linux";
-            add(m, linuxOnly ? text + " " + qsTr("(Linux only)") : text, () => act.trigger(), act !== null && act.enabled && !linuxOnly);
-        }
-        return m;
-    }
-
-    function popupShellMenu() {
-        if (shellMenu)
-            shellMenu.destroy();
-        shellMenu = buildShellMenu();
-        shellMenu.popup(shellButton, 0, shellButton.height);
-    }
-
-    function buildShellMenu() {
-        const m = newMenu("");
-        const live = shell.newLocalShell !== null;
-        add(m, qsTr("Local shell"), () => openShell(""), live);
-        // Linux: /etc/shells when there is a choice; Windows: cmd, PowerShell and WSL always, the
-        // ones not installed here greyed out.
-        const shells = JSON.parse(hostModel.shells());
-        if (shells.length > 1 || shells.some(s => !s.available)) {
-            sep(m);
-            for (const sh of shells)
-                add(m, sh.label, () => openShell(sh.id), live && sh.available);
-        }
-        return m;
-    }
+    function buildContextMenu(row) { return menus.buildContextMenu(row); }
+    function openContextMenu(row, x, y) { return menus.openContextMenu(row, x, y); }
+    function importAction(id) { return menus.importAction(id); }
+    function buildAddMenu() { return menus.buildAddMenu(); }
+    function buildShellMenu() { return menus.buildShellMenu(); }
+    function popupShellMenu() { return menus.popupShellMenu(); }
+    function unavailableKinds() { return menus.unavailableKinds(); }
+    function kindNote(kind) { return menus.kindNote(kind); }
 
     // ---- drag & drop (SidebarTree) -----------------------------------------------------
 
@@ -962,11 +449,30 @@ FocusScope {
     HostListModel {
         id: hostModel
 
+        // A refresh rebuilds every row and puts the list back at the top; a change made in
+        // place (duplicate, rename, move) keeps where the user was. A new filter starts at the top.
+        property real keptY: 0
+        property string keptFilter: ""
+
+        onModelAboutToBeReset: {
+            keptY = listView.contentY - listView.originY;
+            keptFilter = panel.search.text;
+        }
         onModelReset: {
             panel.selection = [];
             panel.currentRow = -1;
             panel.anchorRow = -1;
             panel.editingRow = -1;
+            if (keptFilter !== panel.search.text)
+                return;
+            // After this event (a reveal follows the refresh at once and would measure rows that
+            // are not laid out yet): back to the kept place, then the current row in sight.
+            Qt.callLater(() => {
+                listView.forceLayout();
+                listView.contentY = listView.originY + Math.max(0, Math.min(keptY, listView.contentHeight - listView.height));
+                if (panel.currentRow >= 0)
+                    listView.positionViewAtIndex(panel.currentRow, ListView.Contain);
+            });
         }
     }
 
@@ -986,85 +492,13 @@ FocusScope {
         anchors.bottomMargin: 10
         spacing: 9
 
-        // The search with compact Add ▾ / local-shell buttons beside it.
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 2
+    // The search with compact Add ▾ / local-shell buttons beside it.
+    HostsToolbar {
+        id: toolbar
+        panel: panel
+        Layout.fillWidth: true
+    }
 
-            Kirigami.ActionTextField {
-                id: searchField
-
-                Layout.fillWidth: true
-                placeholderText: qsTr("Search…")
-                placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
-                Accessible.name: qsTr("Filter list")
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: KeyNames.text(qsTr("Filter by label, host, user, tag or command (Ctrl+Shift+H from anywhere)"))
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                KeyNavigation.tab: listView
-                leftActions: Kirigami.Action {
-                    icon.name: "search"
-                }
-                rightActions: Kirigami.Action {
-                    icon.name: "edit-clear"
-                    visible: searchField.text !== ""
-                    onTriggered: searchField.clear()
-                }
-                onTextChanged: hostModel.setFilter(text)
-                // hostlist.clear_search
-                Keys.onEscapePressed: event => {
-                    searchField.clear();
-                    event.accepted = true;
-                }
-            }
-
-            QQC2.ToolButton {
-                id: addButton
-
-                objectName: "sidebarAdd"
-                icon.name: "list-add"
-                display: QQC2.AbstractButton.IconOnly
-                Accessible.name: qsTr("Add")
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: qsTr("Add a connection, favorite or folder; import sessions")
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                onClicked: {
-                    if (panel.addMenu)
-                        panel.addMenu.destroy();
-                    panel.addMenu = panel.buildAddMenu();
-                    panel.addMenu.popup(addButton, 0, addButton.height);
-                }
-            }
-
-            // A split button like the toolbar's New: the button opens the default shell, the
-            // arrow lists the shells (/etc/shells; Windows: cmd, PowerShell, WSL).
-            QQC2.ToolButton {
-                id: shellButton
-
-                objectName: "sidebarShell"
-                icon.name: Kirigami.Settings.style === "org.kde.desktop" ? "utilities-terminal" : "utilities-terminal-symbolic" // other styles tint it into a square
-                text: qsTr("Shell")
-                display: QQC2.AbstractButton.TextBesideIcon
-                enabled: panel.shell.newLocalShell !== null
-                Accessible.name: qsTr("New local shell")
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: qsTr("New local shell — arrow: choose the shell")
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                onClicked: panel.openShell("")
-            }
-
-            QQC2.ToolButton {
-                objectName: "sidebarShellMenu"
-                icon.name: "arrow-down"
-                display: QQC2.AbstractButton.IconOnly
-                enabled: shellButton.enabled
-                Accessible.name: qsTr("Choose the local shell")
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: qsTr("Choose the local shell")
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                onClicked: panel.popupShellMenu()
-            }
-        }
 
         QQC2.Frame {
             Layout.fillWidth: true
@@ -1262,145 +696,23 @@ FocusScope {
         }
     }
 
-    // QML's way to the clipboard (QGuiApplication.clipboard().setText()).
-    TextEdit {
-        id: clipboard
-
-        visible: false
+    HostsSelection {
+        id: selectionOps
+        panel: panel
     }
 
-    MessageBox {
-        id: box
-
-        property var onYes: null
-
-        title: "Termigator"
-        onButtonClicked: (button, role) => {
-            const fn = onYes;
-            onYes = null;
-            if (button === MessageDialog.Yes && fn)
-                fn();
-        }
+    HostsKeys {
+        id: keys
+        panel: panel
     }
 
-    // "Add to Hosts…" when the connection is saved already: update (Yes), add (No) or Cancel.
-    MessageBox {
-        id: saveQuestionBox
-
-        property var onYes: null
-        property var onNo: null
-
-        title: qsTr("Add to Hosts")
-        buttons: MessageDialog.Yes | MessageDialog.No | MessageDialog.Cancel
-        buttonTexts: ({
-                [MessageDialog.Yes]: qsTr("Update Entry"),
-                [MessageDialog.No]: qsTr("Add New")
-            })
-        icon: "question"
-        onButtonClicked: (button, role) => {
-            const fn = button === MessageDialog.Yes ? onYes : button === MessageDialog.No ? onNo : null;
-            onYes = null;
-            onNo = null;
-            if (fn)
-                fn();
-        }
+    HostsMenus {
+        id: menus
+        panel: panel
     }
 
-    PromptDialog {
-        id: promptDialog
-    }
-
-    DeleteFolderDialog {
-        id: deleteFolder
-    }
-
-    ConnectionTestDialog {
-        id: connectionTestDialog
-
-        hosts: hostModel
-    }
-
-    Component {
-        id: menuComponent
-
-        // A submenu's entry takes its icon size from the Menu: unset, Fusion and FluentWinUI3 draw
-        // the theme icon at its natural size, larger than the other entries' 16 px.
-        QQC2.Menu {
-            icon.width: Kirigami.Units.iconSizes.small
-            icon.height: Kirigami.Units.iconSizes.small
-        }
-    }
-
-    Component {
-        id: envItemContentComponent
-
-        Item {
-            id: envContent
-
-            property string label: ""
-            property color dotColor: "transparent"
-            property var menuItem: null
-
-            implicitWidth: envRow.implicitWidth
-            implicitHeight: envRow.implicitHeight
-            RowLayout {
-                id: envRow
-
-                anchors.fill: parent
-                anchors.leftMargin: Kirigami.Units.smallSpacing
-                anchors.rightMargin: Kirigami.Units.smallSpacing
-                spacing: Kirigami.Units.largeSpacing
-
-                // The style draws its check indicator outside contentItem; reserve the same space
-                // so the dot does not sit inside the checkbox.
-                Item {
-                    Layout.preferredWidth: envContent.menuItem && envContent.menuItem.checkable ? envContent.menuItem.indicator.width : 0
-                }
-                Rectangle {
-                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.8)
-                    implicitHeight: implicitWidth
-                    radius: Kirigami.Units.smallSpacing * 0.75
-                    color: envContent.dotColor
-                    border.width: 0
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: envContent.label
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
-                    color: envContent.menuItem
-                        ? (envContent.menuItem.highlighted ? envContent.menuItem.palette.highlightedText : envContent.menuItem.palette.windowText)
-                        : Kirigami.Theme.textColor
-                }
-            }
-        }
-    }
-
-    Component {
-        id: keyedContentComponent
-
-        KeyedMenuContent {}
-    }
-
-    Component {
-        id: itemComponent
-
-        QQC2.MenuItem {
-            property var run: null
-            // The entry's key, drawn by KeyedMenuContent ("" = none).
-            property string shortcutText: ""
-
-            onTriggered: {
-                if (run)
-                    run();
-            }
-        }
-    }
-
-    Component {
-        id: separatorComponent
-
-        QQC2.MenuSeparator {}
+    HostsDialogs {
+        id: dialogs
+        panel: panel
     }
 }

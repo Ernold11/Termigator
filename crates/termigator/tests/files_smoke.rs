@@ -234,6 +234,14 @@ fn files_panel_runs_offscreen_against_a_local_host() {
         log.contains("FILES_DONE"),
         "the check did not finish:\n{log}"
     );
+    // This smoke starts the binary itself (it may run it as nobody), so it has to ask the shared
+    // helper explicitly; the TabBar filter below stays for the style's own warning.
+    let qml_errors = common::qml_errors(&log);
+    assert!(
+        qml_errors.is_empty(),
+        "JavaScript error(s) in the app's QML:\n{}\n\nstderr:\n{log}",
+        qml_errors.join("\n")
+    );
     // The style's empty TabBar of a pane without tabs logs a TypeError at start (the panes and
     // the terminals show it too); anything else is ours.
     let ours: Vec<&str> = log

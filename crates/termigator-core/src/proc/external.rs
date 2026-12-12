@@ -58,9 +58,16 @@ pub fn spawn_external_terminal(
     crate::vault::wipe_env(&mut full_env);
     let mut child = spawned.map_err(|e| e.to_string())?;
     let pid = child.id();
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
+    if let Err(e) = thread::Builder::new()
+        .name("termigator-terminal-reap".to_owned())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+    {
+        // shortcut: a zombie until the app exits if the reaper thread cannot start;
+        // upgrade to a shared reaper if it ever happens.
+        eprintln!("termigator: cannot start the reaper thread: {e}");
+    }
     Ok(pid)
 }
 
@@ -94,5 +101,6 @@ fn xdotool(argv: &[String], env: &BTreeMap<OsString, OsString>) -> Option<String
     cmd.env = env.clone();
     cmd.timeout = Some(XDOTOOL_TIMEOUT);
     let o: Outcome = runner::spawn(cmd).ok()?.wait()?;
-    (o.status.success() && !o.timed_out).then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    (o.status.is_some_and(|s| s.success()) && !o.timed_out)
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }

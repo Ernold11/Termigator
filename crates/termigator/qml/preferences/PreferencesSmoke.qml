@@ -302,7 +302,11 @@ Item {
         running: check.step < check.steps.length
         onTriggered: {
             const i = check.step++;
-            check.steps[i]();
+            try {
+                check.steps[i]();
+            } catch (e) {
+                check.fail("step " + i + " threw: " + e);
+            }
         }
     }
 }

@@ -449,11 +449,20 @@ fn run_probe(program: &Path) -> Option<String> {
     drop(cmd); // closes our copies of the write end, so the reader sees the end
     let (tx, rx) = std::sync::mpsc::channel();
     // A grandchild may keep the pipe open after a kill; the reader thread then ends with it.
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = reader.take(64 * 1024).read_to_end(&mut out);
-        let _ = tx.send(out);
-    });
+    if let Err(e) = std::thread::Builder::new()
+        .name("termigator-vnc-probe".to_owned())
+        .spawn(move || {
+            let mut out = Vec::new();
+            let _ = reader.take(64 * 1024).read_to_end(&mut out);
+            let _ = tx.send(out);
+        })
+    {
+        // The probe is over without its reader: the child must not leak (P4-5).
+        let _ = child.kill();
+        let _ = child.wait();
+        eprintln!("termigator: cannot start the vnc probe reader thread: {e}");
+        return None;
+    }
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
         Ok(out) => {
             let _ = child.kill();

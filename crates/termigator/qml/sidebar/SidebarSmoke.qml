@@ -13,6 +13,8 @@ Item {
     property int step: 0
     property int waited: 0
     property var panel: null
+    property real fullHeight: 0
+    property real listY: 0
     property var opened: []
     property var inner: []
     property var shells: []
@@ -53,7 +55,7 @@ Item {
     function rows() {
         const out = [];
         for (let r = 0; r < panel.list.count; ++r)
-            out.push(JSON.parse(panel.hosts.rowJson(r)).label);
+            out.push(panel.hosts.row(r).label);
         return out.join(",");
     }
 
@@ -70,7 +72,7 @@ Item {
 
     function rowOf(label) {
         for (let r = 0; r < panel.list.count; ++r)
-            if (JSON.parse(panel.hosts.rowJson(r)).label === label)
+            if (panel.hosts.row(r).label === label)
                 return r;
         return -1;
     }
@@ -117,7 +119,7 @@ Item {
     function topFolders() {
         const out = [];
         for (let r = 0; r < panel.list.count; ++r) {
-            const i = JSON.parse(panel.hosts.rowJson(r));
+            const i = panel.hosts.row(r);
             if (i.kind === "group" && i.depth === 0)
                 out.push(i.label);
         }
@@ -208,7 +210,7 @@ Item {
             expect(dbRow.environment === "staging" && panel.list.itemAtIndex(rowOf("prod")).environment === "staging", "inherited " + dbRow.environment);
             expect(panel.list.itemAtIndex(rowOf("web")).environment === "production", "own environment wins");
             expect(JSON.parse(panel.hosts.openJson("connection", 1)).environment === "staging" && JSON.parse(panel.hosts.entryJson("connection", 1)).environment === undefined, "opened with the folder's, stored without");
-            expect(JSON.parse(panel.hosts.groupEnvironment("prod/db")).from === "prod", "inherited from");
+            expect(panel.hosts.groupEnvironment("prod/db").from === "prod", "inherited from");
             panel.finish(panel.hosts.setGroupEnvironment("prod", ""));
             expect(panel.list.itemAtIndex(rowOf("db")).environment === "", "cleared");
             // An entry's own category wins over the folder's; the row gets its name and colour.
@@ -360,12 +362,23 @@ Item {
             expect(shell.statusMessage === "Copied the RDP command of “desk” to the clipboard.", "copy " + shell.statusMessage);
             panel.copyAddress(panel.info(rowOf("desk")).index);
             expect(shell.statusMessage === "Copied the address “u@10.0.0.7” to the clipboard.", "address " + shell.statusMessage);
-            // Duplicate: inserted after the original and selected.
+            // A short window, so the list scrolls (checked after the duplicate).
+            check.fullHeight = shell.height;
+            shell.height = 230;
+        },
+        () => {
+            const l = panel.list;
+            expect(l.contentHeight > l.height + 20, "list does not scroll: " + l.contentHeight + " in " + l.height);
+            l.contentY = l.originY + l.contentHeight - l.height;
+            check.listY = l.contentY;
+            // Duplicate: inserted after the original and selected; the list stays where it was.
             panel.duplicate(panel.info(rowOf("desk")));
         },
         () => {
             expect(entries() === "web,db,desk,desk (copy),broken", "duplicate " + entries());
             expect(panel.currentRow === rowOf("desk (copy)"), "duplicate selected " + panel.currentRow);
+            expect(panel.list.contentY >= check.listY - 1, "the list jumped from " + check.listY + " to " + panel.list.contentY + " row " + panel.currentRow + " at " + (panel.list.itemAtIndex(panel.currentRow) ? panel.list.itemAtIndex(panel.currentRow).y + "+" + panel.list.itemAtIndex(panel.currentRow).height : "none") + " view " + panel.list.height + " content " + panel.list.contentHeight);
+            shell.height = check.fullHeight;
             // Edit… opens the editor for the entry; its result is validated, stored and saved.
             panel.editEntry(panel.info(panel.currentRow));
         },

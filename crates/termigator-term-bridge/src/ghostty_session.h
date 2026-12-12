@@ -2,10 +2,11 @@
 
 // GhosttySession: one terminal session on the Rust engine.
 //
-// PTY ownership stays in Rust (`termigator_core::proc::pty`): `attachFd` duplicates the master,
-// reads it on the GUI thread, calls `on_output` (Rust taps the raw bytes first) and then feeds the
-// engine. Program replies (DSR/DA, OSC 52 answers) come back from the engine as queued bytes and
-// are written to the pty. Views draw the packed snapshot (`snapshotBinary`).
+// PTY ownership stays in Rust (`termigator_core::proc::pty`): a reader thread there reads the
+// pty and posts the bytes here (`postFeedPtyGhostty`), which calls `on_output` (Rust taps the
+// raw bytes first) and then feeds the engine. Program replies (DSR/DA, OSC 52 answers) come
+// back from the engine as queued bytes and go back to Rust (`on_write`), which queues them to
+// its writer thread. Views draw the packed snapshot (`snapshotBinary`).
 //
 // Registered as the application's `ExternalSession` (registerGhosttyTypes) and, under its own
 // name, in the spike module (`registerSpikeTypes`).
@@ -15,8 +16,6 @@
 #include <QtCore/QStringList>
 
 #include "rust/cxx.h"
-
-class QSocketNotifier;
 
 namespace termigator::term {
 
@@ -29,7 +28,6 @@ class GhosttySession : public QObject
     Q_PROPERTY(bool attached READ attached NOTIFY attachedChanged)
     Q_PROPERTY(bool finished READ finished NOTIFY finishedChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
-    Q_PROPERTY(QString cwd READ cwd NOTIFY cwdChanged)
     Q_PROPERTY(QString history READ historyText NOTIFY historyChanged)
     Q_PROPERTY(QString colorScheme READ colorScheme WRITE setColorScheme NOTIFY colorSchemeChanged)
     Q_PROPERTY(int historySize READ historySize WRITE setHistorySize NOTIFY historySizeChanged)
@@ -41,14 +39,31 @@ public:
     explicit GhosttySession(QObject *parent = nullptr);
     ~GhosttySession() override;
 
+    // Test-only seam (plan §9): the debug* free functions below drive the generation
+    // gates and read the proof counters directly.
+    friend void debugInvokeEof(std::uint64_t id, std::uint64_t epoch);
+    friend void debugInvokeFlush(std::uint64_t id, std::uint64_t epoch);
+    friend void debugInvokeResize(std::uint64_t id, std::uint64_t epoch, int cols, int rows,
+                                  int cellWidth, int cellHeight);
+    friend std::uint64_t debugAttachEpoch(std::uint64_t id);
+    friend bool debugAttached(std::uint64_t id);
+    friend std::uint64_t debugPendingBytes(std::uint64_t id);
+    friend std::uint64_t debugStaleDrops(std::uint64_t id);
+    friend rust::String debugEngineSnapshot(std::uint64_t id);
+
     static GhosttySession *find(quint64 id);
     quint64 sessionId() const { return m_id; }
     void setSessionId(quint64 id);
 
-    bool attached() const { return m_fd >= 0 || m_feed; }
+    /// The immutable object token (plan §4): the attach identity anchor the session
+    /// registry's holder port and the attach token check compare against.
+    quint64 objectToken() const { return m_objectToken; }
+    /// The attach generation, set only by `attachFeed`, never zeroed (D23).
+    quint64 attachEpoch() const { return m_attachEpoch; }
+
+    bool attached() const { return m_feed; }
     bool finished() const { return m_finished; }
     QString title() const { return m_title; }
-    QString cwd() const { return m_cwd; }
     QString colorScheme() const { return m_schemeName; }
     void setColorScheme(const QString &name);
     int historySize() const { return m_historySize; }
@@ -58,10 +73,10 @@ public:
     bool clipboardWriteAllowed() const { return m_clipboardWriteAllowed; }
     void setClipboardWriteAllowed(bool allowed);
 
-    Q_INVOKABLE void attachFd(int fd);
-    /// Feed mode (always on Windows): no descriptor here. Rust reads the pty on a thread and calls
-    /// `postFeedPtyGhostty`; input goes back through `on_write`, resizes through `on_resize`.
-    Q_INVOKABLE void attachFeed();
+    /// The only mode: Rust reads the pty on a thread and calls `postFeedPtyGhostty`; input goes
+    /// back through `on_write`, resizes through `on_resize`.
+    /// `epoch` is the registry-assigned attach generation.
+    Q_INVOKABLE void attachFeed(quint64 epoch);
     Q_INVOKABLE void detach();
     Q_INVOKABLE void sendText(const QString &text);
     Q_INVOKABLE void sendBytes(const QByteArray &data);
@@ -74,7 +89,7 @@ public:
     Q_INVOKABLE QString urlAt(int col, int row);
     static QStringList availableSchemes();
     Q_INVOKABLE void sendKey(int key, int modifiers, const QString &text);
-    // The grid in cells and the view's cell size in pixels (pixel reports, TIOCSWINSZ).
+    // The grid in cells and the view's cell size in pixels (pixel reports).
     Q_INVOKABLE void resizeTerminal(int cols, int rows, int cellWidth, int cellHeight);
     Q_INVOKABLE void clear();
     Q_INVOKABLE void scrollBy(int rows);
@@ -106,17 +121,18 @@ public:
     Q_INVOKABLE QString scrollbarJson();
     Q_INVOKABLE void feedBytes(const QByteArray &data);
 
-    /// Output of the pty, from the GUI thread: Rust taps it, then the engine eats it.
-    void handleOutput(const char *data, qsizetype size);
-    /// The child side is closed: detaches and tells Rust.
-    void handleEof();
+    /// Output of the pty, from the reader thread via the GUI queue: Rust taps it, then the
+    /// engine eats it. `epoch` is the emission context's attach generation, captured by the
+    /// delivery lambda (source-side immutable, plan §4).
+    void handleOutputGeneration(const char *data, qsizetype size, quint64 epoch);
+    /// The child side is closed: detaches and tells Rust. Identity-only entry (D33/D38).
+    void handleEofGeneration(quint64 epoch);
 
 signals:
     void sessionIdChanged();
     void attachedChanged();
     void finishedChanged();
     void titleChanged();
-    void cwdChanged();
     void historyChanged();
     void colorSchemeChanged();
     void historySizeChanged();
@@ -129,14 +145,26 @@ signals:
     void updated();
 
 private:
-    void onReadable();
-    void onWritable();
-    void flushPending();
-    void drainEvents();
+    // Generation-parameterized bodies (plan §4): every entry validates `epoch` before any
+    // resource access (G1); `epoch` is always a captured source-side value, never a read of
+    // the mutable current one — except the live Q_INVOKABLE entries below, whose caller is
+    // in the current generation by definition.
+    void flushPending(quint64 epoch);
+    void drainEvents(quint64 epoch);
+    void runResizeGeneration(int cols, int rows, int cellWidth, int cellHeight, quint64 epoch);
+    // Identity: the attach generation only, unaffected by detach (D23). Activity: identity
+    // plus a live transport (D31).
+    bool isCurrentGeneration(quint64 epoch) const { return epoch == m_attachEpoch; }
+    bool isActiveGeneration(quint64 epoch) const { return isCurrentGeneration(epoch) && attached(); }
     void setFinished(bool finished);
 
+    // Immutable per object (plan §4): assigned once in the constructor, the attach identity
+    // anchor the registry's holder port answers with.
+    const quint64 m_objectToken;
     quint64 m_id = 0;
-    int m_fd = -1;
+    // Identity: the attach generation, set only in attachFeed and never zeroed by
+    // detach() or EOF (D23).
+    quint64 m_attachEpoch = 0;
     bool m_feed = false;
     int m_cols = 80;
     int m_rows = 24;
@@ -148,25 +176,47 @@ private:
     bool m_activitySent = false;
     bool m_clipboardWriteAllowed = false;
     QString m_title;
-    QString m_cwd;
     QString m_schemeName;
     QByteArray m_pending;
-    QSocketNotifier *m_readNotifier = nullptr;
-    QSocketNotifier *m_writeNotifier = nullptr;
     rust::Box<SessionEngine> m_engine;
+    // Proof counter (D39, test seam for commit 3): stale-event drops.
+    quint64 m_staleDrops = 0;
 };
 
-/// Attaches a pty master to the live session with this id; throws `std::runtime_error` otherwise.
-void attachPtyGhostty(std::uint64_t id, int fd);
-
-/// Puts the live session with this id in feed mode; throws `std::runtime_error` otherwise.
-void attachPtyFeed(std::uint64_t id);
+/// Puts the live session with this id in feed mode; throws `std::runtime_error` otherwise
+/// (holder-token check: attach always targets the initiating object, site 1).
+void attachPtyFeed(std::uint64_t id, std::uint64_t epoch, std::uint64_t holderToken);
 
 /// From any thread: output of the session's pty, delivered in order on the GUI thread (dropped
-/// when the session is gone).
-void postFeedPtyGhostty(std::uint64_t id, rust::Slice<const std::uint8_t> data);
+/// when the session is gone or the posted epoch is not the object's own attach generation, G6).
+void postFeedPtyGhostty(std::uint64_t id, std::uint64_t epoch, rust::Slice<const std::uint8_t> data);
 
-/// From any thread: the pty is closed; delivered after the output posted before it.
-void postEofPtyGhostty(std::uint64_t id);
+/// From any thread: the pty is closed; delivered after the output posted before it. Identity
+/// compare as above (E2: a late EOF can never reach a different incarnation).
+void postEofPtyGhostty(std::uint64_t id, std::uint64_t epoch);
+/// Ends the back-pressure wait of the feed reader of `(id, epoch)` and drops its pool: later
+/// output of that pty is discarded. Any thread; called before the pty is closed.
+void cancelPtyFeedGhostty(std::uint64_t id, std::uint64_t epoch);
+
+/// The immutable object token of the `GhosttySession` holding the id, `0` = none. The session
+/// registry's production holder port (plan §2). GUI thread only.
+std::uint64_t ghosttySessionHolder(std::uint64_t id);
+
+/// Failure path only (plan §6/§8): the caller proved the object cannot own the session (its
+/// start failed after registering), so its C++ id claim is released when the token matches.
+/// Never called by close()/retire().
+void releaseSession(std::uint64_t id, std::uint64_t holderToken);
+
+// Test-only seam (plan §9, commit 3's deterministic offscreen tests): direct entry into the
+// generation-parameterized paths and the proof counter, driving the real GhosttySession.
+void debugInvokeEof(std::uint64_t id, std::uint64_t epoch);
+void debugInvokeFlush(std::uint64_t id, std::uint64_t epoch);
+void debugInvokeResize(std::uint64_t id, std::uint64_t epoch, int cols, int rows, int cellWidth,
+                       int cellHeight);
+std::uint64_t debugAttachEpoch(std::uint64_t id);
+bool debugAttached(std::uint64_t id);
+std::uint64_t debugPendingBytes(std::uint64_t id);
+std::uint64_t debugStaleDrops(std::uint64_t id);
+rust::String debugEngineSnapshot(std::uint64_t id);
 
 } // namespace termigator::term

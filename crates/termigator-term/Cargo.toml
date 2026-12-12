@@ -1,0 +1,19 @@
+[package]
+name = "termigator-term"
+description = "Terminal engine: the neutral ghostty-vt facade and Konsole scheme colour parsing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Terminal emulation. Apache-2.0; wraps libghostty-vt 1.0.1. Pinned exactly: the C ABI is
+# young and the safe wrapper tracks a specific release. Kitty graphics are not used.
+ghostty-vt = { version = "=0.9.0", default-features = false }
+# Regex search over the history text (literal needles are escaped). Pure Rust, no Qt.
+regex = "1"
+
+[lints]
+workspace = true

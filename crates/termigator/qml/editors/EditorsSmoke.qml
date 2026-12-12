@@ -519,7 +519,14 @@ Item {
                 else
                     return;
             }
-            const next = check.steps[check.step]();
+            let result;
+            try {
+                result = check.steps[check.step]();
+            } catch (e) {
+                check.fail("step " + check.step + " threw: " + e);
+                return;
+            }
+            const next = result;
             ++check.step;
             if (typeof next === "function")
                 check.waitFor = next;

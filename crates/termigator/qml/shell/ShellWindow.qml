@@ -53,13 +53,16 @@ QQC2.ApplicationWindow {
     readonly property alias controller: appController
     readonly property alias shellActions: appActions
     readonly property alias followTimer: followTimer
-    readonly property alias closeBox: closeMessageBox
-    readonly property alias closeChoiceBox: closeChoice
+    readonly property alias closeBox: dialogs.closeMessageBox
+    readonly property alias closeChoiceBox: dialogs.closeChoice
+    readonly property alias restartBox: dialogs.restartMessageBox
     readonly property alias sessionEnd: sessionEndWatch
     readonly property alias contentArea: split
-    readonly property alias trayQuitItem: trayQuit
-    readonly property alias trayShowItem: trayShow
-    readonly property alias trayHideItem: trayHide
+    readonly property alias tray: trayCtl
+    readonly property alias trayQuitItem: trayCtl.quitItem
+    readonly property alias trayShowItem: trayCtl.showItem
+    readonly property alias trayHideItem: trayCtl.hideItem
+    readonly property alias side: side
     readonly property alias tools: tools
     readonly property alias sideTabBar: sideTabs
     readonly property alias filesHost: filesHost
@@ -113,7 +116,7 @@ QQC2.ApplicationWindow {
     onSidebarRightChanged: split.placeSide()
     // termigator_core::terminal_background, re-read after every save. While the terminals are
     // see-through the window is transparent: everything else paints its own background.
-    property var terminalBackground: JSON.parse(appController.terminalBackgroundJson())
+    property var terminalBackground: appController.terminalBackground()
     readonly property bool seeThrough: terminalBackground.opacity < 1
     // The side dock can narrow far (the Files toolbar hides icons behind its » button), and the
     // window still leaves the panes their 360 px minimum plus the splitter handle.
@@ -121,8 +124,8 @@ QQC2.ApplicationWindow {
     readonly property real contentMinimumWidth: 360
     property string statusMessage: ""
     property Window shortcutsWindow: null
-    // {rows, keys, mouse, detachedMouse} with the user's bindings (AppController.shortcutsJson).
-    property var shortcuts: JSON.parse(appController.shortcutsJson())
+    // {rows, keys, mouse, detachedMouse} with the user's bindings (AppController.shortcuts()).
+    property var shortcuts: appController.shortcuts()
 
     signal shuttingDown
 
@@ -161,55 +164,24 @@ QQC2.ApplicationWindow {
             tray.showMessage(title, text, Platform.SystemTrayIcon.Warning, 5000);
     }
 
-    function toggleVisible() {
-        if (visible)
-            hideWindow();
-        else
-            restoreWindow();
-    }
+    function toggleVisible() { return closeFlow.toggleVisible(); }
 
     // window.close_action (termigator_core::close_action): what the close button, Alt+F4 and any
     // other window-manager close do — "ask" (closeChoice), "tray" (hide) or "exit" (requestQuit).
-    // Without a tray icon to bring the window back it is always "exit". Read at each close, so a
-    // change in Settings works at once. The smoke checks set trayReady (no tray offscreen).
+    // Without a tray icon to bring the window back it is always "exit". The smoke checks call
+    // it (and set trayReady by hand: no tray offscreen).
     property bool trayReady: tray.visible
-    function closeAction() {
-        return trayReady ? appController.closeAction() : "exit";
-    }
+    function closeAction() { return closeFlow.closeAction(); }
     // Set by finishClose(): the window is closing for good, later close requests do nothing.
     property bool closedForGood: false
     // Whether the window was maximized when it was hidden: showNormal() would drop that.
     property bool hiddenMaximized: false
     property bool trayHintShown: false
 
-    function hideWindow() {
-        if (!visible)
-            return;
-        hiddenMaximized = visibility === Window.Maximized;
-        hide();
-    }
+    function hideWindow() { return closeFlow.hideWindow(); }
 
     // Back from the tray (or from minimized) as it was: maximized, or at its last normal geometry.
-    function restoreWindow() {
-        if (!visible) {
-            if (hiddenMaximized) {
-                showMaximized();
-            } else {
-                if (normalGeometry.width > 0) {
-                    x = normalGeometry.x;
-                    y = normalGeometry.y;
-                    width = normalGeometry.width;
-                    height = normalGeometry.height;
-                }
-                showNormal();
-            }
-        } else if (visibility === Window.Minimized) {
-            showNormal();
-        }
-        raise();
-        requestActivate();
-    }
-
+    function restoreWindow() { return closeFlow.restoreWindow(); }
     // File → Quit, the tray's Quit and the close button: the confirmation, then finishClose().
     // Not through close(): a window hidden in the tray gets no closing signal.
     // Preferences → Restart now (a new interface style): the same quit, then a new process that
@@ -219,100 +191,33 @@ QQC2.ApplicationWindow {
     property string runningTheme: ""
     // The style / colours choice the restart question was last asked for (asked once per choice).
     property string restartAskedFor: ""
-    readonly property alias restartBox: restartMessageBox
 
-    function askRestart() {
-        restartMessageBox.open();
-    }
+    function askRestart() { return dialogs.openRestart(); }
+    function warn(text) { return dialogs.warn(text); }
+    function openTips() { return dialogs.openTips(); }
+    readonly property alias shortcutsComponent: dialogs.shortcutsComponent
 
     function restart() {
         restarting = true;
         requestQuit();
     }
 
-    // The one way in for a close request on the window (onClosing). A request while one of the
-    // close questions is open only brings the window forward: never a second dialog.
-    function requestClose() {
-        if (closedForGood)
-            return;
-        // Logout / shutdown: no question the session manager would have to wait for.
-        if (sessionEndWatch.ending) {
-            finishClose();
-            return;
-        }
-        if (closeChoice.visible || closeMessageBox.visible) {
-            raise();
-            requestActivate();
-            return;
-        }
-        const action = closeAction();
-        if (action === "tray") {
-            hideToTray();
-        } else if (action === "exit") {
-            requestQuit();
-        } else {
-            closeChoice.informativeText = appController.closeChoiceDetails(liveSessions, activeTransfers, runningTunnels);
-            closeChoice.checked = false;
-            closeChoice.open();
-        }
-    }
-
+    // The one way in for a close request on the window (onClosing): ShellClose.requestClose().
+    function requestClose() { return closeFlow.requestClose(); }
     // The close dialog's "Remember my choice": window.close_action, saved at once.
-    function rememberCloseAction(action) {
-        appController.setCloseAction(action);
-        appController.persist();
-    }
-
+    function rememberCloseAction(action) { return closeFlow.rememberCloseAction(action); }
     // Hidden in the tray: sessions, transfers, tunnels and the tabs' layout stay as they are.
-    function hideToTray() {
-        hideWindow();
-        if (!trayHintShown) {
-            trayHintShown = true;
-            if (tray.visible && tray.supportsMessages)
-                tray.showMessage("Termigator", qsTr("Termigator keeps running in the system tray. Exit from the tray menu ends it."), Platform.SystemTrayIcon.Information, 4000);
-        }
-    }
+    function hideToTray() { return closeFlow.hideToTray(); }
 
-    function requestQuit() {
-        if (closedForGood || closeMessageBox.visible)
-            return;
-        closeChoice.close();
-        const question = appController.closeQuestion(liveSessions, activeTransfers, runningTunnels);
-        if (question === "") {
-            finishClose();
-        } else {
-            closeMessageBox.text = question;
-            closeMessageBox.open();
-        }
-    }
+    function requestQuit() { return closeFlow.requestQuit(); }
 
     // The geometry of the last normal (not maximized / full screen) state: what is saved, so a
     // maximized window comes back maximized over its own normal size, not as a screen-sized one.
     property rect normalGeometry: Qt.rect(0, 0, 0, 0)
     readonly property bool onWindows: Qt.platform.os === "windows"
 
-    function noteGeometry() {
-        // A screen-wide size is a maximize in progress (the size may change before visibility).
-        if (visible && visibility === Window.Windowed && width < Screen.desktopAvailableWidth)
-            normalGeometry = Qt.rect(x, y, width, height);
-    }
-
-    function finishClose() {
-        if (closedForGood)
-            return;
-        closedForGood = true;
-        closeChoice.close();
-        if (restarting)
-            appController.requestRestart(); // before shuttingDown(): the tab snapshot is kept
-        shuttingDown();
-        const g = visibility === Window.Windowed || normalGeometry.width <= 0 ? Qt.rect(x, y, width, height) : normalGeometry;
-        // Quit from the tray: the window is hidden, its state is the one it had when hidden.
-        const maximized = visible ? visibility === Window.Maximized : hiddenMaximized;
-        appController.setWindowPlacement(g.x, g.y, onWindows, maximized);
-        appController.saveWindowState(g.width, g.height, side.visible ? side.width : 0);
-        tray.visible = false;
-        Qt.callLater(Qt.quit);
-    }
+    function noteGeometry() { return closeFlow.noteGeometry(); }
+    function finishClose() { return closeFlow.finishClose(); }
 
     title: "Termigator"
     color: seeThrough ? "transparent" : palette.window
@@ -375,7 +280,7 @@ QQC2.ApplicationWindow {
     // panel's status line) and, in the corner, this version against the latest release the last
     // check found (a click opens its page). It goes with the side panel.
     readonly property string sideStatus: sideTabs.currentIndex === 1 ? (filesLoader.item && filesLoader.item.panel ? filesLoader.item.panel.statusText : "") : listSummary
-    property var updateStatus: JSON.parse(appController.updateStatus())
+    property var updateStatus: appController.updateStatus()
 
     footer: QQC2.ToolBar {
         position: QQC2.ToolBar.Footer
@@ -444,33 +349,22 @@ QQC2.ApplicationWindow {
         id: updateController
     }
 
-    // Help → Check for Updates and the banner's "Update…": one window, created on first use and
-    // kept (a download goes on while it is hidden).
-    property var updateDialogWindow: null
-
-    function updateWindow() {
-        if (!updateDialogWindow)
-            updateDialogWindow = updateDialogComponent.createObject(root);
-        return updateDialogWindow;
-    }
+    // Help → Check for Updates and the banner's "Update…" (ShellUpdates.qml).
+    function updateWindow() { return updateHost.updateWindow(); }
 
     // The update dialog's "Skip This Version".
-    function skipUpdate(version) {
-        appController.skipUpdate(version);
-        updateBanner.version = "";
-    }
+    function skipUpdate(version) { return updateHost.skipUpdate(version); }
 
-    // The update dialog's "Install and Restart" (the installer is armed): quit as for a restart,
-    // so the tabs come back in the new version; the installer starts once the app is gone.
-    function installUpdate() {
-        restarting = true;
-        requestQuit();
-    }
+    // The update dialog's "Install and Restart": quit as for a restart, so the tabs come back in
+    // the new version; the installer starts once the app is gone.
+    function installUpdate() { return updateHost.installUpdate(); }
+
+    function reportUpdateOutcome() { return updateHost.reportUpdateOutcome(); }
 
     ShellActions {
         id: appActions
 
-        tableJson: appController.actionsJson
+        table: appController.actionsTable
         keyMap: root.shortcuts.keys
         menuWindows: Qt.platform.pluginName !== "wayland" || appController.waylandMenusFlip()
     }
@@ -575,7 +469,7 @@ QQC2.ApplicationWindow {
 
                     Layout.fillWidth: true
                     updater: updateController
-                    onChecked: root.updateStatus = JSON.parse(appController.updateStatus())
+                    onChecked: root.updateStatus = appController.updateStatus()
                     onDetails: offer => {
                         root.updateWindow().present(offer);
                         version = "";
@@ -646,12 +540,12 @@ QQC2.ApplicationWindow {
         target: appController
 
         function onShortcutsChanged() {
-            root.shortcuts = JSON.parse(appController.shortcutsJson());
+            root.shortcuts = appController.shortcuts();
         }
 
         function onConfigChanged() {
-            root.terminalBackground = JSON.parse(appController.terminalBackgroundJson());
-            root.updateStatus = JSON.parse(appController.updateStatus());
+            root.terminalBackground = appController.terminalBackground();
+            root.updateStatus = appController.updateStatus();
         }
 
         function onRemoteCommand(command) {
@@ -662,8 +556,7 @@ QQC2.ApplicationWindow {
         }
 
         function onWarning(text) {
-            warningBox.text = text;
-            warningBox.open();
+            dialogs.warn(text);
         }
     }
 
@@ -688,213 +581,10 @@ QQC2.ApplicationWindow {
         }
     }
 
-    // window.close_action "ask": Hide in Tray (the default button: Enter keeps everything running),
-    // Exit, Cancel (also Esc and the dialog's own close button). "Hide", like the tray menu's item:
-    // the window is hidden, not minimized to the taskbar.
-    MessageBox {
-        id: closeChoice
+    // Settings → Configure Termigator… — created on first use (ShellDialogs.qml).
+    readonly property var preferencesDialog: dialogs.preferences
 
-        title: qsTr("Close Termigator?")
-        text: qsTr("Hide Termigator in the system tray, or exit?")
-        icon: "question"
-        buttons: MessageDialog.Ok | MessageDialog.Close | MessageDialog.Cancel
-        buttonTexts: ({
-                [MessageDialog.Ok]: qsTr("Hide in Tray"),
-                [MessageDialog.Close]: qsTr("Exit")
-            })
-        defaultButton: MessageDialog.Ok
-        checkBoxText: qsTr("Remember my choice (don't ask again)")
-        onButtonClicked: (button, role) => {
-            if (button === MessageDialog.Ok) {
-                if (checked)
-                    root.rememberCloseAction("tray");
-                root.hideToTray();
-            } else if (button === MessageDialog.Close) {
-                if (checked)
-                    root.rememberCloseAction("exit");
-                root.finishClose();
-            }
-        }
-    }
-
-    MessageBox {
-        id: closeMessageBox
-
-        title: "Termigator"
-        buttons: MessageDialog.Yes | MessageDialog.No
-        buttonTexts: ({
-                [MessageDialog.Yes]: qsTr("Close Anyway"),
-                [MessageDialog.No]: qsTr("Cancel")
-            })
-        onButtonClicked: (button, role) => {
-            if (button === MessageDialog.Yes) {
-                root.finishClose();
-            } else {
-                root.restarting = false;
-                updateController.cancelInstall();
-            }
-        }
-    }
-
-    MessageBox {
-        id: restartMessageBox
-
-        title: "Termigator"
-        text: qsTr("The new interface style takes effect after a restart. Restart Termigator now?\n\nThe open tabs are reopened: local shells start afresh, remote sessions connect again.")
-        buttons: MessageDialog.Yes | MessageDialog.No
-        buttonTexts: ({
-                [MessageDialog.Yes]: qsTr("Restart Now"),
-                [MessageDialog.No]: qsTr("Later")
-            })
-        onButtonClicked: (button, role) => {
-            if (button === MessageDialog.Yes) {
-                if (root.preferencesDialog)
-                    root.preferencesDialog.close();
-                root.restart();
-            }
-        }
-    }
-
-    MessageBox {
-        id: warningBox
-
-        title: "Termigator"
-        icon: "warning"
-        buttons: MessageDialog.Ok
-    }
-
-    MessageBox {
-        id: firstRunBox
-
-        title: "Termigator"
-        text: appController.firstRunMessage
-        buttons: MessageDialog.Ok
-        checkBoxText: qsTr("Check for new versions on GitHub (at startup and every few hours)")
-        checked: true
-        // Any way out of the welcome (OK, Esc) stores the choice; then the first check may run.
-        onButtonClicked: {
-            appController.setWindowBool("check_updates", checked);
-            appController.persist();
-            root.updateStatus = JSON.parse(appController.updateStatus());
-            updateTimer.start();
-        }
-    }
-
-    // The update check waits a little: the window and the tabs come first. Then, while the app
-    // runs, a tick every few minutes asks when it is due (update_check::State::due: every few hours,
-    // sooner after a failure, later on GitHub's rate limit). First, how an update started by the
-    // previous run ended.
-    Timer {
-        id: updateTimer
-
-        interval: 3000
-        onTriggered: {
-            root.reportUpdateOutcome();
-            updateBanner.start();
-            periodicUpdateTimer.start();
-        }
-    }
-
-    Timer {
-        id: periodicUpdateTimer
-
-        interval: 5 * 60 * 1000
-        repeat: true
-        onTriggered: updateBanner.start()
-    }
-
-    // Returns what it reported ({result, to, log}), else null.
-    function reportUpdateOutcome() {
-        const found = updateController.takeOutcome();
-        if (found === "")
-            return null;
-        const r = JSON.parse(found);
-        if (r.result === "updated") {
-            notify(qsTr("Termigator was updated to %1.").arg(r.to));
-        } else {
-            warningBox.text = qsTr("The update to Termigator %1 did not complete; this version (%2) is unchanged and your settings are kept.\n\nInstaller log: %3").arg(r.to).arg(appController.version).arg(r.log);
-            warningBox.open();
-        }
-        return r;
-    }
-
-    Component {
-        id: updateDialogComponent
-
-        UpdateDialog {
-            transientParent: root
-            controller: updateController
-            shell: root
-        }
-    }
-
-    MessageBox {
-        id: tipsBox
-
-        title: qsTr("Hosts & favorites")
-        buttons: MessageDialog.Ok
-        text: KeyNames.text("• Double-click a row or press Enter — each entry uses its saved terminal mode (edit the entry to change embedded vs external).\n\n"
-            + "• With focus on the list, press Enter to connect to the selected row.\n\n"
-            + "• Reorder: right-click → Move up / Move down, or Alt+Up / Alt+Down. Duplicate: right-click → Duplicate entry.\n\n"
-            + "• Keyboard (with focus on the list): F2 renames in place, Delete deletes (it asks first), Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste entries and folders, Ctrl+N makes a folder and Ctrl+Shift+N an SSH entry in the selected folder, Space / Left / Right open and close folders, Shift+F10 or the Menu key opens the context menu, Esc cancels a cut.\n\n"
-            + "• Folders: nest them with / in the name (e.g. prod/web). Drag an entry or a folder onto a folder to move it there; drag to empty space for top level. Right-click a folder for New subfolder, Rename, Move folder to… or Delete (which asks where its contents go: the parent folder, another folder, or deleted with it); right-click empty space → New folder. A folder stays when its last entry leaves it. Set a Group when adding/editing an entry, or right-click → Move to folder… Click the arrow to collapse/expand; the state is remembered.\n\n"
-            + "• Ctrl+Shift+H (anywhere) or Ctrl+L / Ctrl+F (in the list) focuses the search; Escape clears it.\n\n"
-            + (Qt.platform.os !== "linux" ? "" : "• Embedded = terminal inside Termigator (PTY). External = your launch.template (e.g. Konsole).\n\n")
-            + "• Filter narrows the list as you type (SSH + favorites).\n\n"
-            + "• Split panes: View → Split right (Ctrl+( ) / Split down (Ctrl+) ) split the focused pane; splits nest, so 2x2 grids and beyond just work. The current tab moves into the new pane (or the pane starts empty). Close pane: Ctrl+Shift+X; a pane whose last tab closes disappears on its own.\n\n"
-            + "• Double-click a terminal tab to rename it.\n\n"
-            + "• SSH DevOps: edit a connection, open the \"Forwarding\" tab for a jump host (-J), -L/-R/-D tunnels, agent/X11, optional remote command and host key checking. Right-click a host or Edit → Copy connection command copies the exact line to the clipboard.\n\n"
-            + "• Quick connect (File menu, Ctrl+Shift+O): connect as user@host[:port] without saving.\n\n"
-            + "• Import MobaXterm sessions (File → Import or + above the list): pick an exported .ini to merge its SSH bookmarks into the host list.\n\n"
-            + "• Session log / broadcast: Session menu or terminal tab bar — log embedded output to a file, broadcast one line to all embedded tabs. All keyboard shortcuts: Settings → Configure Keyboard Shortcuts…")
-    }
-
-    Component {
-        id: shortcutsDialog
-
-        ShortcutsDialog {
-            transientParent: root
-            controller: appController
-            rows: root.shortcuts.rows
-            onClosing: destroy()
-        }
-    }
-
-    // Settings → Configure Termigator… — created on first use: the dialog is the heaviest QML
-    // singleton in the window (six pages, ~75 ms / ~8 MB of startup) and most runs never open it.
-    readonly property var preferencesDialog: prefsLoader.item
-
-    function openPreferences() {
-        if (!prefsLoader.item)
-            prefsLoader.active = true;
-        if (prefsLoader.item)
-            root.preferencesDialog.open();
-    }
-
-    Component {
-        id: preferencesComponent
-
-        PreferencesDialog {
-            shell: root
-            onApplied: {
-                const top = root.controller.windowBool("always_on_top", false);
-                if (((root.flags & Qt.WindowStaysOnTopHint) !== 0) !== top) {
-                    root.flags = top ? (Qt.Window | Qt.WindowStaysOnTopHint) : Qt.Window;
-                    root.show(); // changing the flags hides a window
-                }
-                tray.visible = root.controller.windowBool("tray_icon", true) && tray.available;
-                root.sidebarRight = root.controller.sidebarOnRight();
-                root.controller.persist();
-            }
-        }
-    }
-
-    Loader {
-        id: prefsLoader
-
-        active: false
-        sourceComponent: preferencesComponent
-    }
+    function openPreferences() { return dialogs.openPreferences(); }
 
     // Connection editors; sets openEditor and handles File → Quick connect….
     EditorHost {
@@ -928,67 +618,6 @@ QQC2.ApplicationWindow {
         shell: root
     }
 
-    // On Windows a double click also sends the single click first: wait the double-click interval
-    // so it does not hide the window just before the double click brings it back.
-    Timer {
-        id: trayClickTimer
-
-        interval: Application.styleHints.mouseDoubleClickInterval
-        onTriggered: root.toggleVisible()
-    }
-
-    // Tray icon (window.tray_icon): a click toggles the window, a double click restores it.
-    // The only one: a second start hands over to this process (single_instance), so no duplicate.
-    Platform.SystemTrayIcon {
-        id: tray
-
-        visible: appController.windowBool("tray_icon", true) && available
-        icon.source: appController.trayIconUrl
-        icon.name: appController.trayIconName
-        tooltip: "Termigator"
-        // visible: false — the KDE platform theme maps a menu's `visible` (meant for menu-bar
-        // menus) to showing it, so the default true popped the context menu up at start; on
-        // Wayland a popup with no parent window is refused ("Failed to create grabbing popup").
-        // The tray still exports the menu (DBusMenu) and Plasma shows it on a right click.
-        menu: Platform.Menu {
-            visible: false
-
-            Platform.MenuItem {
-                id: trayShow
-
-                text: qsTr("Show / Restore")
-                enabled: !root.visible || root.visibility === Window.Minimized
-                onTriggered: root.restoreWindow()
-            }
-            Platform.MenuItem {
-                id: trayHide
-
-                text: qsTr("Hide")
-                enabled: root.visible
-                onTriggered: root.hideWindow()
-            }
-            Platform.MenuSeparator {}
-            // Ends everything, like File → Quit: the close question, then shuttingDown().
-            Platform.MenuItem {
-                id: trayQuit
-
-                text: qsTr("Exit")
-                onTriggered: root.requestQuit()
-            }
-        }
-        onActivated: reason => {
-            if (reason === Platform.SystemTrayIcon.DoubleClick) {
-                trayClickTimer.stop();
-                root.restoreWindow();
-            } else if (reason === Platform.SystemTrayIcon.Trigger) {
-                if (root.onWindows)
-                    trayClickTimer.restart();
-                else
-                    root.toggleVisible();
-            }
-        }
-    }
-
     // Smoke-test mode: SmokeCheck.qml (tests/smoke.rs), or an area's check from qml/ given as
     // --smoke-check=<area>/<File>.qml (tests/common/mod.rs).
     Loader {
@@ -1004,51 +633,7 @@ QQC2.ApplicationWindow {
     }
 
     Component.onCompleted: {
-        appActions.populate(menuBar);
-        const a = appActions;
-        a.handle("file.quit", () => root.requestQuit());
-        a.handle("settings.configure", () => root.openPreferences());
-        a.handle("file.open_config_folder", () => {
-            const url = appController.configFolderUrl();
-            if (url.toString() !== "")
-                root.openUrl(url);
-        });
-        a.handle("view.toolbar", checked => {
-            root.toolbarVisible = checked;
-            appController.setWindowBool("toolbar", checked);
-            if (!checked && !root.menubarVisible) {
-                root.menubarVisible = true; // the ☰ goes with the toolbar
-                appController.setWindowBool("menubar", true);
-            }
-            appController.persist();
-        }, () => root.toolbarVisible);
-        a.handle("view.menubar", checked => {
-            root.menubarVisible = checked;
-            appController.setWindowBool("menubar", checked);
-            if (!checked && !root.toolbarVisible) {
-                root.toolbarVisible = true; // for its ☰
-                appController.setWindowBool("toolbar", true);
-            }
-            appController.persist();
-        }, () => menuBar.visible);
-        a.handle("view.sidebar", () => root.sidebarVisible = !root.sidebarVisible, () => root.sidebarVisible);
-        a.handle("view.fullscreen", () => {
-            if (root.visibility === Window.FullScreen)
-                root.showNormal();
-            else
-                root.showFullScreen();
-        }, () => root.visibility === Window.FullScreen);
-        const openShortcuts = () => {
-            if (!root.shortcutsWindow)
-                root.shortcutsWindow = shortcutsDialog.createObject(root);
-            root.shortcutsWindow.show();
-            root.shortcutsWindow.raise();
-        };
-        a.handle("settings.shortcuts", openShortcuts);
-        a.handle("help.host_list_tips", () => tipsBox.open());
-        a.handle("help.check_updates", () => root.updateWindow().checkNow());
-        a.handle("help.about", () => appController.aboutTermigator(qsTr("About Termigator")));
-        a.handle("help.about_qt", () => appController.aboutQt());
+        actionSetup.setup();
 
         // width / height are the inside of the window: on Windows the title bar and the frame come
         // on top, so leave room for them or the title bar ends up above the screen.
@@ -1074,9 +659,38 @@ QQC2.ApplicationWindow {
         else
             visible = true;
         if (appController.firstRunMessage !== "")
-            firstRunBox.open();
+            dialogs.firstRunBox.open();
         else
-            updateTimer.start();
+            updateHost.startTimer();
+    }
+
+    ShellTray {
+        id: trayCtl
+        shell: root
+    }
+
+    ShellDialogs {
+        id: dialogs
+        shell: root
+        updateController: updateController
+        updateTimer: updateHost.updateTimer
+    }
+
+    ShellUpdates {
+        id: updateHost
+        shell: root
+        controller: updateController
+        banner: updateBanner
+    }
+
+    ShellClose {
+        id: closeFlow
+        shell: root
+    }
+
+    ShellActionsSetup {
+        id: actionSetup
+        shell: root
     }
 
     AppPalette {

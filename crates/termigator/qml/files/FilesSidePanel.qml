@@ -117,13 +117,17 @@ Item {
             shell.sideTabBar.currentIndex = 1;
             const json = JSON.stringify(conn);
             session.files.setTarget(json, t.title || helper.entryLabel(json));
+            // The panel's position is per tab (R21): remember what it showed here and go to
+            // this tab's folder (following on: its terminal's, paused/off: what Files showed).
+            session.files.activateTab(t.tabId);
             const cwd = t.session ? t.session.remoteCwd : "";
             if (cwd)
-                panel.followDirectory(cwd);
+                session.files.terminalReported(cwd);
         } else if (isLocalShell(t)) {
             // A local shell: the panel shows this machine's files, following the shell's folder.
             ensurePanel();
             session.files.setTarget("", "");
+            session.files.activateTab(t.tabId);
             panel.localMode = true;
             followLocal();
             shell.sideTabBar.currentIndex = 1; // the shell's files in front, as for SSH
@@ -147,11 +151,12 @@ Item {
         const t = tab;
         if (!panel || !panel.local || !isLocalShell(t))
             return;
+        const files = session.files;
         const dir = t.session.localCwd();
         if (dir === "")
             return;
-        panel.noteTerminalDir(dir);
-        if (panel.followButton.checked && dir !== panel.local.currentDir())
+        files.terminalReported(dir);
+        if (files.followOn && dir !== panel.local.currentDir())
             panel.local.setDir(dir);
     }
 
@@ -191,7 +196,7 @@ Item {
 
         function onRemoteDirectoryChanged(path) {
             if (side.panel)
-                side.panel.followDirectory(path);
+                side.panel.files.terminalReported(path);
         }
     }
 

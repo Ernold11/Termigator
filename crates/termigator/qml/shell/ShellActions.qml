@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
-// The action table (AppController.actionsJson, core/actions.rs) as QQC2 Actions, menus and
+// The action table (AppController.actionsTable, core/actions.rs) as QQC2 Actions, menus and
 // shortcuts: the single source for the menu bar, the toolbar and the window's keys (ADR-11).
 //
 // API for the areas:
@@ -20,14 +20,15 @@ import org.kde.kirigami as Kirigami
 //   fillers[path]             fn(menu): fills a submenu its area owns (Edit/Snippets) in a menu made
 //                             by buildMenu / buildHamburger; the menu bar's own copy stays the area's to fill
 //   keyMap                    {id: [keys]}: the live keys with the user's bindings (AppController
-//                             .shortcutsJson); a new map rebinds the actions in place
+//                             .shortcuts()); a new map rebinds the actions in place
 // Host list, terminal and detached-window keys (contexts hostList / terminal / detachedWindow)
 // are not bound here: the host list, terminal and panes bind them in their own FocusScopes.
 Item {
     id: registry
 
-    required property string tableJson
-    readonly property var table: JSON.parse(tableJson)
+    // The action table: `{menus: [...], menuIcons: {...}, actions: [...]}` as handed out
+    // (AppController.actionsTable; no JSON parsing in QML).
+    required property var table
     property var actions: ({})
     property bool built: false
     property var menus: ({})

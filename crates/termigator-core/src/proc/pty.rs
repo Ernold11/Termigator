@@ -7,8 +7,10 @@
 //! environment of this process is neither read nor changed), except that portable-pty always sets
 //! `SHELL`: from `env` when it names an executable, otherwise from the password database.
 //!
-//! The GUI does terminal I/O on [`Pty::master_fd`] itself (ARCHITECTURE.md §4.1, ADR-3): the bridge
-//! duplicates the fd, so dropping a `Pty` hangs up the child only once the bridge has let go too.
+//! The GUI never does terminal I/O on [`Pty::master_fd`] itself (ARCHITECTURE.md §4.1, ADR-3): a
+//! reader thread reads the pty and feeds the bridge. The fd stays available for the live tests
+//! and the no-Qt spike, which duplicate it (`try_clone_to_owned`); the bridge reads from the
+//! reader's end, so dropping a `Pty` hangs up the child when its master is dropped.
 //!
 //! Signals go only to our own child and never after it was reaped: once [`Pty::try_wait`]
 //! or [`Pty::wait`] has returned a status, the PID may belong to an unrelated process and
@@ -129,6 +131,11 @@ impl Pty {
                 pixel_height: 0,
             })
             .map_err(|e| PtyError::Open(e.into()))?;
+        // Before the child starts, so it never sees the kernel's default termios.
+        let io = platform::PtyIo::open(&*pair.master).map_err(|e| PtyError::Open(e.into()))?;
+        #[cfg(unix)]
+        io.set_utf8_input()
+            .map_err(|e| PtyError::Open(Box::new(e)))?;
 
         // shortcut: portable-pty's CommandBuilder keeps its own unwiped copy of the env until it is
         // dropped below, upgrade if portable-pty ever accepts a zeroizing env.
@@ -148,7 +155,6 @@ impl Pty {
             program,
             source: e.into(),
         })?;
-        let io = platform::PtyIo::open(&*pair.master).map_err(|e| PtyError::Open(e.into()))?;
         Ok(Self {
             master: pair.master,
             io,
@@ -157,8 +163,10 @@ impl Pty {
         })
     }
 
-    /// The master side, for the GUI's notifier. Valid while `self` lives; the bridge dups it.
-    #[cfg(unix)] // Windows feeds the bridge from a reader thread instead (feed mode)
+    /// The master side, for tests and the no-Qt spike (the GUI feeds the bridge by a reader
+    /// thread, it never does I/O here). Valid while `self` lives; duplicate it to keep writing
+    /// past the bridge's own reads.
+    #[cfg(unix)] // Windows has no pty descriptor (ConPTY; the reader reads the streams)
     pub fn master_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.io.as_fd()
     }
@@ -202,14 +210,15 @@ impl Pty {
         Ok((reader, writer))
     }
 
-    /// Sets the window size (TIOCSWINSZ); the child gets SIGWINCH.
-    pub fn resize(&self, size: Size) -> Result<(), PtyError> {
+    /// Sets the window size (TIOCSWINSZ); the child gets SIGWINCH. `pixels` (width, height) is
+    /// what image tools read back (chafa, sixel, kitty); ConPTY ignores it.
+    pub fn resize(&self, size: Size, pixels: (u16, u16)) -> Result<(), PtyError> {
         self.master
             .resize(PtySize {
                 rows: size.rows,
                 cols: size.cols,
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width: pixels.0,
+                pixel_height: pixels.1,
             })
             .map_err(|e| PtyError::Resize(e.into()))
     }
@@ -455,8 +464,22 @@ impl SessionSink {
         self.epoch.elapsed().as_secs_f64()
     }
 
-    /// Processes one chunk of raw output.
-    pub fn feed(&mut self, data: &[u8]) -> Vec<SinkEvent> {
+    /// The sink's monotonic origin (the tap timestamps are measured against it):
+    /// `mono_since` expresses a tap `Instant` on this clock.
+    pub fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
+    /// The sink's monotonic seconds for a timestamp `at` taken at the tap (P3-3): the
+    /// tap's `Instant`, expressed on the sink's own clock.
+    pub fn mono_since(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    /// Processes one chunk of raw output, stamped with the monotonic `mono` the tap
+    /// took when the chunk was sent (P3-3): the asciicast writes it, the log's wall
+    /// clock stays called at format time.
+    pub fn feed_at(&mut self, data: &[u8], mono: f64) -> Vec<SinkEvent> {
         let mut events = Vec::new();
         let text: String = data.iter().map(|&b| char::from(b)).collect();
         if !self.distro_done {
@@ -485,13 +508,18 @@ impl SessionSink {
         {
             self.log = None; // a failed write stops the log
         }
-        let mono = self.mono();
         if let Some((cast, _)) = &mut self.cast
             && cast.output(data, mono).is_err()
         {
             self.cast = None;
         }
         events
+    }
+
+    /// Processes one chunk of raw output, stamped now.
+    pub fn feed(&mut self, data: &[u8]) -> Vec<SinkEvent> {
+        let mono = self.mono();
+        self.feed_at(data, mono)
     }
 
     /// Starts (or restarts) appending to `path`: parent directories are created and the header
@@ -571,9 +599,9 @@ impl SessionSink {
         self.cast.as_ref().map(|(_, p)| p.as_path())
     }
 
-    /// Call when the terminal size changes; recorded only while recording and if it changed.
-    pub fn resized(&mut self, size: Size) {
-        let mono = self.mono();
+    /// Call when the terminal size changes, stamped with the monotonic `mono` the tap
+    /// took when it was sent (P3-3); recorded only while recording and if it changed.
+    pub fn resized_at(&mut self, size: Size, mono: f64) {
         if let Some((cast, _)) = &mut self.cast
             && cast
                 .resize(i64::from(size.cols), i64::from(size.rows), mono)
@@ -581,6 +609,12 @@ impl SessionSink {
         {
             self.cast = None;
         }
+    }
+
+    /// Call when the terminal size changes; recorded only while recording and if it changed.
+    pub fn resized(&mut self, size: Size) {
+        let mono = self.mono();
+        self.resized_at(size, mono)
     }
 
     /// Closes log and recording (session close).

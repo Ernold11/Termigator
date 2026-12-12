@@ -27,6 +27,13 @@
 //!
 //! The sftp batch file is made with `O_EXCL` in the private runtime dir, not in `$TMPDIR`; the
 //! worker reaps the child itself, so a cancelled job reports `Cancelled`, not `-15`.
+//!
+//! When the caller passes a [`Supervised`], the worker reports its lifecycle to the
+//! [`crate::proc::supervisor::Supervisor`]: an early give-up before the process exists becomes
+//! `withdrawn`, the [`Pty`] spawn outcome becomes `spawned` / `spawn_failed`, and the real
+//! `wait` outcome becomes `exited` — reported in every case, exit 0 and a cancelled job alike;
+//! a failed `wait` reports nothing. [`TransferHandle::cancel`] only reports `cancelled`, a
+//! signal rather than an exit, and never `exited`. `start_in_process` is never reported.
 
 use std::{
     collections::BTreeMap,
@@ -49,6 +56,7 @@ use crate::{
     proc::{
         pty::{Pty, Size, Spawn},
         runner::KILL_GRACE,
+        supervisor::{AttemptId, Supervisor},
     },
     remote::transfers::{PTY_COLUMNS, TransferJob, parse_progress, split_updates},
 };
@@ -85,6 +93,8 @@ struct State {
 pub struct TransferHandle {
     shared: Arc<Mutex<State>>,
     events: Receiver<Event>,
+    /// The supervisor tracking this attempt, if the caller passed one ([`Supervised`]).
+    supervised: Option<(Arc<Supervisor>, AttemptId)>,
 }
 
 impl TransferHandle {
@@ -96,11 +106,21 @@ impl TransferHandle {
     /// Stops the job: `SIGTERM` to its process group, `SIGKILL` after [`KILL_GRACE`]. Safe to
     /// call at any time, also before the process exists and after it ended.
     pub fn cancel(&self) {
+        // Report first, then signal: `cancelled` is a signal, not an exit. `exited` is
+        // reported by the worker from its real `wait`, never from here.
+        if let Some((supervisor, attempt)) = &self.supervised {
+            supervisor.cancelled(*attempt);
+        }
         let mut st = lock(&self.shared);
         st.cancelled = true;
         terminate(&self.shared, &st);
     }
 }
+
+/// The supervisor tracking one started attempt ([`crate::proc::supervisor::Supervised`]):
+/// shared with the as-user shell ([`crate::remote::as_user`]), which reports its
+/// lifecycle the same way.
+pub use crate::proc::supervisor::Supervised;
 
 fn lock(shared: &Mutex<State>) -> MutexGuard<'_, State> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
@@ -111,27 +131,36 @@ fn terminate(shared: &Arc<Mutex<State>>, st: &State) {
     let Some(pid) = st.pid else { return };
     platform::group_terminate(pid);
     let shared = Arc::clone(shared);
-    thread::spawn(move || {
-        thread::sleep(KILL_GRACE);
-        if let Some(pid) = lock(&shared).pid {
-            platform::group_kill(pid);
-        }
-    });
+    if let Err(e) = thread::Builder::new()
+        .name("termigator-kill-timer".to_owned())
+        .spawn(move || {
+            thread::sleep(KILL_GRACE);
+            if let Some(pid) = lock(&shared).pid {
+                platform::group_kill(pid);
+            }
+        })
+    {
+        // A thread that cannot start must not leave a TERM un-escalated: kill now (P4-5).
+        eprintln!("termigator: cannot start the kill timer thread: {e}");
+        platform::group_kill(pid);
+    }
 }
 
-/// Runs `job` (its `argv` and `env`) on a worker thread.
-pub fn start(job: TransferJob) -> TransferHandle {
-    spawn_worker(job, None)
+/// Runs `job` (its `argv` and `env`) on a worker thread. `sup`, when given, tracks the attempt
+/// with the caller's [`Supervisor`].
+pub fn start(job: TransferJob, sup: Option<Supervised>) -> TransferHandle {
+    spawn_worker(job, None, sup)
 }
 
 /// Resumes an interrupted download with sftp. `build` gets the path of the (not yet existing)
 /// batch file and returns the sftp argv and the batch text; an `Err` becomes `Failed`. `job`
-/// supplies the environment; its `argv` is ignored.
-pub fn start_resume<F>(job: TransferJob, build: F) -> TransferHandle
+/// supplies the environment; its `argv` is ignored. `sup`, when given, tracks the attempt with
+/// the caller's [`Supervisor`].
+pub fn start_resume<F>(job: TransferJob, sup: Option<Supervised>, build: F) -> TransferHandle
 where
     F: FnOnce(&str) -> Result<ResumePlan, String> + Send + 'static,
 {
-    spawn_worker(job, Some(Box::new(build)))
+    spawn_worker(job, Some(Box::new(build)), sup)
 }
 
 /// Runs `work` on a worker thread instead of a process (the experimental Files shell as another
@@ -160,29 +189,46 @@ where
     if let Err(e) = spawned {
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(failed(e.to_string()));
-        return TransferHandle { shared, events: rx };
+        return TransferHandle {
+            shared,
+            events: rx,
+            supervised: None,
+        };
     }
-    TransferHandle { shared, events: rx }
+    TransferHandle {
+        shared,
+        events: rx,
+        supervised: None,
+    }
 }
 
 type Build = Box<dyn FnOnce(&str) -> Result<ResumePlan, String> + Send>;
 
-fn spawn_worker(job: TransferJob, build: Option<Build>) -> TransferHandle {
+fn spawn_worker(job: TransferJob, build: Option<Build>, sup: Option<Supervised>) -> TransferHandle {
     let shared = Arc::new(Mutex::new(State::default()));
     let (tx, rx) = mpsc::channel();
     let worker_shared = Arc::clone(&shared);
     let worker_tx = tx.clone();
+    let tracked = sup.as_ref().map(|s| (Arc::clone(&s.supervisor), s.attempt));
     let name = format!("transfer-{}", job.id);
     let spawned = thread::Builder::new().name(name).spawn(move || {
-        let last = run(job, build, &worker_shared, &worker_tx);
+        let last = run(job, build, sup, &worker_shared, &worker_tx);
         let _ = worker_tx.send(last);
     });
     if let Err(e) = spawned {
+        // The worker (and its `sup`) never ran: the attempt gave up before any process.
+        if let Some((supervisor, attempt)) = &tracked {
+            supervisor.withdrawn(*attempt);
+        }
         let _ = tx.send(Event::Failed {
             message: e.to_string(),
         });
     }
-    TransferHandle { shared, events: rx }
+    TransferHandle {
+        shared,
+        events: rx,
+        supervised: tracked,
+    }
 }
 
 /// Removes the batch file when dropped.
@@ -200,9 +246,17 @@ fn failed(message: impl Into<String>) -> Event {
     }
 }
 
+/// Reports a give-up before the process exists: the attempt gave up while still `Armed`.
+fn report_withdrawn(sup: &Option<Supervised>) {
+    if let Some(sup) = sup {
+        sup.supervisor.withdrawn(sup.attempt);
+    }
+}
+
 fn run(
     job: TransferJob,
     build: Option<Build>,
+    sup: Option<Supervised>,
     shared: &Arc<Mutex<State>>,
     tx: &Sender<Event>,
 ) -> Event {
@@ -214,18 +268,24 @@ fn run(
     let mut batch_guard = None;
     if let Some(build) = build {
         let Some(dir) = private_runtime_dir(&[]) else {
+            report_withdrawn(&sup);
             return failed("Cannot create a private directory for the sftp batch file.");
         };
         let path = batch_path(&dir, job.id);
         let Some(path_str) = path.to_str() else {
+            report_withdrawn(&sup);
             return failed("The sftp batch file path is not valid UTF-8.");
         };
         let (plan_argv, text) = match build(path_str) {
             Ok(plan) => plan,
-            Err(e) => return failed(e),
+            Err(e) => {
+                report_withdrawn(&sup);
+                return failed(e);
+            }
         };
         let guard = batch_guard.insert(BatchFile(path.clone()));
         if let Err(e) = write_private(&guard.0, &text) {
+            report_withdrawn(&sup);
             return failed(e.to_string());
         }
         argv = plan_argv.into_iter().map(OsString::from).collect();
@@ -250,8 +310,19 @@ fn run(
     let spawned = Pty::spawn(&spec);
     crate::vault::wipe_env(&mut spec.env);
     let mut pty = match spawned {
-        Ok(p) => p,
-        Err(e) => return failed(e.to_string()),
+        Ok(p) => {
+            if let Some(sup) = &sup {
+                sup.supervisor
+                    .spawned(sup.attempt, Some(p.pid()), sup.observed);
+            }
+            p
+        }
+        Err(e) => {
+            if let Some(sup) = &sup {
+                sup.supervisor.spawn_failed(sup.attempt);
+            }
+            return failed(e.to_string());
+        }
     };
     {
         let mut st = lock(shared);
@@ -298,6 +369,17 @@ fn run(
     };
     let status = pty.wait();
     drop(batch_guard);
+    // Report the real end to the supervisor: only from this wait, and in every case —
+    // exit 0, a failure and a cancelled job alike. A failed wait reports nothing.
+    if let Some(sup) = &sup
+        && let Ok(s) = &status
+    {
+        let rc = s
+            .code()
+            .or_else(|| platform::exit_signal(s).map(|n| -n))
+            .unwrap_or(-1);
+        sup.supervisor.exited(sup.attempt, rc);
+    }
     if cancelled {
         return Event::Cancelled;
     }
@@ -349,14 +431,17 @@ impl Output {
         use std::io::Read;
         let (mut reader, input) = pty.take_streams().map_err(std::io::Error::other)?;
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut b = [0u8; 4096];
-            while let Ok(n) = reader.read(&mut b) {
-                if n == 0 || tx.send(b[..n].to_vec()).is_err() {
-                    break;
+        thread::Builder::new()
+            .name("termigator-transfer-output".to_owned())
+            .spawn(move || {
+                let mut b = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut b) {
+                    if n == 0 || tx.send(b[..n].to_vec()).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            })
+            .map_err(std::io::Error::other)?;
         Ok(Self { rx, input })
     }
 
