@@ -243,7 +243,8 @@ if [ "$BUNDLED" = 1 ]; then
   rm -rf target/appimage $P/opt/termigator/.DirIcon $P/opt/termigator/termigator.png $P/opt/termigator/termigator.desktop
   ln -s ../../opt/termigator/AppRun $P/usr/bin/termigator
   # Only the GPU stack (kept out of the bundle) comes from the host; the names are the same on Ubuntu 24.04.
-  DEPENDS="libegl1, libgl1, libgbm1, libdrm2, libfontconfig1, libdbus-1-3, fonts-dejavu-core"
+  # libopengl0: Qt6Gui links libOpenGL.so.0; libgl1 does not pull it in.
+  DEPENDS="libegl1, libgl1, libopengl0, libgbm1, libdrm2, libfontconfig1, libdbus-1-3, fonts-dejavu-core"
   # konsole on a non-KDE distribution would pull in a second, older Qt/KF6 stack.
   RELATIONS="Recommends: openssh-client
 Suggests: konsole"

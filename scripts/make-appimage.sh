@@ -2,7 +2,7 @@
 # Builds Termigator-x86_64.AppImage from the current tree (release build) on a host with Qt 6 + KF6
 # (Arch or Debian/Ubuntu layout). The image carries Qt, KF6, the QML modules, the Breeze style plugin AND glibc, so it
 # runs on distributions with older libraries (Linux Mint, Ubuntu LTS). Not bundled: the GPU stack
-# (EGL / GL / GBM / DRM / Vulkan; libwayland IS bundled: KF6 needs a newer one than Ubuntu 22.04 has), which must come from the host.
+# (EGL / GL / GLES / GLX / OpenGL / GBM / DRM / Vulkan; libwayland IS bundled: KF6 needs a newer one than Ubuntu 22.04 has), which must come from the host.
 #
 #   scripts/make-appimage.sh            -> target/appimage/Termigator-x86_64.AppImage
 #   SKIP_BUILD=1 scripts/make-appimage.sh   reuse target/release/termigator (or $BIN)
@@ -82,9 +82,14 @@ Plugins = lib/qt6/plugins
 Imports = lib/qt6/qml
 Qml2Imports = lib/qt6/qml
 EOF
+# Qt finds qt.conf next to /proc/self/exe: usr/lib when run through the bundled loader (old hosts),
+# usr/bin when the host loader runs the binary directly (newer hosts, AppRun's host-glibc path).
+cp "$LIB/qt.conf" "$APPDIR/usr/bin/qt.conf"
 
 # Shared libraries of the binary and of everything above, transitively, minus the host's GPU stack.
-skip='^(libGL\.|libEGL|libGLX|libGLdispatch|libgbm|libdrm|libvulkan|libnvidia|libcuda)'
+# libOpenGL / libGLESv* belong to glvnd: bundled beside the host's libEGL / libGLdispatch (excluded),
+# a different glvnd version there breaks GL dispatch (no EGL on Wayland, or a crash in glGetString).
+skip='^(libGL\.|libGLESv|libOpenGL|libEGL|libGLX|libGLdispatch|libglapi|libgbm|libdrm|libvulkan|libnvidia|libcuda)'
 say "Collecting libraries"
 find "$APPDIR/usr" -type f \( -name '*.so' -o -name '*.so.*' -o -path '*/bin/termigator' \) -print0 |
     { xargs -0 ldd 2>/dev/null || true; } | awk '/=> \//{print $3}' | sort -u |
@@ -109,6 +114,24 @@ find "$LIB" -maxdepth 1 -type f -print0 | { xargs -0 ldd 2>/dev/null || true; } 
     done
 # Nothing of the host's GPU stack may be in the image.
 if ls "$LIB" | grep -E "$skip" | grep -q .; then die "GPU/Wayland libraries got into the image: $(ls "$LIB" | grep -E "$skip" | tr '\n' ' ')"; fi
+# glibc, libstdc++ and their friends are only there to run on hosts OLDER than the build host (Mint 22.x /
+# Ubuntu 24.04). On a host with a NEWER glibc the bundled copies must not shadow the host's: the host's
+# GPU stack (Mesa/LLVM on Fedora 45 needs GLIBC_2.44, which the bundled glibc 2.43 does not provide) is
+# loaded into this process too. They move to usr/lib/system; AppRun adds it to the search path only when
+# the host glibc is older than the bundled one.
+mkdir -p "$LIB/system"
+# The loader stays in usr/lib: Qt finds qt.conf next to the running executable's directory
+# (the loader's), and that is how the plugins / QML modules are located.
+for f in libc.so.6 libm.so.6 libmvec.so.1 libstdc++.so.6 libgcc_s.so.1 \
+    libpthread.so.0 librt.so.1 libdl.so.2 libutil.so.1 libresolv.so.2 \
+    libnss_files.so.2 libnss_dns.so.2 libnss_compat.so.2 libnss_hesiod.so.2; do
+    [[ -e $LIB/$f ]] && mv "$LIB/$f" "$LIB/system/$f"
+done
+set +o pipefail
+glibc_ver=$(ldd --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+set -o pipefail
+[[ -n $glibc_ver ]] || die "cannot read the bundled glibc version"
+printf '%s\n' "$glibc_ver" >"$LIB/system/GLIBC_VERSION"
 strip --strip-unneeded "$LIB"/*.so* "$APPDIR/usr/bin/termigator" 2>/dev/null || true
 
 # The same look everywhere (applyFixedLook): Breeze colour schemes and the fonts. The Breeze
@@ -148,7 +171,19 @@ cat >"$APPDIR/AppRun" <<'EOF'
 HERE="$(dirname "$(readlink -f "$0")")"
 # The app runs itself again (restart, the ssh password helper) through this script, not the loader.
 export TERMIGATOR_EXE="$HERE/AppRun"
-exec "$HERE/usr/lib/ld-linux-x86-64.so.2" --library-path "$HERE/usr/lib" --argv0 termigator "$HERE/usr/bin/termigator" "$@"
+# Qt/KF6 and glibc are bundled so the app also runs on distributions older than the build host. The
+# bundled glibc / libstdc++ / libm must not shadow a NEWER host one: the host's GPU stack (Mesa/LLVM
+# on Fedora 45, e.g.) is loaded into this process and can need symbols the older bundled glibc lacks.
+# On such a host run the binary directly against the host glibc; otherwise use the bundled loader.
+SYSTEM="$HERE/usr/lib/system"
+bundled_glibc=$(cat "$SYSTEM/GLIBC_VERSION" 2>/dev/null)
+host_glibc=$(ldd --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+if [ -n "$bundled_glibc" ] && [ -n "$host_glibc" ] &&
+    [ "$(printf '%s\n%s\n' "$host_glibc" "$bundled_glibc" | sort -V | head -1)" = "$bundled_glibc" ]; then
+    # Host glibc is newer than or equal to the bundled one: only the bundled Qt/KF6 libs are searched.
+    exec env LD_LIBRARY_PATH="$HERE/usr/lib" "$HERE/usr/bin/termigator" "$@"
+fi
+exec "$HERE/usr/lib/ld-linux-x86-64.so.2" --library-path "$SYSTEM:$HERE/usr/lib" --argv0 termigator "$HERE/usr/bin/termigator" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 [[ -z ${APPDIR_ONLY:-} ]] || { say "AppDir ready: $APPDIR"; exit 0; }

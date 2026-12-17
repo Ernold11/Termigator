@@ -4,7 +4,7 @@
 # `compare -metric AE`. A container has the host libraries of a normal desktop (EGL, Wayland client,
 # fontconfig, D-Bus) installed first, the rest comes from the image.
 #
-#   scripts/test-appimage-distros.sh [name ...]     names: ubuntu22 ubuntu24 fedora41 mint22 mint22.3
+#   scripts/test-appimage-distros.sh [name ...]     names: ubuntu22 ubuntu24 fedora45 mint22 mint22.3
 #
 # Needs podman or docker and target/appimage/Termigator-x86_64.AppImage (scripts/make-appimage.sh).
 # The images are pulled on the first run.
@@ -21,24 +21,24 @@ done
 [[ -n $CONTAINER ]] || { echo "podman or docker required on PATH" >&2; exit 1; }
 mkdir -p "$OUT"
 
-APT='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libegl1 libgl1 libwayland-client0 libwayland-cursor0 libfontconfig1 libdbus-1-3 fonts-dejavu-core >/dev/null'
+APT='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libegl1 libgl1 libopengl0 libwayland-client0 libwayland-cursor0 libfontconfig1 libdbus-1-3 fonts-dejavu-core >/dev/null'
 declare -A IMAGE=(
     [ubuntu22]=docker.io/library/ubuntu:22.04
     [ubuntu24]=docker.io/library/ubuntu:24.04
-    [fedora41]=docker.io/library/fedora:41
+    [fedora45]=registry.fedoraproject.org/fedora:45
     [mint22]=docker.io/linuxmintd/mint22-amd64
     [mint22.3]=docker.io/linuxmintd/mint22.3-amd64
 )
 declare -A PREP=(
     [ubuntu22]=$APT
     [ubuntu24]=$APT
-    [fedora41]='dnf install -y -q mesa-libEGL mesa-libGL libwayland-client libwayland-cursor fontconfig dbus-libs dejavu-sans-fonts >/dev/null'
+    [fedora45]='dnf install -y -q mesa-libEGL mesa-libGL libglvnd-opengl libwayland-client libwayland-cursor fontconfig dbus-libs dejavu-sans-fonts >/dev/null'
     [mint22]=$APT
     [mint22.3]=$APT
 )
 
 names=("$@")
-[[ ${#names[@]} -gt 0 ]] || names=(ubuntu22 ubuntu24 fedora41 mint22 mint22.3)
+[[ ${#names[@]} -gt 0 ]] || names=(ubuntu22 ubuntu24 fedora45 mint22 mint22.3)
 rc=0
 for n in "${names[@]}"; do
     [[ -n ${IMAGE[$n]:-} ]] || { echo "unknown distro $n" >&2; rc=1; continue; }

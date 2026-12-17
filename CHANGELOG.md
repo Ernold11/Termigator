@@ -12,6 +12,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The AppImage (and the bundled .deb) starts on newer distributions** such as Fedora 45. The image
+  no longer carries the build host's `libOpenGL` / `libGLESv2` (glvnd), whose different version next
+  to the host's EGL / GL driver broke GL dispatch, and the bundled glibc / libstdc++ no longer shadows
+  a newer host one (the host's Mesa/LLVM needs `GLIBC_2.44`, which the bundled glibc lacks). On a host
+  with a newer glibc the app now runs against the host glibc; on older ones the bundled copy is used.
 - **Uploads and downloads for a user name with a slash** (a Windows domain user written
   `domain/user`): scp took the target for a local path and the transfer failed with "cp: cannot create
   regular file". The user name now goes to scp and sftp as an option.
