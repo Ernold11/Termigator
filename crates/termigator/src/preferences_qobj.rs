@@ -339,6 +339,10 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
     );
     put("quick_style", json!(configured_style(cfg)));
     put("sidebar_side", json!(sidebar_side(cfg)));
+    put(
+        "sidebar_keep_tab",
+        json!(flag_of(w, "sidebar_keep_tab", false)),
+    );
     put("ui_theme", json!(configured_ui_theme(cfg)));
     put("accent_color", json!(configured_accent(cfg)));
     put(
@@ -579,6 +583,7 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     for name in [
         "tray_icon",
         "show_recent",
+        "sidebar_keep_tab",
         hosttree::REMEMBER_FOLDERS_KEY,
         "host_list_detailed",
         "confirm_close",

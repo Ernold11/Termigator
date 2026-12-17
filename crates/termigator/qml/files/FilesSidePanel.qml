@@ -4,7 +4,8 @@ import Termigator
 // The Files side tab: side-dock switching. An active SSH tab brings the Files tab to the front and
 // points the panel at its connection, a local shell shows this machine's files there; anything
 // else (RDP, no tabs) brings Hosts back. The panel follows the folder the active session reports with OSC 7 (`remoteCwd`). A Files
-// tab is its own browser, so the side panel rests for it.
+// tab is its own browser, so the side panel rests for it. With window.sidebar_keep_tab the panel still
+// follows the active tab, but the side tab in front stays the user's choice.
 Item {
     id: side
 
@@ -105,6 +106,11 @@ Item {
         }
     }
 
+    function showSideTab(index) {
+        if (!shell.sidebarKeepTab)
+            shell.sideTabBar.currentIndex = index;
+    }
+
     // Points the panel at the active tab's connection and shows the matching side tab.
     function update() {
         seenOutput = -1;
@@ -114,7 +120,7 @@ Item {
         const conn = host.connOf(t);
         if (conn !== null) {
             ensurePanel();
-            shell.sideTabBar.currentIndex = 1;
+            showSideTab(1);
             const json = JSON.stringify(conn);
             session.files.setTarget(json, t.title || helper.entryLabel(json));
             // The panel's position is per tab (R21): remember what it showed here and go to
@@ -130,14 +136,14 @@ Item {
             session.files.activateTab(t.tabId);
             panel.localMode = true;
             followLocal();
-            shell.sideTabBar.currentIndex = 1; // the shell's files in front, as for SSH
+            showSideTab(1); // the shell's files in front, as for SSH
         } else {
             if (session)
                 session.files.setTarget("", "");
             // No shell in front (none left, or a Files / RDP tab): this machine's files go too.
             if (panel)
                 panel.localMode = false;
-            shell.sideTabBar.currentIndex = 0;
+            showSideTab(0);
         }
         if (panel && conn !== null)
             panel.localMode = false;

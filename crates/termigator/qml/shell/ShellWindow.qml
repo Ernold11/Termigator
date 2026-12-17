@@ -65,6 +65,7 @@ QQC2.ApplicationWindow {
     readonly property alias side: side
     readonly property alias tools: tools
     readonly property alias sideTabBar: sideTabs
+    readonly property alias sideTabMenu: sideTabMenu
     readonly property alias filesHost: filesHost
     readonly property var panesArea: panesLoader.item
     // The update banner (tests read its version).
@@ -114,6 +115,9 @@ QQC2.ApplicationWindow {
     // window.sidebar_side: the side dock right of the terminals, re-read after every save.
     property bool sidebarRight: appController.sidebarOnRight()
     onSidebarRightChanged: split.placeSide()
+    // window.sidebar_keep_tab: sessions never switch the dock between Hosts and Files
+    // (FilesSidePanel); re-read after every save.
+    property bool sidebarKeepTab: appController.windowBool("sidebar_keep_tab", false)
     // termigator_core::terminal_background, re-read after every save. While the terminals are
     // see-through the window is transparent: everything else paints its own background.
     property var terminalBackground: appController.terminalBackground()
@@ -340,6 +344,26 @@ QQC2.ApplicationWindow {
         }
     }
 
+    // Right click on the Hosts / Files tabs.
+    QQC2.Menu {
+        id: sideTabMenu
+
+        objectName: "sideTabMenu"
+        onAboutToShow: keepTabItem.checked = root.sidebarKeepTab
+
+        QQC2.MenuItem {
+            id: keepTabItem
+
+            checkable: true
+            text: qsTr("Stay on the chosen tab")
+            onTriggered: {
+                root.sidebarKeepTab = checked;
+                appController.setWindowBool("sidebar_keep_tab", checked);
+                appController.persist();
+            }
+        }
+    }
+
     AppController {
         id: appController
     }
@@ -424,10 +448,20 @@ QQC2.ApplicationWindow {
                     QQC2.TabButton {
                         width: sideTabs.width / 2
                         text: qsTr("Hosts")
+
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: sideTabMenu.popup()
+                        }
                     }
                     QQC2.TabButton {
                         width: sideTabs.width / 2
                         text: qsTr("Files")
+
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: sideTabMenu.popup()
+                        }
                     }
                 }
 

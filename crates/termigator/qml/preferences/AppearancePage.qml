@@ -111,6 +111,11 @@ PrefPage {
         ]
         Kirigami.FormData.label: qsTr("Hosts / Files panel:")
     }
+    PrefCheck {
+        key: "sidebar_keep_tab"
+        text: qsTr("Stay on the chosen tab when a session opens")
+        tip: qsTr("Off: an SSH session or a local shell brings Files to the front, other tabs bring Hosts back.\nAlso in the right-click menu of the Hosts and Files tabs.")
+    }
     PrefCombo {
         key: "quick_style"
         // The configured style stays listed even if it is not installed (it then falls back).
