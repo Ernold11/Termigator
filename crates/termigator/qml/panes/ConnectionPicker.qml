@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator
 
 // File → Connect to… (and File → New tab under window.new_tab_picker, issue #6): pick where
 // the tab goes; centred over its parent, the terminal panes. "Local shell" is the first row,
@@ -12,7 +13,7 @@ import org.kde.kirigami as Kirigami
 QQC2.Popup {
     id: picker
 
-    required property var controller // AppController: quickCompletions()
+    required property var controller // AppController: quickCompletions(), quickLabel()
     // fn(text) -> "" once a tab opened, else the error (PanesArea.quickConnect).
     required property var connect
     required property var localShell
@@ -135,17 +136,32 @@ QQC2.Popup {
 
                 required property int index
                 required property var modelData
+                // The label of the host, as its tab and its row in Hosts show it.
+                readonly property var label: modelData.local ? null : picker.controller.quickLabel(modelData.text)
 
                 width: ListView.view.width
                 text: modelData.text
                 icon.name: modelData.local ? "utilities-terminal" : "network-connect"
                 highlighted: ListView.isCurrentItem
                 focusPolicy: Qt.NoFocus
+                Accessible.description: label ? label.name : ""
                 // The picker is its own window, so the main window (and the style's selection
                 // colour) goes inactive: on Windows that is near the background under white text.
                 background: Rectangle {
                     color: row.highlighted ? activePalette.highlight : row.hovered ? Qt.alpha(activePalette.highlight, 0.2) : "transparent"
                     radius: Kirigami.Units.cornerRadius
+
+                    EnvMark {
+                        objectName: "envMark"
+                        environment: ""
+                        // Resolved here: on Windows the popup's window has no controller to ask.
+                        colorHint: row.label ? row.label.color : ""
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 4
+                        height: parent.height - 8
+                        radius: 2
+                    }
                 }
                 onClicked: {
                     rowList.currentIndex = index;

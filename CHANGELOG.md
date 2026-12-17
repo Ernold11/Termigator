@@ -9,6 +9,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - **The SSH editor warns about a user name ssh would refuse** (spaces, control characters, a leading
   "-") under the User field while you type, instead of failing at connect.
+- **The connection picker shows each host's label colour** (Ctrl+Shift+P, and Ctrl+Shift+T where a new tab
+  asks where to connect), the same bar as in Hosts ([#16](https://github.com/Ernold11/Termigator/issues/16)).
 
 ### Changed
 

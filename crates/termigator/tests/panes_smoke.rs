@@ -15,8 +15,12 @@ use termigator as _;
 
 // new_tab_picker: off, as on Linux (Windows defaults to the picker for File → New tab).
 const CONFIG: &str = "window:\n  session_restore: true\n  new_tab_picker: false\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  \
-                      height: 700\n";
-const STRESS_CONFIG: &str = "window:\n  new_tab_picker: false\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n";
+                      height: 700\n\
+                      group_environments:\n  Prod: production\n\
+                      connections:\n- {label: labelled, host: l, group: Prod}\n";
+const STRESS_CONFIG: &str = "window:\n  new_tab_picker: false\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n\
+                             group_environments:\n  Prod: production\n\
+                             connections:\n- {label: labelled, host: l, group: Prod}\n";
 const CHECK: &str = "--smoke-check=panes/PanesSmoke.qml";
 
 /// On Windows the window is fitted to the screen (ShellWindow.qml), and offscreen's default

@@ -11,7 +11,7 @@ use termigator_core::config::model::{
 };
 use termigator_core::credentials::reveal_with_credential;
 use termigator_core::hosts::build_conn_command;
-use termigator_core::hosttree::{entry_label, with_effective_environment};
+use termigator_core::hosttree::entry_label;
 use termigator_core::panes::{Panes, RestoreSource, RestoreTab, TabId, TabRecord, restore};
 use termigator_core::proto::gateway;
 use termigator_core::proto::local_shell::{self, LocalShell};
@@ -25,7 +25,7 @@ use termigator_core::proto::ssh::{
 };
 use termigator_core::shell::quote;
 use termigator_core::vault::{self, Revealed, Secret, VaultError};
-use termigator_core::window::window_bool;
+use termigator_core::window::{quick_entry, window_bool};
 
 /// `shutil.which` with the process's `PATH`.
 pub(super) fn path_which(cmd: &str) -> Option<String> {
@@ -523,23 +523,12 @@ pub enum Quick {
     },
 }
 
-/// Approximates Unicode case folding (as `hosttree` does).
-fn casefold(s: &str) -> String {
-    s.to_lowercase().replace('ß', "ss")
-}
-
 /// Quick connect: a saved entry's name opens that entry, anything else is
 /// `user@host[:port]` for an unsaved SSH session.
 pub fn quick_plan(cfg: &Value, text: &str) -> Quick {
     let target = strip_space(text);
-    if !target.is_empty() {
-        let want = casefold(target);
-        let hit = seq(cfg, "connections")
-            .iter()
-            .find(|c| matches!(c, Value::Map(_)) && casefold(&entry_label(c)) == want);
-        if let Some(c) = hit {
-            return Quick::Entry(with_effective_environment(cfg, c));
-        }
+    if let Some(entry) = quick_entry(cfg, target) {
+        return Quick::Entry(entry);
     }
     let t = match parse_quick_ssh_target(target) {
         Ok(t) if !t.user.is_empty() && !t.host.is_empty() => t,

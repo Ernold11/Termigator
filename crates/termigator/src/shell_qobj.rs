@@ -41,7 +41,7 @@ use termigator_core::vault_config::{Seal, seal_pending};
 use termigator_core::window::{
     THEME_ICON_NAME, TrayIcon, about_html, about_update_html, actions_json_value, choose_tray_icon,
     close_choice_details, close_question, conflicts_json, dialog_size, first_run_message,
-    follow_interval_ms, follow_target, follow_wanted, qt_at_least, quick_completions,
+    follow_interval_ms, follow_target, follow_wanted, qt_at_least, quick_completions, quick_label,
     save_window_state, set_dialog_size, set_window_placement, shortcuts_json_value, window_bool,
     window_int,
 };
@@ -308,6 +308,10 @@ pub mod qobject {
         /// Quick-connect history, then entry labels, without duplicates.
         #[qinvokable]
         fn quick_completions(self: &AppController) -> QStringList;
+
+        /// `{name, color}` of the label the tab opened for quick-connect row `text` gets.
+        #[qinvokable]
+        fn quick_label(self: &AppController, text: &QString) -> QVariant;
 
         /// The quick-connect history, newest first (`termigator_core::quick_history`).
         #[qinvokable]
@@ -944,6 +948,11 @@ impl qobject::AppController {
 
     fn quick_completions(&self) -> QStringList {
         string_list(&self.with_state(|app| quick_completions(&app.cfg)))
+    }
+
+    fn quick_label(&self, text: &QString) -> QVariant {
+        let (name, color) = self.with_state(|app| quick_label(&app.cfg, &text.to_string()));
+        crate::qml_variant::from_json(&json!({ "name": name, "color": color }))
     }
 
     fn quick_history(&self) -> QStringList {

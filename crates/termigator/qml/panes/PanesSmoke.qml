@@ -377,6 +377,14 @@ Item {
             // File → Connect to… asks whatever the setting; centred over the panes, not the window.
             shell.shellActions.actions["file.connect_to"].trigger();
             expect(pick.visible && pick.parent === area, "connect to: picker over the panes");
+            // A saved host's row shows its label's colour (here its folder's, issue #16).
+            for (const [typed, color] of [["labelled", shell.controller.environmentColor("production")], ["u@quick", ""]]) {
+                pick.text = typed;
+                pick.list.forceLayout();
+                const row = pick.list.itemAtIndex(0);
+                const mark = row ? row.background.children.find(i => i.objectName === "envMark") : null;
+                expect(mark && mark.shown === (color !== "") && (color === "" || Qt.colorEqual(mark.envColor, color)), "picker label colour of " + typed);
+            }
             pick.close();
             shell.openConnection(JSON.stringify({
                 "label": "fav",

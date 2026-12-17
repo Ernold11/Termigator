@@ -11,8 +11,9 @@ use serde_json::json;
 
 use crate::actions::{self, Context};
 use crate::config::doc::{Value, set_in};
-use crate::config::model::{section, truthy, value_int};
-use crate::hosttree::entry_label;
+use crate::config::environments;
+use crate::config::model::{section, strip_space, truthy, value_int};
+use crate::hosttree::{casefold, effective_environment, entry_label, with_effective_environment};
 use crate::paths::Paths;
 use crate::quick_history;
 use crate::update_check;
@@ -153,6 +154,32 @@ pub fn quick_completions(cfg: &Value) -> Vec<String> {
         }
     }
     out
+}
+
+/// The saved entry quick connect opens for `text` (the first of that name, case-folded), with the
+/// label it inherits from its folder.
+pub fn quick_entry(cfg: &Value, text: &str) -> Option<Value> {
+    let target = strip_space(text);
+    let Some(Value::Seq(conns)) = cfg.get("connections") else {
+        return None;
+    };
+    if target.is_empty() {
+        return None;
+    }
+    let want = casefold(target);
+    conns
+        .iter()
+        .find(|c| matches!(c, Value::Map(_)) && casefold(&entry_label(c)) == want)
+        .map(|c| with_effective_environment(cfg, c))
+}
+
+/// The label (name, colour) of the tab quick connect opens for `text`; empty when it has none.
+pub fn quick_label(cfg: &Value, text: &str) -> (String, String) {
+    let env = quick_entry(cfg, text).map_or_else(String::new, |e| effective_environment(cfg, &e));
+    (
+        environments::name(cfg, &env),
+        environments::color(cfg, &env),
+    )
 }
 
 pub fn dialog_size(cfg: &Value, name: &str) -> Option<(i32, i32)> {

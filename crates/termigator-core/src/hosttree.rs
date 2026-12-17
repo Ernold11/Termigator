@@ -489,7 +489,7 @@ pub fn sibling_folders(cfg: &Value, parent: &str) -> Vec<String> {
 }
 
 /// Case folding approximated by lowercasing plus `ß` → `ss`.
-fn casefold(s: &str) -> String {
+pub(crate) fn casefold(s: &str) -> String {
     s.to_lowercase().replace('ß', "ss")
 }
 
