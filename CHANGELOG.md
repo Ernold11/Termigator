@@ -15,6 +15,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **Cutting many hosts (Ctrl+X) no longer slows the list down** when there are thousands of them.
 - **Quick connect never offers a host under a name that opens another one** (a host named like another host's
   "name — folder").
+- **A saved tunnel without an SSH host** says so instead of starting through a host that has no name.
 - **Renaming a host is fast with thousands of hosts**; with 10 000 it froze the window for seconds.
 
 ## [0.11.0] - 2026-12-17

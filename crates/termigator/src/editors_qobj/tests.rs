@@ -204,24 +204,73 @@ fn qml_editor_collect_sends_the_prepared_form() {
     }
 }
 
+/// The field literals of the `for (key, field…) in [(…), …]` tables in `src`: the tuple slot
+/// named `field` in the loop header, read through `fs(form, field)` / `ft(form, field)` etc.
+fn table_reads(src: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut from = 0;
+    while let Some(pos) = src[from..].find("for (") {
+        let open = from + pos + "for ".len();
+        let Some(close_rel) = src[open..].find(')') else {
+            break;
+        };
+        let close = open + close_rel;
+        let vars: Vec<&str> = src[open + 1..close].split(',').map(str::trim).collect();
+        let Some(field) = vars.iter().position(|v| *v == "field") else {
+            from = close + 1;
+            continue;
+        };
+        let after = &src[close + 1..];
+        let Some(in_rel) = after.find("in [") else {
+            from = close + 1;
+            continue;
+        };
+        let list_open = close + 1 + in_rel + "in ".len();
+        let Some(list_close_rel) = src[list_open..].find(']') else {
+            break;
+        };
+        let list_close = list_open + list_close_rel;
+        let body = &src[list_open + 1..list_close];
+        let mut bfrom = 0;
+        while let Some(topen_rel) = body[bfrom..].find('(') {
+            let topen = bfrom + topen_rel;
+            let Some(tclose_rel) = body[topen + 1..].find(')') else {
+                break;
+            };
+            let tclose = topen + 1 + tclose_rel;
+            let parts: Vec<&str> = body[topen + 1..tclose].split(',').map(str::trim).collect();
+            if let Some(part) = parts.get(field)
+                && part.starts_with('"')
+                && part.ends_with('"')
+                && part.len() >= 2
+            {
+                out.insert(part[1..part.len() - 1].to_owned());
+            }
+            bfrom = tclose + 1;
+        }
+        from = list_close + 1;
+    }
+    out
+}
+
 #[test]
 fn qml_editor_collect_keys_are_read_by_build() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../termigator-core/src/hosts/editor.rs");
     let source =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
-    // `R`: the literals next to a form read in `editor.rs`. Only the reader half counts —
-    // `fs` / `fb` / `fi` and everything after them (`build` and its helpers). `prepare` above
-    // has key literals of its own, and keeping them in would make a renamed read in `build`
-    // invisible. The needles cover `fs(form, "key")`, `form.get("key")` and the fields of the
-    // `for (key, field) in […]` tables (`("data_bits", "dataBits")`,
-    // `("quality", "vnc_quality")`). R is an over-approximation: the `, "` and `("` needles
-    // also pick up array entries and `format!` patterns, and the whole reader half is summed
-    // over every kind.
+    // `R`: the keys read from the form in `editor.rs`. Only the reader half counts —
+    // `fs` / `fb` / `fi` / `ft` and everything after them (`build` and its helpers). `prepare`
+    // above has key literals of its own, and keeping them in would make a renamed read in
+    // `build` invisible. The needles cover calls with `form` (`fs(form, "key")` and the other
+    // helpers), `form.get("key")` and the field slot of the `for (key, field) in […]` tables
+    // (`("data_bits", "dataBits", "8")`, `("quality", "vnc_quality")`).
     let at = source
         .find("fn fs(form: &J, key: &str)")
         .unwrap_or_else(|| panic!("{}: no `fn fs(`", path.display()));
-    let reads = quoted_after(&source[at..], &["(form, \"", "form.get(\"", ", \"", "(\""]);
+    let reader = &source[at..];
+    let mut reads = quoted_after(reader, &["(form, \"", "form.get(\""]);
+    reads.extend(table_reads(reader));
 
     let sent: BTreeSet<String> = DIALOGS
         .iter()

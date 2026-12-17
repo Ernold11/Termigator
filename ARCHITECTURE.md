@@ -565,8 +565,8 @@ What the architecture still owes, roughly in order; none of it changes behaviour
 - Rust/QML contracts: checked field by field in both directions for the payloads listed in §10; a
   payload read through an alias or a helper function is outside what the text-based check sees.
 - Size: the shell window's QObject is still over 1000 lines; the terminal, Files and transfers
-  adapters are split into submodules (main file under 500 lines, each part under 600), and the four
-  largest QML views into components (each under 700 lines).
+  adapters are split into submodules (main file under 500 lines, each part under 600), and the
+  shell window, hosts panel, panes area and Files panel QML views are split into components.
 - Process-global state left in the binary (`AppState` holds the rest, including the restart flag and the
   armed and verified installer that `run()` takes from it after the event loop): the
   window-transparency flag read before QML loads (`lib.rs`), the hand-over cell `APP` (thread-local in

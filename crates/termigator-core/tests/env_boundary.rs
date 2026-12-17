@@ -1,12 +1,13 @@
 //! The environment boundary (F-e): core reads the process environment only through
 //! `crate::platform` (or `paths::ProcessEnv`), so that tests, the golden checks and the app can
 //! inject values instead of depending on the machine's own. This guard walks the sources and
-//! fails on every `env::var`/`env::vars` call outside that boundary.
+//! fails on every `env::var`/`env::vars` use (with or without a call's parentheses) outside
+//! that boundary.
 
 use std::path::{Component, Path};
 
 /// What a read of the environment looks like in core.
-const PATTERNS: [&str; 4] = ["env::var(", "env::var_os(", "env::vars_os(", "env::vars("];
+const PATTERNS: [&str; 4] = ["env::var", "env::var_os", "env::vars", "env::vars_os"];
 
 /// The only places allowed to touch the process environment.
 fn is_boundary(rel: &Path) -> bool {

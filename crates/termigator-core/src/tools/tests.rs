@@ -143,6 +143,26 @@ fn resolving_needs_an_ssh_entry_and_asks_for_a_locked_vault() {
 }
 
 #[test]
+fn a_tunnel_without_via_does_not_start_through_an_unlabelled_host() {
+    let c = cfg(
+        "connections:\n- {host: jump.example, user: j}\ntunnels:\n- {name: t, forwards: ['L 1:h:2']}\n",
+    );
+    let tunnel = tunnel_value(&saved_tunnels(&c)[0]);
+    match resolve_tunnel(&c, &tunnel, None) {
+        Err(Resolve::Failed(e)) => {
+            assert!(e.starts_with("SSH entry '' not found"), "{e}")
+        }
+        _ => panic!("resolved without via"),
+    }
+    let mut runs = Runs::default();
+    assert!(matches!(
+        runs.start_saved(&c, "t", None, SETTLE),
+        StartOutcome::Failed
+    ));
+    assert!(runs.state("t").1.starts_with("SSH entry '' not found"));
+}
+
+#[test]
 fn starting_a_saved_tunnel_fails_locks_or_skips_a_live_one() {
     // An unknown tunnel is marked failed with the resolver's text.
     let empty = cfg("tunnels: []\n");

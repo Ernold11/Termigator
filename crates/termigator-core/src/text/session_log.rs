@@ -99,7 +99,7 @@ pub fn render_log_path_with_home(
 /// The automatic session log path of a launch: `None` unless the launch section turns it on
 /// (`session_log_auto`) and the tab has a connection. An empty template falls back to
 /// [`DEFAULT_TEMPLATE`]; the label is the tab title and the host/user come from `conn`.
-/// The home directory is explicit (`None`: leave `~` alone); core never reads the environment.
+/// The home directory is explicit (`None`: leave `~` alone); this function reads no environment.
 pub fn auto_log_path_with_home(
     launch_opts: &Value,
     conn: Option<&Value>,

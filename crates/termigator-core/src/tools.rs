@@ -25,6 +25,7 @@ use crate::proto::ssh::{Env, ssh_password_env};
 use crate::proto::tunnels::{
     Tunnel as SavedTunnel, forwards_summary, normalize_tunnels, parse_forwards, tunnel_argv,
 };
+use crate::proto::vnc::text_stripped;
 use crate::text::snippets::{SnippetConn, normalize_snippets};
 use crate::vault::{self, Secret};
 
@@ -175,8 +176,14 @@ fn resolve_tunnel(cfg: &Value, tunnel: &Value, key: Option<&Secret>) -> Result<R
         _ => Vec::new(),
     };
     let creds = list("credentials");
-    let via =
-        find_gateway(&list("connections"), tunnel.get("via")).map(|v| apply_credential(v, &creds));
+    let conns = list("connections");
+    let via_label = tunnel.get("via");
+    let via = if text_stripped(via_label).is_empty() {
+        None
+    } else {
+        find_gateway(&conns, via_label)
+    }
+    .map(|v| apply_credential(v, &creds));
     let argv = tunnel_argv(tunnel, via.as_ref(), section(cfg, "launch"), &Env::system())
         .map_err(Resolve::Failed)?;
     let Some(via) = via else {
