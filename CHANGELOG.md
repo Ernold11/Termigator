@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Files: Delete, Rename and Permissions act on the entry the dialog named**, also when the list was read again
+  while the dialog was open (an upload ended, the terminal's folder was followed). Before, another file of the
+  list could be deleted. The same for downloads and uploads that ask first.
 - **Renaming a host that has no name of its own** (only possible in a hand-written `config.yaml` or a nameless
   MobaXterm session) no longer makes it the SSH gateway of every entry without one. Since 0.3.0.
 - **Renaming a host keeps the tunnels that go through it**, and renaming it in the edit window also keeps the

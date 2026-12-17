@@ -140,15 +140,16 @@ Item {
         id: savePicker
 
         property int row: -1
+        property var download: null
 
         fileMode: FileDialog.SaveFile
-        onAccepted: dialogs.panel.files.downloadEntry(row, dialogs.panel.urlToPath(selectedFile))
+        onAccepted: savePicker.download(dialogs.panel.urlToPath(selectedFile))
     }
 
     FolderDialog {
         id: folderPicker
 
-        property var rows: []
+        property var download: null
         property string mode: "download"
 
         onAccepted: {
@@ -156,7 +157,7 @@ Item {
             if (folderPicker.mode === "upload")
                 dialogs.panel.uploadPaths([dir], -1);
             else
-                dialogs.panel.downloadInto(folderPicker.rows, dir);
+                folderPicker.download(dir);
         }
     }
 

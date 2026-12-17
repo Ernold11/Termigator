@@ -404,7 +404,11 @@ impl PanelState {
         Ok(self
             .entries
             .iter()
-            .filter(|e| payload.entries.iter().any(|p| p.name == e.name))
+            .filter(|e| {
+                // A folder that took a file's name is not what was asked about.
+                let same = |p: &DragEntry| p.name == e.name && p.is_dir == e.is_dir;
+                payload.entries.iter().any(same)
+            })
             .cloned()
             .collect())
     }

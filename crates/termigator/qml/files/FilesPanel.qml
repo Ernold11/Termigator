@@ -94,6 +94,23 @@ FocusScope {
         askBox.open();
     }
 
+    // Row numbers do not outlive a dialog: an upload that ends or the followed folder lists again
+    // under it. Returns a function that calls `act` with where these entries of `core` are by then;
+    // in another folder, or with one of them gone, it does nothing and says so.
+    function held(core, rows, act) {
+        const payload = core.dragPayload(rowsJson(rows));
+        const asked = JSON.parse(payload).entries.length;
+        return (...answer) => {
+            if (asked === 0)
+                return;
+            const now = JSON.parse(core.dropRows(payload));
+            if (now.error || now.rows.length !== asked)
+                inform(qsTr("The folder changed in the meantime. Nothing was done; please try again."));
+            else
+                act(now.rows, ...answer);
+        };
+    }
+
     // The name-clash question: Overwrite (Yes), Skip (No), Cancel = do nothing. `go(skipClashes)`.
     function resolveClashes(question, go) {
         if (question === "") {
@@ -170,6 +187,7 @@ FocusScope {
             return;
         const name = remote.info(row).name;
         saveDialog.row = row;
+        saveDialog.download = held(files, [row], (now, path) => files.downloadEntry(now[0], path));
         saveDialog.title = qsTr("Download %1").arg(name);
         saveDialog.currentFile = pathToUrl(helper.homeDir() + "/" + name);
         saveDialog.open();
@@ -179,7 +197,7 @@ FocusScope {
     function downloadMany(rows) {
         if (!files.hasTarget || rows.length === 0)
             return;
-        dialogs.folderDialog.rows = rows;
+        dialogs.folderDialog.download = held(files, rows, (now, dir) => downloadInto(now, dir));
         dialogs.folderDialog.title = qsTr("Download %1 item(s) to folder").arg(rows.length);
         dialogs.folderDialog.currentFolder = pathToUrl(helper.homeDir());
         dialogs.folderDialog.mode = "download";
@@ -188,7 +206,7 @@ FocusScope {
 
     function downloadInto(rows, target) {
         const json = rowsJson(rows);
-        resolveClashes(files.downloadClashes(json, target), skip => files.downloadInto(json, target, skip));
+        resolveClashes(files.downloadClashes(json, target), held(files, rows, (now, skip) => files.downloadInto(rowsJson(now), target, skip)));
     }
 
     function uploadFiles() {
@@ -223,7 +241,9 @@ FocusScope {
         if (paths.length === 0)
             return;
         const json = JSON.stringify(paths);
-        resolveClashes(files.uploadClashes(json, row), skip => files.uploadPaths(json, row, skip));
+        const into = row >= 0 && remote.info(row).kind === "entry";
+        const go = into ? held(files, [row], (now, skip) => files.uploadPaths(json, now[0], skip)) : skip => files.uploadPaths(json, row, skip);
+        resolveClashes(files.uploadClashes(json, row), go);
     }
 
     // The name prompt of the local pane's menu (New folder, Rename).
@@ -245,7 +265,7 @@ FocusScope {
         if (!files.hasTarget || files.busy)
             return;
         const name = remote.info(row).name;
-        prompt.ask(qsTr("Rename"), qsTr("New name:"), name, null, 0, text => files.rename(row, text));
+        prompt.ask(qsTr("Rename"), qsTr("New name:"), name, null, 0, held(files, [row], (now, text) => files.rename(now[0], text)));
     }
 
     function renameSelected() {
@@ -268,7 +288,7 @@ FocusScope {
         if (!files.hasTarget || files.busy || rows.length === 0)
             return;
         const json = rowsJson(rows);
-        confirm(files.deleteQuestion(json), qsTr("Delete"), () => files.deleteRows(json));
+        confirm(files.deleteQuestion(json), qsTr("Delete"), held(files, rows, now => files.deleteRows(rowsJson(now))));
     }
 
     function deleteSelected() {
@@ -292,7 +312,7 @@ FocusScope {
             return;
         const json = rowsJson(rows);
         const i = JSON.parse(files.permissionsInfo(json));
-        permissionsDialog.ask(i.what, i.mode, i.anyDir, (mode, recursive) => files.chmod(json, mode, recursive));
+        permissionsDialog.ask(i.what, i.mode, i.anyDir, held(files, rows, (now, mode, recursive) => files.chmod(rowsJson(now), mode, recursive)));
     }
 
     // Remote rows dropped on the local pane — only if they still belong to the host and folder

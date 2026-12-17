@@ -655,13 +655,36 @@ Item {
                 expect(panel.askBox.buttons === (MessageDialog.Yes | MessageDialog.No), "delete buttons");
                 panel.askBox.buttonClicked(MessageDialog.No, MessageDialog.NoRole);
                 panel.askBox.close();
-                files.deleteRows(rows("renamed"));
+                // A new entry moves the rows under the open question: the answer is about the name.
+                panel.deleteRows([rowOf("renamed")]);
+                held.askedRow = rowOf("renamed");
+                files.mkdir("0first");
+            }
+        },
+        {
+            "name": "rows moved under the question",
+            "fn": () => {
+                if (rowOf("0first") < 0 || files.busy || !panel.askBox.visible)
+                    return false;
+                expect(rowOf("renamed") !== held.askedRow, "the rows did not move");
+                panel.askBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+                panel.askBox.close();
+                held.before = files.rowCount(files.index(-1, -1));
+            }
+        },
+        {
+            "name": "the asked one deleted",
+            "fn": () => {
+                if (files.busy || files.rowCount(files.index(-1, -1)) === held.before)
+                    return false;
+                expect(rowOf("renamed") < 0 && rowOf("0first") >= 0, "another entry was deleted");
+                files.deleteRows(rows("0first"));
             }
         },
         {
             "name": "deleted",
             "fn": () => {
-                if (rowOf("renamed") >= 0)
+                if (rowOf("0first") >= 0)
                     return false;
                 // chmod through the dialog's numbers.
                 files.chmod(rows("up1.txt"), 384, false);
