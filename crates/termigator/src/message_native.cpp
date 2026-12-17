@@ -271,7 +271,7 @@ void NativeMessageBox::open()
                                                              : QString();
     QPixmap pm(QStringLiteral(":/qt/qml/Termigator/qml/assets/status/croc-%1.png").arg(croc));
     if (!croc.isEmpty() && !pm.isNull()) {
-        const int side = qMax(96, box->style()->pixelMetric(QStyle::PM_MessageBoxIconSize, nullptr, box));
+        const int side = qMax(64, box->style()->pixelMetric(QStyle::PM_MessageBoxIconSize, nullptr, box));
         pm.setDevicePixelRatio(qreal(pm.width()) / side);
         box->setIconPixmap(pm);
     }
@@ -287,6 +287,12 @@ void NativeMessageBox::open()
         const int which = it.key().toInt(&ok);
         if (QAbstractButton *b = ok ? box->button(QMessageBox::StandardButton(which)) : nullptr)
             b->setText(it.value().toString());
+    }
+    // Own texts come without icons; a lone icon on the standard Cancel would stand out.
+    if (!m_buttonTexts.isEmpty()) {
+        const auto all = box->buttons();
+        for (QAbstractButton *b : all)
+            b->setIcon(QIcon());
     }
     if (m_defaultButton != 0) {
         if (auto *b = qobject_cast<QPushButton *>(box->button(QMessageBox::StandardButton(m_defaultButton))))

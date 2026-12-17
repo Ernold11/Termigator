@@ -208,7 +208,7 @@ QQC2.ApplicationWindow {
 
     // The one way in for a close request on the window (onClosing): ShellClose.requestClose().
     function requestClose() { return closeFlow.requestClose(); }
-    // The close dialog's "Remember my choice": window.close_action, saved at once.
+    // The close dialog's "Don't ask again": window.close_action, saved at once.
     function rememberCloseAction(action) { return closeFlow.rememberCloseAction(action); }
     // Hidden in the tray: sessions, transfers, tunnels and the tabs' layout stay as they are.
     function hideToTray() { return closeFlow.hideToTray(); }

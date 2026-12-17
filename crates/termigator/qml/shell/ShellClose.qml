@@ -85,7 +85,7 @@ Item {
         }
     }
 
-    // The close dialog's "Remember my choice": window.close_action, saved at once.
+    // The close dialog's "Don't ask again": window.close_action, saved at once.
     function rememberCloseAction(action) {
         shell.controller.setCloseAction(action);
         shell.controller.persist();

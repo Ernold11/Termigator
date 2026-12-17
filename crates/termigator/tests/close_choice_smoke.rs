@@ -30,7 +30,7 @@ fn the_close_dialog_asks_remembers_and_settings_reset_it() {
         SHELL,
         &["--smoke-check=shell/CloseChoiceCheck.qml"],
     );
-    // Exit with "Remember my choice": shut down once, the choice stored on disk.
+    // Exit with "Don't ask again": shut down once, the choice stored on disk.
     assert_eq!(
         log.matches("termigator close: shutting down").count(),
         1,

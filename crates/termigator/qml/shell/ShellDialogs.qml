@@ -66,7 +66,7 @@ Item {
         id: closeChoiceBox
 
         title: qsTr("Close Termigator?")
-        text: qsTr("Hide Termigator in the system tray, or exit?")
+        text: qsTr("In the system tray Termigator stays ready to open again.")
         icon: "question"
         buttons: MessageDialog.Ok | MessageDialog.Close | MessageDialog.Cancel
         buttonTexts: ({
@@ -74,7 +74,7 @@ Item {
                 [MessageDialog.Close]: qsTr("Exit")
             })
         defaultButton: MessageDialog.Ok
-        checkBoxText: qsTr("Remember my choice (don't ask again)")
+        checkBoxText: qsTr("Don't ask again (change it in Settings)")
         onButtonClicked: (button, role) => {
             if (button === MessageDialog.Ok) {
                 if (checked)

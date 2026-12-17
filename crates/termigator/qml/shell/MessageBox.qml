@@ -135,8 +135,8 @@ QtObject {
                     source: box.crocSource()
                     sourceSize.width: 192
                     sourceSize.height: 192
-                    Layout.preferredWidth: 96
-                    Layout.preferredHeight: 96
+                    Layout.preferredWidth: 64
+                    Layout.preferredHeight: 64
                     Layout.alignment: Qt.AlignTop
                     smooth: true
                 }

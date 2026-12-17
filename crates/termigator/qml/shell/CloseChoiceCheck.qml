@@ -5,7 +5,7 @@ import QtQuick.Window
 // Smoke-only check (tests/close_choice_smoke.rs) of the close button's choice (window.close_action)
 // with the real system dialog. Offscreen has no tray, so trayReady is set by hand. Modes:
 //   (none)                 ask: the dialog, a repeated close, Cancel / Esc, Hide in Tray with
-//                          and without "Remember my choice", Settings back to "Always ask", then
+//                          and without "Don't ask again", Settings back to "Always ask", then
 //                          Exit remembered (quits)
 //   --close-remembered     the stored choice of an earlier run: no dialog
 //   --close-session-end    logout with the window hidden in the tray: the shutdown still runs
@@ -97,14 +97,14 @@ Item {
             box = expectDialog("close in ask mode");
             expect(shell.visible && !quitting, "closed before an answer");
             expect(shell.closeChoiceBox.title === "Close Termigator?", "title " + shell.closeChoiceBox.title);
-            expect(box.text === "Hide Termigator in the system tray, or exit?", box.text);
+            expect(box.text === "In the system tray Termigator stays ready to open again.", box.text);
             expect(box.informativeText.startsWith("1 embedded session(s) are still running"), "what exit ends: " + box.informativeText);
             expect(box.buttonText(MessageDialog.Ok) === "Hide in Tray", "ok text " + box.buttonText(MessageDialog.Ok));
             expect(box.buttonText(MessageDialog.Close) === "Exit", "close text " + box.buttonText(MessageDialog.Close));
             expect(box.buttonText(MessageDialog.Cancel) !== "", "no Cancel");
             // Enter keeps everything running: never Exit by accident.
             expect(box.shownDefaultButton() === MessageDialog.Ok, "default button " + box.shownDefaultButton());
-            expect(box.checkBoxText === "Remember my choice (don't ask again)" && !box.checked, "check box");
+            expect(box.checkBoxText === "Don't ask again (change it in Settings)" && !box.checked, "check box");
             // 11. Another close request (the X again, Alt+F4) while it is open: the same dialog.
             shell.close();
             shell.close();
@@ -132,7 +132,7 @@ Item {
             expect(shell.visible && trayIcons() === 1, "back from the tray: visible " + shell.visible + ", icons " + trayIcons());
             shell.close();
         },
-        // 5. Remember my choice + Hide in Tray.
+        // 5. Don't ask again + Hide in Tray.
         () => {
             box = expectDialog("close after the tray");
             expect(!box.checked, "Remember left ticked from before");
@@ -169,7 +169,7 @@ Item {
             expect(shell.controller.closeAction() === "ask", "settings stored " + shell.controller.closeAction());
             shell.close();
         },
-        // 6. Remember my choice + Exit: quits (shuttingDown prints the stored choice).
+        // 6. Don't ask again + Exit: quits (shuttingDown prints the stored choice).
         () => {
             box = expectDialog("close after Settings");
             box.checked = true;

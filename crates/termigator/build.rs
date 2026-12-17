@@ -220,7 +220,7 @@ fn main() {
                             QResourceFile::new("../../assets/termigator-croc-chomp.gif")
                                 .alias("qml/assets/termigator-croc-chomp.gif"),
                         )
-                        // Status crocodiles (192 px, shown at 96): connection tests, message boxes.
+                        // Status crocodiles (192 px, shown at 96 and 64): connection tests, message boxes.
                         .file(
                             QResourceFile::new("../../assets/status/croc-ok.png")
                                 .alias("qml/assets/status/croc-ok.png"),

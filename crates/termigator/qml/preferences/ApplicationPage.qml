@@ -82,7 +82,7 @@ PrefPage {
         tip: qsTr("Passwords are never stored for this — saved / encrypted entries are reused.")
     }
 
-    // window.close_action (termigator_core::close_action); also what "Remember my choice" in the
+    // window.close_action (termigator_core::close_action); also what "Don't ask again" in the
     // close dialog sets, so "Always ask" brings that dialog back.
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
