@@ -443,13 +443,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn control_path_tells_no_answer_from_no_control_path() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("termigator-ssh-g-{}", std::process::id()));
         let stub = |body: &str| {
             std::fs::create_dir_all(&dir).expect("stub dir");
             let ssh = dir.join("ssh");
-            std::fs::write(&ssh, format!("#!/bin/sh\n{body}\n")).expect("stub ssh");
-            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            // A child makes the executable: a sibling test's fork must not hold it open for
+            // writing (ETXTBSY), as in tests/live/mod.rs.
+            let plain = dir.join("ssh.txt");
+            std::fs::write(&plain, format!("#!/bin/sh\n{body}\n")).expect("stub ssh");
+            let made = std::process::Command::new("install")
+                .args(["-m", "755"])
+                .args([&plain, &ssh])
+                .status()
+                .expect("run install");
+            assert!(made.success(), "install {ssh:?}: {made}");
             let mut path = OsString::from(&dir);
             path.push(":");
             path.push(crate::platform::env_var_os("PATH").unwrap_or_default());

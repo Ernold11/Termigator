@@ -358,9 +358,14 @@ fn kind_of_a_custom_path() {
     });
 }
 
+/// Writing an executable and forking in a sibling test can give ETXTBSY; run one of these at a time.
+#[cfg(unix)]
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(unix)]
 #[test]
 fn probe_times_out() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Review Focus 3: a viewer that opens a window instead of printing its version.
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("tg-vnc-probe-{}", std::process::id()));
@@ -377,6 +382,7 @@ fn probe_times_out() {
 #[cfg(unix)]
 #[test]
 fn probe_reads_stderr() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("tg-vnc-banner-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
