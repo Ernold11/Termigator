@@ -434,6 +434,7 @@ pub fn report_json(r: &ProbeReport) -> String {
         })
         .collect();
     json!({
+        "ok": r.ok,
         "headline": format!("{}  {}", if r.ok { "✔" } else { "✘" }, r.summary),
         "note": r.via_note,
         "steps": steps,

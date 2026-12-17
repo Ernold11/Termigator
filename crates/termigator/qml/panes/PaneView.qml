@@ -401,14 +401,16 @@ FocusScope {
         visible: view.tabIds.length === 0
 
         // A short pane drops the logo, then the hint, so its buttons stay inside it (issue #7).
-        // The logo plays its chomp GIF once at start (main pane) and on hover or click, then rests as the SVG.
+        // The logo plays its chomp GIF once at start (main pane) and on hover or click, then rests as the PNG.
         Item {
             id: logo
 
-            visible: view.height >= 96 + placeholder.hintRoom + buttons.implicitHeight + 3 * placeholder.spacing
+            readonly property int side: 112
+
+            visible: view.height >= side + placeholder.hintRoom + buttons.implicitHeight + 3 * placeholder.spacing
             Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: 96
-            Layout.preferredHeight: 96
+            Layout.preferredWidth: side
+            Layout.preferredHeight: side
 
             function chomp() {
                 if (Kirigami.Units.longDuration <= 0 || chompGif.playing)
@@ -439,11 +441,10 @@ FocusScope {
             Image {
                 anchors.fill: parent
                 visible: !chompGif.playing
-                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg"
-                sourceSize.width: 96
-                sourceSize.height: 96
+                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-croc.png"
                 fillMode: Image.PreserveAspectFit
                 smooth: true
+                mipmap: true
             }
             AnimatedImage {
                 id: chompGif
@@ -453,7 +454,7 @@ FocusScope {
                 anchors.fill: parent
                 visible: playing
                 playing: false
-                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-chomp-icon-192.gif"
+                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-croc-chomp.gif"
                 fillMode: Image.PreserveAspectFit
                 smooth: true
                 mipmap: true

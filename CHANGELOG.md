@@ -10,6 +10,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **The SSH editor warns about a user name ssh would refuse** (spaces, control characters, a leading
   "-") under the User field while you type, instead of failing at connect.
 
+### Changed
+
+- **A new crocodile.** The connection test shows it with a question mark while probing, then with a tick
+  or a cross; questions (closing a tab, deleting a tunnel…) have it instead of the theme's icon. The app
+  icon and the logo are drawn in the same style, and the one in an empty pane is a little larger.
+
 ### Fixed
 
 - **The AppImage (and the bundled .deb) starts on newer distributions** such as Fedora 45. The image

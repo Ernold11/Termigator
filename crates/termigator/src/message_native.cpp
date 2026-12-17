@@ -20,6 +20,8 @@
 
 #include <QtCore/QLoggingCategory>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QPixmap>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QApplication>
 #include <QtGui/QWindow>
 #include <QtQuick/QQuickItem>
@@ -263,6 +265,16 @@ void NativeMessageBox::open()
     auto *box = new QMessageBox;
     m_box = box;
     box->setIcon(iconFor(m_icon));
+    // The status crocodile instead of the theme's question / error icon, at least as big as the theme's.
+    const QString croc = m_icon == QLatin1String("question") ? QStringLiteral("question")
+        : m_icon == QLatin1String("critical")                ? QStringLiteral("failed")
+                                                             : QString();
+    QPixmap pm(QStringLiteral(":/qt/qml/Termigator/qml/assets/status/croc-%1.png").arg(croc));
+    if (!croc.isEmpty() && !pm.isNull()) {
+        const int side = qMax(96, box->style()->pixelMetric(QStyle::PM_MessageBoxIconSize, nullptr, box));
+        pm.setDevicePixelRatio(qreal(pm.width()) / side);
+        box->setIconPixmap(pm);
+    }
     box->setWindowTitle(m_title);
     box->setText(m_text);
     box->setTextFormat(m_richText ? Qt::RichText : Qt::PlainText);

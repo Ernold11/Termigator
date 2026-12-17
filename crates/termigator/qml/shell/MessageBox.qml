@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
+import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
 
@@ -44,6 +45,13 @@ QtObject {
         if (icon !== "auto")
             return icon;
         return (buttons & (MessageDialog.Yes | MessageDialog.No)) ? "question" : "information";
+    }
+
+    // The status crocodile for a question or an error, else "" (the in-scene dialog then has no icon).
+    function crocSource() {
+        const n = iconName();
+        const croc = n === "question" ? "question" : n === "critical" ? "failed" : "";
+        return croc ? "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + croc + ".png" : "";
     }
 
     function open() {
@@ -119,28 +127,43 @@ QtObject {
             title: box.title
             width: Math.min(Math.max(implicitWidth, 320), parent ? parent.width - 40 : 320)
 
-            contentItem: Column {
+            contentItem: RowLayout {
                 spacing: Kirigami.Units.largeSpacing
 
-                QQC2.Label {
-                    width: parent.width
-                    text: box.text
-                    wrapMode: Text.Wrap
-                    textFormat: box.richText ? Text.RichText : Text.PlainText
-                    color: Kirigami.Theme.textColor
+                Image {
+                    visible: source.toString() !== ""
+                    source: box.crocSource()
+                    sourceSize.width: 192
+                    sourceSize.height: 192
+                    Layout.preferredWidth: 96
+                    Layout.preferredHeight: 96
+                    Layout.alignment: Qt.AlignTop
+                    smooth: true
                 }
-                QQC2.Label {
-                    width: parent.width
-                    visible: box.informativeText !== ""
-                    text: box.informativeText
-                    wrapMode: Text.Wrap
-                    color: Kirigami.Theme.textColor
-                }
-                QQC2.CheckBox {
-                    visible: box.checkBoxText !== ""
-                    text: box.checkBoxText
-                    checked: box.checked
-                    onToggled: box.checked = checked
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.largeSpacing
+
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: box.text
+                        wrapMode: Text.Wrap
+                        textFormat: box.richText ? Text.RichText : Text.PlainText
+                        color: Kirigami.Theme.textColor
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        visible: box.informativeText !== ""
+                        text: box.informativeText
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.textColor
+                    }
+                    QQC2.CheckBox {
+                        visible: box.checkBoxText !== ""
+                        text: box.checkBoxText
+                        checked: box.checked
+                        onToggled: box.checked = checked
+                    }
                 }
             }
 

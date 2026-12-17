@@ -91,13 +91,27 @@ QQC2.Dialog {
         anchors.fill: parent
         column.spacing: 8
 
-        QQC2.TextArea {
+        RowLayout {
             Layout.fillWidth: true
-            readOnly: true
-            wrapMode: Text.Wrap
-            background: null
-            padding: 0
-            text: dlg.report ? dlg.report.headline : qsTr("Probing… (no login is attempted)")
+            spacing: 12
+
+            // The status crocodile: a question while probing, then passed / failed.
+            Image {
+                source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (!dlg.report ? "question" : dlg.report.ok ? "ok" : "failed") + ".png"
+                sourceSize.width: 192
+                sourceSize.height: 192
+                Layout.preferredWidth: 96
+                Layout.preferredHeight: 96
+                smooth: true
+            }
+            QQC2.TextArea {
+                Layout.fillWidth: true
+                readOnly: true
+                wrapMode: Text.Wrap
+                background: null
+                padding: 0
+                text: dlg.report ? dlg.report.headline : qsTr("Probing… (no login is attempted)")
+            }
         }
 
         // The "Check / Result / Time" table.

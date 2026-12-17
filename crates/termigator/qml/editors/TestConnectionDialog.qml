@@ -80,11 +80,14 @@ Window {
         RowLayout {
             Layout.fillWidth: true
 
-            Kirigami.Icon {
-                visible: dlg.outcome !== null
-                source: dlg.mark(dlg.outcome)
-                Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
-                Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+            // The status crocodile: a question while probing, then passed / failed.
+            Image {
+                source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (dlg.outcome === true ? "ok" : dlg.outcome === false ? "failed" : "question") + ".png"
+                sourceSize.width: 192
+                sourceSize.height: 192
+                Layout.preferredWidth: 96
+                Layout.preferredHeight: 96
+                smooth: true
             }
             QQC2.Label {
                 Layout.fillWidth: true

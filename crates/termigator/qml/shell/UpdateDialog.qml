@@ -172,7 +172,7 @@ Window {
             spacing: Kirigami.Units.largeSpacing
 
             Kirigami.Icon {
-                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg"
+                source: "qrc:/qt/qml/Termigator/qml/assets/termigator-croc.png"
                 Layout.preferredWidth: Kirigami.Units.iconSizes.large
                 Layout.preferredHeight: Kirigami.Units.iconSizes.large
             }

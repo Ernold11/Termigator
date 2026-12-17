@@ -199,22 +199,34 @@ fn main() {
         .qt_module("Widgets")
         // Update downloads (update_native.cpp); QtQml's XMLHttpRequest uses it already.
         .qt_module("Network")
-        // The app icon (an installed binary has no source tree), for the empty-pane placeholder:
-        // qrc:/qt/qml/Termigator/qml/assets/termigator-icon.svg
+        // Pictures for the QML, in the binary (an installed one has no source tree):
+        // qrc:/qt/qml/Termigator/qml/assets/…
         .qrc_resources(
             QResources::new().resource(
                 [16, 24, 32, 48, 64, 128, 256, 512].into_iter().fold(
                     QResource::new()
                         .prefix("/qt/qml/Termigator")
+                        // The logo (empty pane, update dialog) and its chomp (scripts/make-logo.py).
                         .file(
-                            QResourceFile::new("../../assets/termigator-icon.svg")
-                                .alias("qml/assets/termigator-icon.svg"),
+                            QResourceFile::new("../../assets/termigator-croc.png")
+                                .alias("qml/assets/termigator-croc.png"),
                         )
-                        // The placeholder's chomp: assets/termigator-chomp-icon.gif at 192 px with
-                        // transparent corners, frames 10-17 then 0-9 (the looped GIF's quick pair).
                         .file(
-                            QResourceFile::new("../../assets/termigator-chomp-icon-192.gif")
-                                .alias("qml/assets/termigator-chomp-icon-192.gif"),
+                            QResourceFile::new("../../assets/termigator-croc-chomp.gif")
+                                .alias("qml/assets/termigator-croc-chomp.gif"),
+                        )
+                        // Status crocodiles (192 px, shown at 96): connection tests, message boxes.
+                        .file(
+                            QResourceFile::new("../../assets/status/croc-ok.png")
+                                .alias("qml/assets/status/croc-ok.png"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/status/croc-failed.png")
+                                .alias("qml/assets/status/croc-failed.png"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/status/croc-question.png")
+                                .alias("qml/assets/status/croc-question.png"),
                         ),
                     // The window icon of an installed build without the hicolor theme icon
                     // (Windows): setAppIcon reads qml/assets/icons from here.
