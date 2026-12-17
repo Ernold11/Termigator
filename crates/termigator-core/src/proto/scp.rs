@@ -133,7 +133,14 @@ pub fn build_scp_command_with(
     } else {
         scp_glob_escape(remote)
     };
-    let spec = format!("{user}@{remote_host}:{remote_path}");
+    // scp reads `a/b@h:path` (a `/` before the first `:`) as a local path and runs `cp`: a
+    // Windows domain user written `domain/user` goes in `-o User=` and the target is `h:path`.
+    let spec = if user.contains('/') {
+        cmd.extend(["-o".to_owned(), format!("User={user}")]);
+        format!("{remote_host}:{remote_path}")
+    } else {
+        format!("{user}@{remote_host}:{remote_path}")
+    };
     if upload {
         cmd.extend([local, spec]);
     } else {
@@ -329,9 +336,9 @@ pub fn sftp_resume_argv_with(
         return Err(SHAPE.to_owned());
     }
     let opts = argv[i + 1..n - 2].iter().filter(|a| *a != "-r").cloned();
-    // user@host:path / user@[v6]:path; sftp wants just the host part.
+    // [user@]host:path / [user@][v6]:path; sftp wants just the host part.
     let spec = &argv[n - 2];
-    let end = if spec.contains("@[") {
+    let end = if spec.contains("@[") || spec.starts_with('[') {
         spec.find(']').map(|p| p + 1)
     } else {
         spec.find(':')

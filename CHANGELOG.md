@@ -5,6 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Uploads and downloads for a user name with a slash** (a Windows domain user written
+  `domain/user`): scp took the target for a local path and the transfer failed with "cp: cannot create
+  regular file". The user name now goes to scp and sftp as an option.
+
 ## [0.10.0] - 2026-12-12
 
 ### Added

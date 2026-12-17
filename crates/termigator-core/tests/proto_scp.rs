@@ -291,3 +291,40 @@ fn sftp_resume_refuses_line_breaks_and_nul_in_paths_k15() {
         }
     }
 }
+
+#[test]
+fn a_user_with_a_slash_goes_in_user_option_not_the_target() {
+    // OpenSSH scp takes `a/b@h:path` (a `/` before the first `:`) for a local path and runs
+    // `cp`: a Windows domain user written `domain/user` must not reach the target.
+    let env = env_for(&[], None, "/nonexistent-home");
+    let c = conn(&[("host", st("h")), ("user", st("dom/u"))]);
+    let line = build_scp_command_with(&c, "/tmp/x", "/C:/Users/u/f", false, &env);
+    assert_eq!(
+        line,
+        Ok("scp -o User=dom/u h:/C:/Users/u/f /tmp/x".to_owned())
+    );
+    let v6 = conn(&[("host", st("::1")), ("user", st("dom/u"))]);
+    let (argv, _) = sftp_resume_argv_with(
+        &v6,
+        &Value::Null,
+        &SftpResume {
+            local_path: "/tmp/o",
+            remote_path: "/r",
+            batch_path: "/b",
+            recursive: false,
+        },
+        &env,
+    )
+    .expect("argv");
+    assert_eq!(&argv[argv.len() - 3..], ["-b", "/b", "[::1]"]);
+    assert!(
+        argv.windows(2).any(|w| w == ["-o", "User=dom/u"]),
+        "{argv:?}"
+    );
+    // An ordinary user keeps `user@host:path`.
+    let plain = conn(&[("host", st("h")), ("user", st("u"))]);
+    assert_eq!(
+        build_scp_command_with(&plain, "/tmp/x", "/r", false, &env),
+        Ok("scp u@h:/r /tmp/x".to_owned())
+    );
+}
