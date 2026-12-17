@@ -101,7 +101,9 @@ Item {
     // Only for the list itself: a key the rename field (or anything else inside) leaves alone
     // must not delete, rename or move rows.
     function listKey(event) {
-        if (panel.list.Window.activeFocusItem !== panel.list) {
+        const focused = panel.list.Window.activeFocusItem;
+        // The list may hand the focus on to its current row.
+        if (focused !== panel.list && (!focused || focused !== panel.list.currentItem)) {
             event.accepted = false;
             return;
         }

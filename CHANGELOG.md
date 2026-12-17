@@ -16,6 +16,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **Quick connect never offers a host under a name that opens another one** (a host named like another host's
   "name — folder").
 - **A saved tunnel without an SSH host** says so instead of starting through a host that has no name.
+- **The keys of the file lists (arrows, Enter, F2, Delete…) always work.** After a slow start they could be
+  dead in Files until the list was opened again.
 - **Renaming a host is fast with thousands of hosts**; with 10 000 it froze the window for seconds.
 
 ## [0.11.0] - 2026-12-17

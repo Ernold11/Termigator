@@ -223,7 +223,8 @@ ColumnLayout {
 
     // Only for the list itself, never for the path field or a dialog over it.
     function listKey(event) {
-        if (localListView.Window.activeFocusItem !== localListView) {
+        // `activeFocus`, not the item itself: the list may hand the focus on to its current row.
+        if (!localListView.activeFocus) {
             event.accepted = false;
             return;
         }

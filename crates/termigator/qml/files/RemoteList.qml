@@ -194,7 +194,8 @@ FocusScope {
 
     // Only for the list itself, never for a field or a dialog over it.
     function listKey(event) {
-        if (listView.Window.activeFocusItem !== listView) {
+        // `activeFocus`, not the item itself: the list may hand the focus on to its current row.
+        if (!listView.activeFocus) {
             event.accepted = false;
             return;
         }
