@@ -161,9 +161,10 @@ FocusScope {
         for (const d of layout.detached) {
             let w = windows[d.id];
             if (!w) {
-                // The size of the pane the tab came from, at least 480x320.
+                // The size of the pane the tab came from, at least 480x320. A copy: the property read
+                // as it is stays a reference, and the reset below would make it 0x0.
                 const main = paneViews[0];
-                const size = pendingWindowSize.width > 0 ? pendingWindowSize : Qt.size(Math.max(480, main.width), Math.max(320, main.height));
+                const size = pendingWindowSize.width > 0 ? Qt.size(pendingWindowSize.width, pendingWindowSize.height) : Qt.size(Math.max(480, main.width), Math.max(320, main.height));
                 pendingWindowSize = Qt.size(0, 0);
                 w = windowComponent.createObject(area, {
                     "area": area,

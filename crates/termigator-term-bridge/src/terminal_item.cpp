@@ -533,10 +533,12 @@ void GhosttyTerminalItem::updateBlink()
 
 void GhosttyTerminalItem::updateGrid()
 {
-    if (m_session == nullptr)
+    // A new view of a running session (split, detach) gets the session before its size: a 1x1
+    // grid then would go to the pty, and ConPTY drops what does not fit. The layout calls again.
+    if (m_session == nullptr || width() < m_cellWidth || height() < m_cellHeight)
         return;
-    const int cols = qMax(1, static_cast<int>(width() / m_cellWidth));
-    const int rows = qMax(1, static_cast<int>(height() / m_cellHeight));
+    const int cols = static_cast<int>(width() / m_cellWidth);
+    const int rows = static_cast<int>(height() / m_cellHeight);
     // Whole pixels, as the mouse reports get them.
     m_session->resizeTerminal(cols, rows, static_cast<int>(m_cellWidth),
                               static_cast<int>(m_cellHeight));

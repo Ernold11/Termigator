@@ -42,6 +42,7 @@ const QML_FILES: &[&str] = &[
     "qml/shell/ShellToolBar.qml",
     "qml/shell/QuickConnectField.qml",
     "qml/shell/ShortcutsDialog.qml",
+    "qml/shell/HostTipsDialog.qml",
     "qml/shell/DialogSize.qml",
     "qml/shell/DialogBody.qml",
     "qml/shell/DialogLayoutCheck.qml",

@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Dialogs
 import Termigator
-import "keys.js" as KeyNames
 
 // The main window's message boxes and the help dialogs. ShellWindow aliases the boxes the rest of
 // the app opens (closeBox, closeChoiceBox, restartBox) and forwards the few actions here.
@@ -19,7 +18,7 @@ Item {
     readonly property alias restartMessageBox: restartBox
     readonly property alias warningBox: warnBox
     readonly property alias setup: setupLoader.item
-    readonly property alias tipsBox: tipsDialog
+    property var tipsWindow: null
     readonly property alias shortcutsComponent: shortcutsDialog
 
     function warn(text) {
@@ -28,7 +27,14 @@ Item {
     }
 
     function openTips() {
-        tipsDialog.open();
+        if (!tipsWindow)
+            tipsWindow = tipsComponent.createObject(shell, {
+                "transientParent": shell
+            });
+        tipsWindow.show();
+        tipsWindow.raise();
+        tipsWindow.requestActivate();
+        return tipsWindow;
     }
 
     function openRestart() {
@@ -134,25 +140,12 @@ Item {
         buttons: MessageDialog.Ok
     }
 
-    MessageBox {
-        id: tipsDialog
+    Component {
+        id: tipsComponent
 
-        title: qsTr("Hosts & favorites")
-        buttons: MessageDialog.Ok
-        text: KeyNames.text("• Double-click a row or press Enter — each entry uses its saved terminal mode (edit the entry to change embedded vs external).\n\n"
-            + "• With focus on the list, press Enter to connect to the selected row.\n\n"
-            + "• Reorder: right-click → Move up / Move down, or Alt+Up / Alt+Down. Duplicate: right-click → Duplicate entry.\n\n"
-            + "• Keyboard (with focus on the list): F2 renames in place, Delete deletes (it asks first), Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste entries and folders, Ctrl+N makes a folder and Ctrl+Shift+N an SSH entry in the selected folder, Space / Left / Right open and close folders, Shift+F10 or the Menu key opens the context menu, Esc cancels a cut.\n\n"
-            + "• Folders: nest them with / in the name (e.g. prod/web). Drag an entry or a folder onto a folder to move it there; drag to empty space for top level. Right-click a folder for New subfolder, Rename, Move folder to… or Delete (which asks where its contents go: the parent folder, another folder, or deleted with it); right-click empty space → New folder. A folder stays when its last entry leaves it. Set a Group when adding/editing an entry, or right-click → Move to folder… Click the arrow to collapse/expand; the state is remembered.\n\n"
-            + "• Ctrl+Shift+H (anywhere) or Ctrl+L / Ctrl+F (in the list) focuses the search; Escape clears it.\n\n"
-            + (Qt.platform.os !== "linux" ? "" : "• Embedded = terminal inside Termigator (PTY). External = your launch.template (e.g. Konsole).\n\n")
-            + "• Filter narrows the list as you type (SSH + favorites).\n\n"
-            + "• Split panes: View → Split right (Ctrl+( ) / Split down (Ctrl+) ) split the focused pane; splits nest, so 2x2 grids and beyond just work. The current tab moves into the new pane (or the pane starts empty). Close pane: Ctrl+Shift+X; a pane whose last tab closes disappears on its own.\n\n"
-            + "• Double-click a terminal tab to rename it.\n\n"
-            + "• SSH DevOps: edit a connection, open the \"Forwarding\" tab for a jump host (-J), -L/-R/-D tunnels, agent/X11, optional remote command and host key checking. Right-click a host or Edit → Copy connection command copies the exact line to the clipboard.\n\n"
-            + "• Quick connect (File menu, Ctrl+Shift+O): connect as user@host[:port] without saving.\n\n"
-            + "• Import MobaXterm sessions (File → Import or + above the list): pick an exported .ini to merge its SSH bookmarks into the host list.\n\n"
-            + "• Session log / broadcast: Session menu or terminal tab bar — log embedded output to a file, broadcast one line to all embedded tabs. All keyboard shortcuts: Settings → Configure Keyboard Shortcuts…")
+        HostTipsDialog {
+            onClosing: destroy()
+        }
     }
 
     // Settings → Set Up Termigator…, the first start and the banner: a new window each time.

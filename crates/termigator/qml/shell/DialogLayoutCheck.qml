@@ -399,6 +399,15 @@ Item {
                 }
             },
             {
+                name: "HostTips",
+                open: () => {
+                    const w = shell.openTips();
+                    if (w.height > 480)
+                        fail("the tips window is " + w.height + " high");
+                    return w;
+                }
+            },
+            {
                 name: "Setup",
                 open: () => {
                     shell.openSetup();

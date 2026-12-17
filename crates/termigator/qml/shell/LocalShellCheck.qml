@@ -4,13 +4,15 @@ import QtQuick
 // login bash on Linux/macOS, cmd on Windows) and checks that text sent to it comes back in the
 // session's history. The marker goes in as pty input (`sendText`), not as a key event, so the
 // same check covers ConPTY; what is asserted is `echo`'s output, not the terminal's echo of the
-// typed line. Ends with a grab and Qt.exit(0); after 20 s it exits 1 with the history's tail.
+// typed line. The tab is then detached and must keep that text. Ends with a grab and Qt.exit(0); after 20 s it exits 1 with the history's tail.
 Item {
     id: check
 
     required property var shell
     property int step: 0
     property double deadline: 0
+    property var detached: null
+    property double settled: 0
     readonly property string marker: "TG_LOCAL_OK"
 
     function session() {
@@ -37,9 +39,18 @@ Item {
         () => {
             session().ext.sendText("echo " + check.marker + "\r");
         },
+        () => session().ext.history.indexOf(check.marker) >= 0,
+        // A detached tab keeps its text: its new view must not size the pty before it has a size of
+        // its own (ConPTY then repaints a 1x1 screen, and the text is gone).
         () => {
-            if (session().ext.history.indexOf(check.marker) < 0)
-                return false;
+            check.detached = shell.panesArea.activeTab;
+            shell.panesArea.detachTab(check.detached);
+            check.settled = Date.now() + 2000;
+        },
+        () => Date.now() > check.settled,
+        () => {
+            if (check.detached.session.ext.history.indexOf(check.marker) < 0)
+                return fail("the detached tab lost its text: " + JSON.stringify(check.detached.session.ext.history.slice(-300)));
             shell.contentArea.grabToImage(result => {
                 const ok = result.saveToFile(shell.controller.smokeTestShot);
                 console.log("local shell check: " + check.marker + " seen, wrote", shell.controller.smokeTestShot, ok);

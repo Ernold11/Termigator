@@ -285,6 +285,7 @@ Item {
             expect(w.length === 1, "windows " + w.length);
             win = w[0];
             expect(win.title === "gamma — Termigator" && titles(win.view) === "gamma", "detached " + win.title);
+            expect(win.width >= 480 && win.height >= 320, "detached size " + win.width + "x" + win.height);
             expect(titles(panes()[0]) === "Local shell|gamma" && shell.liveSessions === 4, "left after detach, live " + shell.liveSessions);
             win.requestActivate();
         },
@@ -730,9 +731,6 @@ Item {
                 "window": win.windowId
             });
             expect(titles(win.view) === "gamma|w2", "w2 in the window " + titles(win.view));
-            // Offscreen the detached window comes up 1×1; room for its tab bar.
-            win.width = 600;
-            win.height = 400;
             win.requestActivate();
         },
         () => {

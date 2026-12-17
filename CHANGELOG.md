@@ -30,6 +30,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   buttons came translated ("Tak / Nie") under English questions; they are English now, like the rest of
   the app. Questions say "Close Tab", "Delete", "Reconnect" or "Import" instead of Yes, and Cancel
   instead of No. Dates and numbers keep the system's format.
+- **Help → Host list tips is a small window that scrolls**, with the tips shortened and grouped under
+  headings. The old message box filled a whole screen.
 - **A new crocodile.** The connection test shows it with a question mark while probing, then with a tick
   or a cross; questions (closing a tab, deleting a tunnel…) have it instead of the theme's icon. The app
   icon and the logo are drawn in the same style.
@@ -51,6 +53,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **Windows: a chosen radio button and a ticked checkbox are visible.** They were painted in the
   colour of the window, so Delete folder did not show which choice was active.
 - **Windows: titles with a dash** no longer read "Test connection â€” web".
+- **A detached tab's window opens at the size of its pane** (at least 480×320). It came up at the
+  smallest possible size.
+- **Windows: a detached tab keeps its text.** The terminal came up empty in the new window, and stayed
+  empty when attached again.
 - **Edit → Search hosts works from the Files tab** and with the side panel hidden: it shows Hosts first.
 
 ## [0.10.0] - 2026-12-12
