@@ -795,21 +795,39 @@ pub(crate) fn remap_group_environments(cfg: &mut Value, f: impl Fn(&str) -> Opti
 /// The environment folder `path` has or inherits from the nearest marked parent, with that
 /// folder's path; `("", "")` when none is marked.
 pub fn folder_environment(cfg: &Value, path: &str) -> (String, String) {
-    let map = group_environments(cfg);
-    let mut anc = group_path_ancestors(&normalize_group_path(path));
-    anc.reverse(); // nearest first
-    anc.into_iter()
-        .find_map(|p| map.get(&p).map(|e| (e.clone(), p)))
-        .unwrap_or_else(|| (String::new(), String::new()))
+    FolderEnvironments::new(cfg).of_folder(path)
+}
+
+/// The marked folders, read once for many questions (a whole host list).
+pub(crate) struct FolderEnvironments(BTreeMap<String, String>);
+
+impl FolderEnvironments {
+    pub(crate) fn new(cfg: &Value) -> Self {
+        Self(group_environments(cfg))
+    }
+
+    /// [`folder_environment`].
+    pub(crate) fn of_folder(&self, path: &str) -> (String, String) {
+        let mut anc = group_path_ancestors(&normalize_group_path(path));
+        anc.reverse(); // nearest first
+        anc.into_iter()
+            .find_map(|p| self.0.get(&p).map(|e| (e.clone(), p)))
+            .unwrap_or_else(|| (String::new(), String::new()))
+    }
+
+    /// [`effective_environment`].
+    fn of_entry(&self, c: &Value) -> String {
+        match environment_of(c) {
+            own if !own.is_empty() => own,
+            _ => self.of_folder(&group_of(c)).0,
+        }
+    }
 }
 
 /// The environment an entry is shown and opened with: its own, else its folder's
 /// (inherited down the folder tree).
 pub fn effective_environment(cfg: &Value, c: &Value) -> String {
-    match environment_of(c) {
-        own if !own.is_empty() => own,
-        _ => folder_environment(cfg, &group_of(c)).0,
-    }
+    FolderEnvironments::new(cfg).of_entry(c)
 }
 
 /// The entry as it is opened: with its effective environment (its folder's, when it has none of
@@ -927,13 +945,14 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     // A launch line can be slow to build (a client looked up on PATH), so without a search the
     // error is asked only for the rows shown, below; a search matches the error text too.
     let searching = !needle.is_empty();
+    let environments = FolderEnvironments::new(cfg);
     for (i, c) in conns.iter().enumerate().filter(|(_, c)| is_dict(c)) {
         let err = if searching {
             hooks.build_error(c)
         } else {
             None
         };
-        let env = effective_environment(cfg, c);
+        let env = environments.of_entry(c);
         if !connection_matches(&needle, c, &entry_label(c), err.as_deref(), &env) {
             continue;
         }

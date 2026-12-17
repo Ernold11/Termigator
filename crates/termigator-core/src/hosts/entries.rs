@@ -197,7 +197,12 @@ fn build_via_gateway(
     let gw = with_credential(cfg, gw);
     let lo = section(cfg, "launch");
     let env = Env::system();
-    let port = free_local_port().map_err(|e| e.to_string())?;
+    // Only checking (`check_conn_command`): no socket for every row drawn, any port will do.
+    let port = if resolve_vnc {
+        free_local_port().map_err(|e| e.to_string())?
+    } else {
+        1024
+    };
     let client = |cc: &Value| {
         if proto == PROTOCOL_RDP {
             rdp_command(cc, lo, &env)

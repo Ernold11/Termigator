@@ -83,7 +83,7 @@ pub fn connection_tooltip(c: &Value, err: Option<&str>) -> String {
     tip
 }
 
-fn row_view(cfg: &Value, row: Row) -> RowView {
+fn row_view(cfg: &Value, folders: &hosttree::FolderEnvironments, row: Row) -> RowView {
     let entry = row.entry().and_then(|e| entry_at(cfg, e));
     let tooltip = match (row.kind, entry) {
         (RowKind::Connection, Some(c)) => {
@@ -109,8 +109,8 @@ fn row_view(cfg: &Value, row: Row) -> RowView {
         (RowKind::Connection, Some(c)) if !hosttree::environment_of(c).is_empty() => {
             (hosttree::environment_of(c), String::new())
         }
-        (RowKind::Connection, Some(c)) => hosttree::folder_environment(cfg, &group_of(c)),
-        (RowKind::Group, _) => hosttree::folder_environment(cfg, &row.path),
+        (RowKind::Connection, Some(c)) => folders.of_folder(&group_of(c)),
+        (RowKind::Group, _) => folders.of_folder(&row.path),
         _ => (String::new(), String::new()),
     };
     let environment_name = environments::name(cfg, &environment);
@@ -179,7 +179,11 @@ pub(super) fn build_views(
     } else {
         collapse_rows(tree.rows, filter_collapsed)
     };
-    let views = rows.into_iter().map(|r| row_view(cfg, r)).collect();
+    let folders = hosttree::FolderEnvironments::new(cfg);
+    let views = rows
+        .into_iter()
+        .map(|r| row_view(cfg, &folders, r))
+        .collect();
     (views, tree.status, tree.hint.unwrap_or_default())
 }
 
