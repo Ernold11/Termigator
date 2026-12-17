@@ -99,3 +99,30 @@ fn entries_sharing_a_name_are_told_apart() {
     );
     assert_eq!(quick_label(&c, "web").1, "");
 }
+
+/// The index gives the names that looking through all entries for each one gives.
+#[test]
+fn the_name_index_agrees_with_a_full_search() {
+    let mut yaml = "quick_history: [w0, w1 — g1, nobody]\nconnections:\n".to_owned();
+    for i in 0..240 {
+        // Shared labels, folders and targets, and labels that look like another entry's longer name.
+        let (label, group, host) = match i % 12 {
+            0 => ("w1 — g1".to_owned(), String::new(), i % 5),
+            1 => (format!("W{}", i % 7), String::new(), i % 3),
+            2 => (format!("solo{i}"), "g1".to_owned(), 0),
+            _ => (format!("w{}", i % 40), format!("g{}", i % 3), i % 4),
+        };
+        yaml += &format!("- {{label: {label}, group: '{group}', host: h{host}}}\n");
+    }
+    let c = cfg(&yaml);
+    let names = Names::new(&c);
+    let single = |n: &str| same(&hits(&c, &casefold(n)));
+    for e in entries(&c) {
+        let slow = (0..2).map(|k| name(e, k)).find(|n| single(n));
+        assert_eq!(names.own(e), slow.unwrap_or_else(|| name(e, 2)));
+    }
+    let kinds = |k| entries(&c).filter(|e| names.own(e) == name(e, k)).count();
+    assert!((0..3).all(|k| kinds(k) > 0), "every kind of name is used");
+    let rows = quick_completions(&c);
+    assert!(!rows.contains(&"w0".to_owned()) && rows[0] == "nobody");
+}
