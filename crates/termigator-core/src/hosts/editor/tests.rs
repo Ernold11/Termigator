@@ -558,3 +558,21 @@ fn vnc_viewer_list_for_the_dialog() {
                "options": [], "colors": []})
     );
 }
+
+#[test]
+fn the_user_field_warns_only_about_names_ssh_would_refuse() {
+    for fine in [
+        "",
+        "  ",
+        "admin",
+        "DOM\\user",
+        "dom/user",
+        "user@corp.example",
+    ] {
+        assert_eq!(user_problem(fine), "", "{fine:?}");
+    }
+    // `"NOXX\atsc"` in a double-quoted YAML value: `\a` is BEL.
+    for bad in ["NOXX\u{7}tsc", "two words", "-oProxyCommand=id"] {
+        assert!(!user_problem(bad).is_empty(), "{bad:?}");
+    }
+}

@@ -74,6 +74,10 @@ pub mod qobject {
         #[qinvokable]
         fn key_problem(self: &EditorBackend, path: &QString) -> QString;
 
+        /// The warning under the SSH user field ("" = fine).
+        #[qinvokable]
+        fn user_problem(self: &EditorBackend, user: &QString) -> QString;
+
         /// Probes the entry in `conn_json` off the GUI thread; answers with `test_finished`.
         #[qinvokable]
         fn start_test(self: &EditorBackend, token: &QString, conn_json: &QString);
@@ -177,6 +181,10 @@ impl qobject::EditorBackend {
 
     fn key_problem(&self, path: &QString) -> QString {
         QString::from(editor::key_problem(&path.to_string()).as_str())
+    }
+
+    fn user_problem(&self, user: &QString) -> QString {
+        QString::from(editor::user_problem(&user.to_string()).as_str())
     }
 
     fn key_file_problem(&self, path: &QString) -> QString {

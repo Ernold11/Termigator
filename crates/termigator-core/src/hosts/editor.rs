@@ -105,6 +105,17 @@ pub fn key_problem(path: &str) -> String {
     crate::proto::ssh::identity_warning(&conn, home.as_deref()).unwrap_or_default()
 }
 
+/// The warning under the SSH user field ("" = fine or empty): what would stop the connection
+/// later (spaces, control characters such as a `\a` a quoted YAML value turned into BEL, a
+/// leading `-`), said while the user types.
+pub fn user_problem(user: &str) -> String {
+    let user = strip_space(user);
+    if user.is_empty() {
+        return String::new();
+    }
+    crate::proto::ssh::ssh_target_guard(user, "host").unwrap_or_default()
+}
+
 /// A key path with `~` expanded ("" when blank).
 pub fn key_path(path: &str) -> String {
     let path = path.trim();

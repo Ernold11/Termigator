@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **The SSH editor warns about a user name ssh would refuse** (spaces, control characters, a leading
+  "-") under the User field while you type, instead of failing at connect.
+
 ### Fixed
 
 - **Uploads and downloads for a user name with a slash** (a Windows domain user written

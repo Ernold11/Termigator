@@ -183,6 +183,14 @@ EditorDialog {
                     Kirigami.FormData.label: qsTr("User:")
                     placeholderText: dlg.ctx.isNew ? qsTr("e.g. admin") : ""
                 }
+                // A name ssh would refuse (spaces, control characters, a leading "-"): said now, not at connect.
+                Kirigami.InlineMessage {
+                    objectName: "userProblem"
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    type: Kirigami.MessageType.Warning
+                    text: dlg.backend ? dlg.backend.userProblem(userEdit.text) : ""
+                }
                 EdField {
                     id: passwordEdit
 
