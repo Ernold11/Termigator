@@ -56,7 +56,9 @@ fn main() -> Result<()> {
     };
     // Qt needs a correct `__cplusplus` from MSVC.
     if glue.get_compiler().is_like_msvc() {
-        glue.flag("/Zc:__cplusplus").flag("/permissive-");
+        glue.flag("/Zc:__cplusplus")
+            .flag("/permissive-")
+            .flag("/utf-8");
     }
     glue.file("src/register.cpp")
         .file("src/kde.cpp")

@@ -429,7 +429,12 @@ FocusScope {
             }
         }
         a.handle("file.new.folder", () => addGroup("")); // Ctrl+N in the list: hostlist.new_folder
-        a.handle("edit.search_hosts", () => focusFilter());
+        a.handle("edit.search_hosts", () => {
+            // The field may be behind the Files tab or in a hidden panel.
+            shell.sidebarVisible = true;
+            shell.sideTabBar.currentIndex = 0;
+            focusFilter();
+        });
         a.handle("edit.copy_conn_command", () => copyFromSelection());
         a.handle("tools.test_connection", () => testFromSelection());
         for (const t of tools) {

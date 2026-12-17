@@ -164,6 +164,12 @@ Item {
             press(Qt.Key_B, Qt.ControlModifier | Qt.ShiftModifier);
             expect(shell.sidebarVisible && actionOf("view.sidebar").checked, "sidebar back");
             expect(shell.footer.visible, "status bar back with the side panel");
+            // Search hosts shows its field from behind the Files tab and from a hidden panel.
+            shell.sideTabBar.currentIndex = 1;
+            shell.sidebarVisible = false;
+            actionOf("edit.search_hosts").trigger();
+            const hosts = findByName("hostsPanel", shell.contentItem);
+            expect(shell.sidebarVisible && shell.sideTabBar.currentIndex === 0 && hosts && hosts.search.activeFocus, "search hosts: the field is not in front");
             press(Qt.Key_F11, Qt.NoModifier);
         },
         () => {

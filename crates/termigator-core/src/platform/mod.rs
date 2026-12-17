@@ -16,9 +16,27 @@ pub fn process_env() -> std::collections::BTreeMap<std::ffi::OsString, std::ffi:
     std::env::vars_os().collect()
 }
 
-/// `$HOME` as an OS string; no fallback, the callers differ there.
+/// The home folder from the environment: `$HOME`; on Windows, where it is rarely set,
+/// `%USERPROFILE%` after it. No other fallback, the callers differ there.
 pub fn home_var() -> Option<std::ffi::OsString> {
-    std::env::var_os("HOME")
+    home_from(|key| std::env::var_os(key), cfg!(windows))
+}
+
+/// [`home_var`] as text, to expand a leading `~`.
+pub fn home_text() -> Option<String> {
+    home_var()?.into_string().ok()
+}
+
+fn home_from(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<std::ffi::OsString> {
+    let home = var("HOME");
+    if !windows {
+        return home;
+    }
+    home.filter(|h| !h.is_empty())
+        .or_else(|| var("USERPROFILE"))
 }
 
 /// `%PATHEXT%`, with the Windows default when it is unset.
@@ -255,6 +273,26 @@ mod path_cache_tests {
         cached_lookup(&mut cache, other, later, "tool", search);
         assert_eq!(asked.get(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::home_from;
+    use std::ffi::OsString;
+
+    #[test]
+    fn windows_without_home_uses_the_profile() {
+        let profile = |k: &str| (k == "USERPROFILE").then(|| OsString::from(r"C:\Users\ann"));
+        assert_eq!(home_from(profile, true), profile("USERPROFILE"));
+        assert_eq!(home_from(profile, false), None);
+        let empty = |k: &str| match k {
+            "HOME" => Some(OsString::new()),
+            k => profile(k),
+        };
+        assert_eq!(home_from(empty, true), profile("USERPROFILE"));
+        let both = |k: &str| Some(OsString::from(k));
+        assert_eq!(home_from(both, true), Some(OsString::from("HOME")));
     }
 }
 

@@ -95,3 +95,29 @@ fn hamburger_submenu_entries_ask_for_small_icons() {
         assert!(log.contains("menu icons checked: "), "{style}: {log}");
     }
 }
+
+/// Windows 11's widget style painted a chosen radio button and a ticked checkbox in the colour of
+/// the window, without a frame: the choice could not be seen in either theme.
+#[cfg(windows)]
+#[test]
+fn windows_shows_a_chosen_radio_and_checkbox() {
+    for theme in ["light", "dark"] {
+        let mut run = common::launch_env(
+            &format!("choice-{theme}"),
+            &format!("window: {{ui_theme: {theme}}}\n"),
+            &["--smoke-check=shell/ChoiceCheck.qml"],
+            &[("QT_STYLE_OVERRIDE", "windows11")],
+        );
+        let status = run.wait(60, |_| {});
+        let log = run.log();
+        assert!(status.success(), "exit {status}, stderr:\n{log}");
+        for control in ["radio", "checkbox"] {
+            let filled: u32 = log
+                .split_once(&format!("smoke: {control} filled "))
+                .and_then(|(_, rest)| rest.split('%').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("no {control} result:\n{log}"));
+            assert!(filled >= 15, "{theme} {control}: {filled}%\n{log}");
+        }
+    }
+}

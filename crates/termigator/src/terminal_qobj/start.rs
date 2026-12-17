@@ -360,7 +360,7 @@ impl qobject::TerminalCore {
             conn.as_ref(),
             &title,
             local_time(),
-            std::env::var("HOME").ok().as_deref(),
+            termigator_core::platform::home_text().as_deref(),
         ) {
             let err = self.as_mut().start_log(&QString::from(path.as_str()));
             if !err.is_empty() {

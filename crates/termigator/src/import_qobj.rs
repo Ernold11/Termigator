@@ -349,13 +349,10 @@ impl qobject::ImportBackend {
     }
 
     fn default_export_path(&self) -> QString {
-        QString::from(
-            home()
-                .join(".ssh")
-                .join("termigator_hosts.conf")
-                .to_string_lossy()
-                .as_ref(),
-        )
+        // A folder that exists: the file dialog ignores a missing one and opens somewhere else.
+        let ssh = home().join(".ssh");
+        let dir = if ssh.is_dir() { ssh } else { home() };
+        QString::from(dir.join("termigator_hosts.conf").to_string_lossy().as_ref())
     }
 
     fn export_ssh_config(&self, path: &QString) -> QString {

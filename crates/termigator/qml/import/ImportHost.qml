@@ -96,7 +96,10 @@ Item {
             finish(importBackend.exportSshConfig(""));
             return;
         }
-        pickerSet.exportSsh.currentFile = fileUrl(importBackend.defaultExportPath());
+        const target = fileUrl(importBackend.defaultExportPath());
+        // Windows takes only the name from currentFile and would open the working directory.
+        pickerSet.exportSsh.currentFolder = target.slice(0, target.lastIndexOf("/"));
+        pickerSet.exportSsh.currentFile = target;
         pickerSet.exportSsh.open();
     }
 

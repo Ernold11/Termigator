@@ -29,6 +29,10 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QStyleFactory>
+#ifdef Q_OS_WIN
+#include <QtWidgets/QProxyStyle>
+#include <QtWidgets/QStyleOption>
+#endif
 
 #if __has_include(<BreezeIcons/BreezeIcons>)
 #include <BreezeIcons/BreezeIcons>
@@ -401,6 +405,32 @@ static void useScheme(const QString &scheme)
 #endif
 }
 
+#ifdef Q_OS_WIN
+// Qt's Windows 11 style fills an indicator with the palette's Button colour when one is set, as a
+// KColorScheme palette always does, and draws no frame around a chosen one: a chosen radio button
+// was the window's colour on the window. Give it the selection colours instead.
+class VisibleChoiceStyle : public QProxyStyle
+{
+public:
+    using QProxyStyle::QProxyStyle;
+
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
+                       const QWidget *widget) const override
+    {
+        const auto *button = qstyleoption_cast<const QStyleOptionButton *>(option);
+        if (button && button->state.testFlag(State_On)
+            && (element == PE_IndicatorCheckBox || element == PE_IndicatorRadioButton)) {
+            QStyleOptionButton chosen(*button);
+            chosen.palette.setBrush(QPalette::Button, button->palette.highlight());
+            chosen.palette.setBrush(QPalette::ButtonText, button->palette.highlightedText());
+            QProxyStyle::drawPrimitive(element, &chosen, painter, widget);
+            return;
+        }
+        QProxyStyle::drawPrimitive(element, option, painter, widget);
+    }
+};
+#endif
+
 void applyFixedLook(const QString &mode, const QString &accentName)
 {
     // The platform's own accent (macOS, Windows), read before any palette of ours replaces it.
@@ -424,6 +454,11 @@ void applyFixedLook(const QString &mode, const QString &accentName)
 
     if (QStyleFactory::keys().contains(QStringLiteral("Breeze"), Qt::CaseInsensitive))
         QApplication::setStyle(QStringLiteral("Breeze"));
+#ifdef Q_OS_WIN
+    // Once: the proxy has no name of its own, so a later change of the look leaves it in place.
+    else if (QApplication::style()->name().compare(QStringLiteral("windows11"), Qt::CaseInsensitive) == 0)
+        QApplication::setStyle(new VisibleChoiceStyle(QStringLiteral("windows11")));
+#endif
 
     const QString file = QStringLiteral("color-schemes/%1.colors").arg(dark ? QStringLiteral("BreezeDark") : QStringLiteral("BreezeLight"));
     QString scheme;

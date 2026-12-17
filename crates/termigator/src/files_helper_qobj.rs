@@ -245,7 +245,7 @@ impl qobject::FilesHelper {
     fn expand_user(&self, path: &QString) -> QString {
         qs(&expand_user(
             &path.to_string(),
-            std::env::var("HOME").ok().as_deref(),
+            termigator_core::platform::home_text().as_deref(),
         ))
     }
 

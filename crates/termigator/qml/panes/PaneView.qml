@@ -405,7 +405,7 @@ FocusScope {
         Item {
             id: logo
 
-            readonly property int side: 112
+            readonly property int side: 96
 
             visible: view.height >= side + placeholder.hintRoom + buttons.implicitHeight + 3 * placeholder.spacing
             Layout.alignment: Qt.AlignHCenter

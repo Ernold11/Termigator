@@ -199,7 +199,7 @@ impl qobject::FileSyncCore {
 
     fn compare(mut self: Pin<&mut Self>, local: &QString, remote: &QString, direction: &QString) {
         // The roots (local folder exists, remote not empty) are checked in core.
-        let home = std::env::var("HOME").ok();
+        let home = termigator_core::platform::home_text();
         let (local_path, remote) =
             match compare_roots(&stripped(local), &stripped(remote), home.as_deref()) {
                 Ok(roots) => roots,
@@ -474,7 +474,7 @@ impl qobject::FileSyncCore {
         if todo.is_empty() {
             return;
         }
-        let home = std::env::var("HOME").ok();
+        let home = termigator_core::platform::home_text();
         let local_root = expanded_local_root(&stripped(local), home.as_deref());
         let remote_root = stripped(remote).into_bytes();
         // Defence in depth: every local path must stay inside the chosen folder.

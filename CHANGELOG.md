@@ -28,7 +28,7 @@ versions follow [Semantic Versioning](https://semver.org/).
   ("web — Production", "web — Staging"); before, one row stood for all of them and opened the first.
 - **A new crocodile.** The connection test shows it with a question mark while probing, then with a tick
   or a cross; questions (closing a tab, deleting a tunnel…) have it instead of the theme's icon. The app
-  icon and the logo are drawn in the same style, and the one in an empty pane is a little larger.
+  icon and the logo are drawn in the same style.
 
 ### Fixed
 
@@ -41,6 +41,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **Uploads and downloads for a user name with a slash** (a Windows domain user written
   `domain/user`): scp took the target for a local path and the transfer failed with "cp: cannot create
   regular file". The user name now goes to scp and sftp as an option.
+- **Windows: the home folder is found.** SSH keys looked in `.\.ssh` of the folder Termigator started
+  from and offered to create keys there, local shells opened in `C:\`; both now use your user folder.
+  Export → SSH hosts opens in `.ssh` (or your user folder) instead of `System32`.
+- **Windows: a chosen radio button and a ticked checkbox are visible.** They were painted in the
+  colour of the window, so Delete folder did not show which choice was active.
+- **Windows: titles with a dash** no longer read "Test connection â€” web".
+- **Edit → Search hosts works from the Files tab** and with the side panel hidden: it shows Hosts first.
 
 ## [0.10.0] - 2026-12-12
 

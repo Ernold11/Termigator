@@ -33,7 +33,7 @@ pub(super) fn launch_options(app: &mut AppState) -> Value {
 }
 
 pub(super) fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    termigator_core::platform::home_var()
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| PathBuf::from("/"))

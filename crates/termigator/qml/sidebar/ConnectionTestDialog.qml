@@ -100,8 +100,8 @@ QQC2.Dialog {
                 source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (!dlg.report ? "question" : dlg.report.ok ? "ok" : "failed") + ".png"
                 sourceSize.width: 192
                 sourceSize.height: 192
-                Layout.preferredWidth: 96
-                Layout.preferredHeight: 96
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 64
                 smooth: true
             }
             QQC2.TextArea {

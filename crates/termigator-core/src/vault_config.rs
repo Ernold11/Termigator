@@ -22,7 +22,7 @@ use crate::proto::vnc::which_in_path;
 use crate::shell;
 use crate::vault::{self, Secret};
 
-/// `~/.ssh` of the current user: `HOME` (`.` when unset) plus `.ssh`.
+/// `~/.ssh` of the current user: the home folder (`.` when unknown) plus `.ssh`.
 pub fn default_ssh_dir() -> PathBuf {
     crate::platform::home_var()
         .map_or_else(|| PathBuf::from("."), PathBuf::from)

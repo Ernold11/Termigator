@@ -345,7 +345,7 @@ impl qobject::VaultBackend {
     }
 
     fn keygen_command(&self, key_type: &QString, path: &QString, comment: &QString) -> QString {
-        let home = std::env::var("HOME").ok();
+        let home = termigator_core::platform::home_text();
         qs(&vault_config::keygen_command(
             &key_type.to_string(),
             &path.to_string(),

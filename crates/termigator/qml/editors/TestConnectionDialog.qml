@@ -85,8 +85,8 @@ Window {
                 source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (dlg.outcome === true ? "ok" : dlg.outcome === false ? "failed" : "question") + ".png"
                 sourceSize.width: 192
                 sourceSize.height: 192
-                Layout.preferredWidth: 96
-                Layout.preferredHeight: 96
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 64
                 smooth: true
             }
             QQC2.Label {

@@ -66,6 +66,7 @@ const QML_FILES: &[&str] = &[
     "qml/shell/LookCheck.qml",
     "qml/shell/ShowcaseCheck.qml",
     "qml/shell/ThemeSwitchCheck.qml",
+    "qml/shell/ChoiceCheck.qml",
     "qml/shell/SidebarSideCheck.qml",
     "qml/shell/SidebarKeepTabCheck.qml",
     "qml/shell/MenuIconsCheck.qml",
@@ -319,6 +320,10 @@ fn main() {
                 "KNotifications",
             ] {
                 cc.include(format!("{kf6}/{module}"));
+            }
+            // The C++ qmlcachegen writes is UTF-8; without this MSVC reads "—" in the code page.
+            if cc.get_compiler().is_like_msvc() {
+                cc.flag("/utf-8");
             }
             if breeze_runtime_link.is_some() {
                 cc.define("TERMIGATOR_BREEZE_ICONS_RUNTIME", None::<&str>);
