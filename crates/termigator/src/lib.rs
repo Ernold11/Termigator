@@ -121,6 +121,20 @@ pub(crate) fn alpha_windows() -> bool {
 }
 
 pub fn run() -> ExitCode {
+    // The AppImage on a host with a newer glibc (AppRun in scripts/make-appimage.sh): its library
+    // path was for this process only, ld.so has read it; ssh, shells and viewers get the user's own.
+    if let Some(host) = std::env::var_os("TERMIGATOR_HOST_LIBRARY_PATH") {
+        // SAFETY: nothing else runs yet (no thread started, Qt not created), so no one reads the
+        // environment while it changes.
+        unsafe {
+            if host.is_empty() {
+                std::env::remove_var("LD_LIBRARY_PATH");
+            } else {
+                std::env::set_var("LD_LIBRARY_PATH", host);
+            }
+            std::env::remove_var("TERMIGATOR_HOST_LIBRARY_PATH");
+        }
+    }
     // ssh started us as its SSH_ASKPASS helper: answer one prompt, no Qt.
     let channel = std::env::var("TERMIGATOR_ASKPASS_CHANNEL").ok();
     if askpass::is_helper_invocation(channel.as_deref()) {

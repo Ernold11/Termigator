@@ -36,3 +36,35 @@ fn local_shell_answers_offscreen() {
     let shot = fs::metadata(&run.shot).map(|m| m.len()).unwrap_or(0);
     assert!(shot > 0, "no grab at {}", run.shot.display());
 }
+
+/// The AppImage's `AppRun` starts the app with its own `LD_LIBRARY_PATH`: a shell (and so ssh, the
+/// viewers …) must get the user's value, not that one.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_appimage_library_path_stays_in_the_app() {
+    for (host, want) in [("", "unset"), ("/opt/mine", "/opt/mine")] {
+        let name = format!(
+            "local-shell-libs-{}",
+            want.trim_matches('/').replace('/', "-")
+        );
+        let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-home"));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).expect("home dir");
+        fs::write(
+            home.join(".bash_profile"),
+            "echo \"${LD_LIBRARY_PATH-unset} ${TERMIGATOR_HOST_LIBRARY_PATH-unset}\" >~/seen\n",
+        )
+        .expect("profile");
+        let env = [
+            ("HOME", home.to_str().expect("utf-8 path")),
+            ("SHELL", "/bin/bash"),
+            ("LD_LIBRARY_PATH", "/nonexistent/bundle"),
+            ("TERMIGATOR_HOST_LIBRARY_PATH", host),
+        ];
+        let mut run = common::launch_env(&name, CONFIG, &[CHECK], &env);
+        let status = run.wait(60, |_| {});
+        assert!(status.success(), "exit {status}, stderr:\n{}", run.log());
+        let seen = fs::read_to_string(home.join("seen")).expect("the shell read its profile");
+        assert_eq!(seen.trim(), format!("{want} unset"));
+    }
+}

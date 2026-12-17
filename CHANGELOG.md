@@ -44,6 +44,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   to the host's EGL / GL driver broke GL dispatch, and the bundled glibc / libstdc++ no longer shadows
   a newer host one (the host's Mesa/LLVM needs `GLIBC_2.44`, which the bundled glibc lacks). On a host
   with a newer glibc the app now runs against the host glibc; on older ones the bundled copy is used.
+- **The AppImage's libraries stay in the app.** On a distribution with a glibc as new as the image's, the
+  replaced 0.10.0 AppImage passed its library path on, so shells, ssh and the RDP / VNC viewers started
+  from it loaded the image's libraries instead of the system's.
 - **Uploads and downloads for a user name with a slash** (a Windows domain user written
   `domain/user`): scp took the target for a local path and the transfer failed with "cp: cannot create
   regular file". The user name now goes to scp and sftp as an option.

@@ -55,7 +55,12 @@ for n in "${names[@]}"; do
             mkdir -p /root/.config && printf '[General]\nColorScheme=BreezeDark\n[Icons]\nTheme=Adwaita\n' >/root/.config/kdeglobals
             timeout 40 /app/Termigator.AppImage --smoke-check=shell/LookCheck.qml >/tmp/out 2>/tmp/err </dev/null || true
             grep -v 'TabBar.qml:33\|propagateSize\|does not support' /tmp/err | head -5
-            test -s /out/$n.png" >"$OUT/$n.log" 2>&1; then
+            test -s /out/$n.png
+            # The image's library path must not reach the shells and ssh the app starts.
+            echo 'echo \"\${LD_LIBRARY_PATH-unset}\" >/tmp/seen' >/root/.bash_profile
+            TERMIGATOR_SMOKE_TEST=/tmp/shell.png SHELL=/bin/bash timeout 60 /app/Termigator.AppImage --smoke-check=shell/LocalShellCheck.qml </dev/null
+            echo \"LD_LIBRARY_PATH in a local shell: \$(cat /tmp/seen)\"
+            test \"\$(cat /tmp/seen)\" = unset" >"$OUT/$n.log" 2>&1; then
         echo "ok ($(stat -c %s "$OUT/$n.png") bytes)"
     else
         echo "FAILED, see $OUT/$n.log"

@@ -9,8 +9,8 @@
 #   APPDIR_ONLY=1 scripts/make-appimage.sh  stop after the AppDir (scripts/make-deb.sh --bundled packs it)
 #
 # Needs: appimagetool (and squashfs-tools), python3 (licences), patchelf is not needed. The app starts through the
-# bundled dynamic loader (`ld.so --library-path`), so its children (ssh, shells) keep the host's
-# libraries; Qt finds its plugins and QML modules through usr/lib/qt.conf.
+# bundled dynamic loader (`ld.so --library-path`), or on the host's glibc when that is as new (see AppRun);
+# either way its children (ssh, shells) keep the host's libraries; Qt finds its plugins and QML modules through usr/lib/qt.conf.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -181,7 +181,9 @@ host_glibc=$(ldd --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+' | h
 if [ -n "$bundled_glibc" ] && [ -n "$host_glibc" ] &&
     [ "$(printf '%s\n%s\n' "$host_glibc" "$bundled_glibc" | sort -V | head -1)" = "$bundled_glibc" ]; then
     # Host glibc is newer than or equal to the bundled one: only the bundled Qt/KF6 libs are searched.
-    exec env LD_LIBRARY_PATH="$HERE/usr/lib" "$HERE/usr/bin/termigator" "$@"
+    # The app puts the user's own LD_LIBRARY_PATH back first thing (run() in lib.rs), so ssh, shells and
+    # every other child keep the host's libraries; ld.so has read the value by then.
+    exec env TERMIGATOR_HOST_LIBRARY_PATH="$LD_LIBRARY_PATH" LD_LIBRARY_PATH="$HERE/usr/lib" "$HERE/usr/bin/termigator" "$@"
 fi
 exec "$HERE/usr/lib/ld-linux-x86-64.so.2" --library-path "$SYSTEM:$HERE/usr/lib" --argv0 termigator "$HERE/usr/bin/termigator" "$@"
 EOF
