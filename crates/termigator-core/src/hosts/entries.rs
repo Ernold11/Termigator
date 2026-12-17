@@ -347,6 +347,8 @@ pub fn store_entry(
     let label = entry_label(&data);
     label_default(&mut data, label);
     build_conn_command(cfg, &data).map_err(Msg::Warning)?;
+    let label = text(&data, "label");
+    hosttree::move_references(cfg, t.index, strip_space(&label)).map_err(Msg::Warning)?;
     Ok(replace_entry(cfg, "connections", t.index, data))
 }
 

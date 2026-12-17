@@ -116,19 +116,25 @@ impl Names {
         Self(by)
     }
 
+    /// What `want` (case-folded) stands for, by the shortest kind of name that has any.
+    fn get(&self, want: &str) -> Option<&Use> {
+        self.0.iter().find_map(|names| names.get(want))
+    }
+
     /// `want` (case-folded) stands for at most one entry.
     fn single(&self, want: &str) -> bool {
-        self.0
-            .iter()
-            .find_map(|names| names.get(want))
-            .is_none_or(|u| u.same)
+        self.get(want).is_none_or(|u| u.same)
     }
 
     /// The shortest name that stands for this entry alone.
     fn own(&self, entry: &Value) -> String {
+        let full = casefold(&name(entry, 2));
         (0..2)
             .map(|k| name(entry, k))
-            .find(|n| self.single(&casefold(n)))
+            .find(|n| {
+                self.get(&casefold(n))
+                    .is_some_and(|u| u.same && u.full == full)
+            })
             .unwrap_or_else(|| name(entry, 2))
     }
 }

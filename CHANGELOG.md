@@ -9,6 +9,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - **Renaming a host that has no name of its own** (only possible in a hand-written `config.yaml` or a nameless
   MobaXterm session) no longer makes it the SSH gateway of every entry without one. Since 0.3.0.
+- **Renaming a host keeps the tunnels that go through it**, and renaming it in the edit window also keeps the
+  RDP and VNC hosts that use it as their SSH gateway. Before, they kept the old name and stopped working, or
+  went through another host of that name.
+- **Cutting many hosts (Ctrl+X) no longer slows the list down** when there are thousands of them.
+- **Quick connect never offers a host under a name that opens another one** (a host named like another host's
+  "name — folder").
 - **Renaming a host is fast with thousands of hosts**; with 10 000 it froze the window for seconds.
 
 ## [0.11.0] - 2026-12-17

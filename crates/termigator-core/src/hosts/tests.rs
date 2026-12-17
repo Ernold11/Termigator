@@ -249,6 +249,33 @@ fn adding_validates_like_golden() {
 }
 
 #[test]
+fn a_new_name_in_the_editor_keeps_what_goes_through_the_host() {
+    let yaml = "connections:\n- {label: jump, host: j, user: u}\n- {label: desk, protocol: rdp, host: d, ssh_gateway: jump}\n- {label: other, host: o, user: u}\ntunnels:\n- {name: t, via: jump, forwards: ['L 1:x:2']}\n";
+    let refs = |c: &Value| {
+        (
+            text(&seq(c, "connections")[1], "ssh_gateway"),
+            text(&seq(c, "tunnels")[0], "via"),
+        )
+    };
+    let both = |n: &str| (n.to_owned(), n.to_owned());
+    let mut c = cfg(yaml);
+    let edit = |c: &mut Value, data: &str| store_entry(c, "ssh", Some(conn(0)), map(data));
+    assert_eq!(edit(&mut c, "{label: jump, host: j2, user: u}"), Ok(true));
+    assert_eq!(refs(&c), both("jump"));
+    assert_eq!(
+        edit(&mut c, "{label: bastion, host: j2, user: u}"),
+        Ok(true)
+    );
+    assert_eq!(labels(&c, "connections"), ["bastion", "desk", "other"]);
+    assert_eq!(refs(&c), both("bastion"));
+    // Another SSH entry of that name would take them over: refused, nothing changes.
+    let before = c.clone();
+    let out = edit(&mut c, "{label: other, host: j2, user: u}");
+    assert!(matches!(out, Err(Msg::Warning(_))), "{out:?}");
+    assert_eq!(c, before);
+}
+
+#[test]
 fn editing_validates_by_the_stored_protocol() {
     let mut c = cfg(
         "connections:\n- {label: a, host: h, user: u}\n- {label: s, protocol: serial, device: /dev/ttyS0}\n\

@@ -107,6 +107,40 @@ connections:
 }
 
 #[test]
+fn rename_of_a_host_keeps_the_tunnels_that_use_it() {
+    let yaml = r#"
+connections:
+  - {label: jump, host: j.lan}
+  - {label: solo, host: s1.lan}
+tunnels:
+  - {name: a, via: jump, forwards: ["L 1:x:2"]}
+  - {name: b, via: solo, forwards: ["L 3:x:4"]}
+"#;
+    let mut c = cfg(yaml);
+    rename_entry(&mut c, conn(0), "bastion").expect("renamed");
+    let vias: Vec<String> = items(&c, "tunnels").iter().map(|t| s(t, "via")).collect();
+    assert_eq!(vias, ["bastion", "solo"]);
+    let mut c = cfg(yaml);
+    assert!(rename_entry(&mut c, conn(0), "solo").is_err());
+    assert_eq!(c, cfg(yaml));
+}
+
+#[test]
+fn only_the_cut_entries_are_marked_also_after_the_list_changed() {
+    let mut c = sample();
+    let clip = Clip::new(&c, &[conn(0), conn(2)], &[], true);
+    let held = |c: &Value| -> Vec<bool> { (0..4).map(|i| clip.holds_entry(c, conn(i))).collect() };
+    assert_eq!(held(&c), [true, false, true, false]);
+    // An entry put in front moves the others by one.
+    let mut list = items(&c, "connections");
+    list.insert(0, cfg("{label: new, host: n.lan}"));
+    if let Value::Map(pairs) = &mut c {
+        pairs[0].1 = Value::Seq(list);
+    }
+    assert_eq!(held(&c), [false, true, false, true]);
+}
+
+#[test]
 fn copy_of_an_entry_gets_a_free_name_in_the_destination() {
     let mut c = sample();
     let mut st = TreeState::default();

@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::proto::gateway::find_gateway;
+use crate::vault_config::seq;
 
 /// Rename entry `entry` to `name` (its `label`). Its place in the list, its folder and every
-/// other setting stay; RDP / VNC entries that use it as their `ssh_gateway` follow the new name.
+/// other setting stay; the RDP / VNC entries and tunnels that go through it follow the new name.
 /// Refused: a blank name, and one that another entry of the same folder already shows.
 pub fn rename_entry(cfg: &mut Value, entry: EntryRef, name: &str) -> Result<EntryRef, String> {
     let name = strip_space(name);
@@ -14,8 +15,11 @@ pub fn rename_entry(cfg: &mut Value, entry: EntryRef, name: &str) -> Result<Entr
         return Err("A name cannot be empty.".to_owned());
     }
     let key = entry.kind.key();
-    let mut lst = list(cfg, key);
-    let Some(cur) = lst.get(entry.index).filter(|e| is_dict(e)).cloned() else {
+    let Some(cur) = list(cfg, key)
+        .get(entry.index)
+        .filter(|e| is_dict(e))
+        .cloned()
+    else {
         return Err("The entry no longer exists.".to_owned());
     };
     let old = entry_label(&cur);
@@ -37,47 +41,63 @@ pub fn rename_entry(cfg: &mut Value, entry: EntryRef, name: &str) -> Result<Entr
     if taken {
         return Err(format!("“{name}” already exists in {}.", place(&group)));
     }
-    let conns = list(cfg, "connections");
-    // Gateways are looked up by label: the entries reaching this one keep reaching it.
-    // A host without a label is nobody's gateway.
-    let label = strip_space(&text(&cur, "label")).to_owned();
-    let is_gateway = entry.kind == EntryKind::Connection
-        && !label.is_empty()
-        && find_gateway(&conns, cur.get("label"))
-            .is_some_and(|g| std::ptr::eq(g, &conns[entry.index]));
-    let gateway_users: Vec<usize> = if is_gateway {
-        conns
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| strip_space(&text(c, "ssh_gateway")) == label)
-            .map(|(i, _)| i)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let new_label = Value::Str(name.to_owned());
-    let other_ssh_named = conns.iter().enumerate().any(|(i, c)| {
-        i != entry.index && find_gateway(std::slice::from_ref(c), Some(&new_label)).is_some()
-    });
-    if !gateway_users.is_empty() && other_ssh_named {
-        return Err(format!(
-            "Another SSH entry is already called “{name}”; the entries using “{old}” as their SSH gateway would reach it instead."
-        ));
+    if entry.kind == EntryKind::Connection {
+        move_references(cfg, entry.index, name)?;
     }
+    let mut lst = list(cfg, key);
     if let Some(e) = lst.get_mut(entry.index) {
         set_key(e, "label", Value::Str(name.to_owned()));
     }
     set_list(cfg, key, lst);
-    if !gateway_users.is_empty() {
-        let mut conns = list(cfg, "connections");
-        for i in gateway_users {
-            if let Some(c) = conns.get_mut(i) {
-                set_key(c, "ssh_gateway", Value::Str(name.to_owned()));
+    Ok(entry)
+}
+
+/// Before the connection at `index` takes the label `new`: what finds it by its label (the
+/// `ssh_gateway` of RDP / VNC entries, the `via` of tunnels) gets the new one. Refused when another
+/// SSH entry has that label already and would take them over.
+pub(crate) fn move_references(cfg: &mut Value, index: usize, new: &str) -> Result<(), String> {
+    let mut conns = list(cfg, "connections");
+    let Some(cur) = conns.get(index) else {
+        return Ok(());
+    };
+    let old = strip_space(&text(cur, "label")).to_owned();
+    // A host without a label is nobody's gateway.
+    if old.is_empty()
+        || old == new
+        || !find_gateway(&conns, cur.get("label")).is_some_and(|g| std::ptr::eq(g, cur))
+    {
+        return Ok(());
+    }
+    let label = Value::Str(new.to_owned());
+    let other_ssh_named = conns
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != index && find_gateway(std::slice::from_ref(c), Some(&label)).is_some());
+    let follow = |items: &mut [Value], key: &str| {
+        let mut any = false;
+        for item in items {
+            if strip_space(&text(item, key)) == old {
+                set_key(item, key, label.clone());
+                any = true;
             }
         }
+        any
+    };
+    let mut tunnels = list(cfg, "tunnels");
+    let entries_follow = follow(&mut conns, "ssh_gateway");
+    let tunnels_follow = follow(&mut tunnels, "via");
+    if (entries_follow || tunnels_follow) && other_ssh_named {
+        return Err(format!(
+            "Another SSH entry is already called “{new}”; the entries and tunnels using “{old}” as their SSH gateway would reach it instead."
+        ));
+    }
+    if entries_follow {
         set_list(cfg, "connections", conns);
     }
-    Ok(entry)
+    if tunnels_follow {
+        set_list(cfg, "tunnels", tunnels);
+    }
+    Ok(())
 }
 
 /// "the top level" or “folder”, for messages.
@@ -153,9 +173,13 @@ impl Clip {
 
     /// The cut entry `e` (by its place, as long as it is still the same entry there).
     pub fn holds_entry(&self, cfg: &Value, e: EntryRef) -> bool {
-        self.items.iter().any(|i| match i {
-            ClipItem::Entry { .. } => locate(cfg, i) == Some(e),
-            ClipItem::Folder(_) => false,
+        // Asked for every visible row: the cheap comparison first.
+        let Some(row) = seq(cfg, e.kind.key()).get(e.index) else {
+            return false;
+        };
+        self.items.iter().any(|i| {
+            matches!(i, ClipItem::Entry { at, value } if at.kind == e.kind && value == row)
+                && locate(cfg, i) == Some(e)
         })
     }
 
@@ -172,7 +196,7 @@ fn locate(cfg: &Value, item: &ClipItem) -> Option<EntryRef> {
     let ClipItem::Entry { at, value } = item else {
         return None;
     };
-    let lst = list(cfg, at.kind.key());
+    let lst = seq(cfg, at.kind.key());
     if lst.get(at.index) == Some(value) {
         return Some(*at);
     }

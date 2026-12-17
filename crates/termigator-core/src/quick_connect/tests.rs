@@ -100,6 +100,21 @@ fn entries_sharing_a_name_are_told_apart() {
     assert_eq!(quick_label(&c, "web").1, "");
 }
 
+/// A label may read like another entry's longer name; that name then belongs to the label.
+#[test]
+fn a_longer_name_never_opens_another_entry() {
+    let c = cfg(
+        "connections:\n- {label: web, host: one, group: P}\n- {label: web, host: two}\n- {label: web — P, host: three}\n",
+    );
+    for e in entries(&c) {
+        let name = quick_name(&c, e);
+        let QuickMatch::Entry(found) = quick_match(&c, &name) else {
+            panic!("{name}")
+        };
+        assert_eq!(found.get("host"), e.get("host"), "{name}");
+    }
+}
+
 /// The index gives the names that looking through all entries for each one gives.
 #[test]
 fn the_name_index_agrees_with_a_full_search() {
@@ -116,9 +131,12 @@ fn the_name_index_agrees_with_a_full_search() {
     }
     let c = cfg(&yaml);
     let names = Names::new(&c);
-    let single = |n: &str| same(&hits(&c, &casefold(n)));
+    let full = |e: &Value| casefold(&name(e, 2));
     for e in entries(&c) {
-        let slow = (0..2).map(|k| name(e, k)).find(|n| single(n));
+        let slow = (0..2).map(|k| name(e, k)).find(|n| {
+            let hits = hits(&c, &casefold(n));
+            same(&hits) && full(hits[0]) == full(e)
+        });
         assert_eq!(names.own(e), slow.unwrap_or_else(|| name(e, 2)));
     }
     let kinds = |k| entries(&c).filter(|e| names.own(e) == name(e, k)).count();
