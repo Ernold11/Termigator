@@ -48,7 +48,8 @@ macOS runners, not yet tested by people on a Mac).
 - **Secrets:** saved passwords are stored in plain text unless you set a master password
   (scrypt + AES-GCM); the master password is asked once per run and only when needed.
 - **Import / export:** MobaXterm, PuTTY, SuperPuTTY (Windows), Remmina (Linux) and `~/.ssh/config`;
-  backup export.
+  backup export. The first start offers the sessions it finds on the computer (again any time:
+  **Settings → Set Up Termigator…**).
 - **Window:** the menu bar is hidden by default and its menus sit behind the toolbar's **☰**, laid out as
   in KDE applications; `Ctrl+Shift+M` shows the menu bar (as in Konsole), and on Windows a lone `Alt`
   does too. The status bar summarises the side panel's tab in front (hosts or files) and hides with it.
@@ -65,7 +66,7 @@ macOS runners, not yet tested by people on a Mac).
   then Termigator closes, installs it in the same place and starts again with its tabs; your settings stay
   untouched and a failed update leaves the old version working. Elsewhere the dialog points to the release
   page (use your package manager). Nothing is downloaded until you ask; the check tells GitHub only your IP
-  address. Chosen in the welcome window, switched off in **Settings → Configure Termigator… → Application**
+  address. Chosen in the setup window, switched off in **Settings → Configure Termigator… → Application**
   (Check for Updates works either way). How it works and how releases are signed: [packaging/windows/UPDATES.md](packaging/windows/UPDATES.md).
 
 ## Download

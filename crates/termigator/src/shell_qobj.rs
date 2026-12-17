@@ -40,10 +40,11 @@ use termigator_core::update_check;
 use termigator_core::vault;
 use termigator_core::vault_config::{Seal, seal_pending};
 use termigator_core::window::{
-    THEME_ICON_NAME, TrayIcon, about_html, about_update_html, actions_json_value, choose_tray_icon,
-    close_choice_details, close_question, conflicts_json, dialog_size, first_run_message,
+    THEME_ICON_NAME, TrayIcon, about_html, about_update_html, actions_json_value, begin_setup,
+    choose_tray_icon, close_choice_details, close_question, conflicts_json, dialog_size,
     follow_interval_ms, follow_target, follow_wanted, qt_at_least, save_window_state,
-    set_dialog_size, set_window_placement, shortcuts_json_value, window_bool, window_int,
+    set_dialog_size, set_window_placement, setup_state, shortcuts_json_value, window_bool,
+    window_int,
 };
 
 use crate::app::cm_gate::{Budgets, GateKey, ProbeOutcome, ProbeToken};
@@ -110,7 +111,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, version, READ, CONSTANT)]
         #[qproperty(QVariant, actions_table, READ, CONSTANT)]
-        #[qproperty(QString, first_run_message, READ, CONSTANT)]
+        #[qproperty(QString, config_dir, READ, CONSTANT)]
         #[qproperty(QString, about_text, READ, CONSTANT)]
         #[qproperty(QUrl, tray_icon_url, READ, CONSTANT)]
         #[qproperty(QString, tray_icon_name, READ, CONSTANT)]
@@ -162,6 +163,10 @@ pub mod qobject {
         /// `bool(window.get(key, fallback))`.
         #[qinvokable]
         fn window_bool(self: &AppController, key: &QString, fallback: bool) -> bool;
+
+        /// "first", "offer" or "done" (`termigator_core::window::setup_state`).
+        #[qinvokable]
+        fn setup_state(self: &AppController) -> QString;
 
         /// `int(window.get(key) or fallback)`.
         #[qinvokable]
@@ -407,7 +412,8 @@ impl AppState {
         let paths = app_paths();
         save::tighten_modes(&paths);
         termigator_core::remote::listing::clear_edit_cache();
-        let cfg = merge_defaults_owned(save::load(&paths)?);
+        let mut cfg = merge_defaults_owned(save::load(&paths)?);
+        begin_setup(&mut cfg, &paths);
         Ok(AppState {
             paths,
             cfg,
@@ -471,7 +477,7 @@ pub struct AppControllerRust {
     control: Option<ControlServer>,
     version: QString,
     actions_table: QVariant,
-    first_run_message: QString,
+    config_dir: QString,
     about_text: QString,
     tray_icon_url: QUrl,
     tray_icon_name: QString,
@@ -480,11 +486,6 @@ pub struct AppControllerRust {
 
 impl Default for AppControllerRust {
     fn default() -> Self {
-        // The first-run message only needs the config paths, not the handed-over config:
-        // constructed while QML loads, after `run()` called `hand_over`; the state itself is
-        // injected in `initialize`, and the controller takes what it uses instead of the whole
-        // application state.
-        let first_run = first_run_message(&app_paths()).unwrap_or_default();
         let version = env!("CARGO_PKG_VERSION");
         let tray = choose_tray_icon(
             qobject::has_theme_icon(&QString::from(THEME_ICON_NAME)),
@@ -496,7 +497,7 @@ impl Default for AppControllerRust {
         let resolve_icon = |names: &str| qobject::theme_icon(&QString::from(names)).to_string();
         Self {
             deps: crate::inject::Injected::default(),
-            first_run_message: QString::from(first_run.as_str()),
+            config_dir: QString::from(app_paths().config_dir.to_string_lossy().as_ref()),
             control: None,
             version: QString::from(version),
             actions_table: crate::qml_variant::from_json(&actions_json_value(&resolve_icon)),
@@ -723,6 +724,10 @@ impl qobject::AppController {
 
     fn window_bool(&self, key: &QString, fallback: bool) -> bool {
         self.with_state(|app| window_bool(&app.cfg, &key.to_string(), fallback))
+    }
+
+    fn setup_state(&self) -> QString {
+        QString::from(self.with_state(|app| setup_state(&app.cfg)))
     }
 
     fn window_int(&self, key: &QString, fallback: i32) -> i32 {

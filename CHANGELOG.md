@@ -7,6 +7,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A setup window on the first start** instead of the welcome message: it lists the sessions found on this
+  computer (OpenSSH, PuTTY, Remmina, MobaXterm, SuperPuTTY) to import in one go, the look (colours,
+  accent, side of the Hosts / Files panel, with a small preview), a few habits (paste with a right-click,
+  New tab asks where to connect, reopening the last tabs, the local shell on Windows) and the update check.
+  Skip it, or open it again from Settings → Set Up Termigator…. After an update from an older
+  version a banner offers it once.
 - **The SSH editor warns about a user name ssh would refuse** (spaces, control characters, a leading
   "-") under the User field while you type, instead of failing at connect.
 - **The connection picker shows each host's label colour** (Ctrl+Shift+P, and Ctrl+Shift+T where a new tab
@@ -26,6 +32,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The welcome no longer comes back after a crash or a kill when everything was left at its defaults.
 - **The AppImage (and the bundled .deb) starts on newer distributions** such as Fedora 45. The image
   no longer carries the build host's `libOpenGL` / `libGLESv2` (glvnd), whose different version next
   to the host's EGL / GL driver broke GL dispatch, and the bundled glibc / libstdc++ no longer shadows

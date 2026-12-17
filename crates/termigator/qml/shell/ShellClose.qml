@@ -52,6 +52,9 @@ Item {
         }
         shell.raise();
         shell.requestActivate();
+        // Modal: it must not stay behind the window it blocks.
+        if (shell.setupWindow && shell.setupWindow.visible)
+            shell.setupWindow.open();
     }
 
     // The one way in for a close request on the window (onClosing). A request while one of the

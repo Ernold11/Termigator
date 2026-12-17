@@ -4,7 +4,7 @@ import Termigator
 
 // Smoke-only check (tests/update_smoke.rs). TERMIGATOR_UPDATE_URL points at a local "latest release"
 // JSON for 9.9.9. With window.check_updates on: the banner shows 9.9.9, "Skip This Version" hides it
-// and is remembered; the welcome box's check box (a real QMessageBox) reports its state. With it off:
+// and is remembered; a message box's check box (a real QMessageBox) reports its state. With it off:
 // no banner. Prints "update: shown" / "update: none".
 Item {
     id: check
@@ -77,7 +77,7 @@ Item {
         box.open();
         const d = box.current;
         if (!d || d.dialogClass !== "QMessageBox")
-            return fail("welcome box is not a QMessageBox");
+            return fail("message box is not a QMessageBox");
         d.checked = false; // unticks the real check box
         d.click(MessageDialog.Ok);
         if (box.checked !== false)

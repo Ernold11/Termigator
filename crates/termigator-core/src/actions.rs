@@ -704,6 +704,15 @@ pub const ACTIONS: &[Action] = &[
         &["Ctrl+Alt+,"],
     )
     .tip("Change the keys and mouse buttons of the actions"),
+    act(
+        "settings.setup",
+        "Settings",
+        "&Set Up Termigator…",
+        "tools-wizard",
+        &[],
+    )
+    .sep()
+    .tip("Import sessions found on this computer, colors and update checks"),
     // ---- Help
     act(
         "help.host_list_tips",

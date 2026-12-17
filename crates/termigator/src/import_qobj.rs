@@ -33,6 +33,7 @@ use termigator_core::import::ssh_config::{
 use termigator_core::import::windows::{PUTTY_REG, local_moba, local_putty_reg, local_superputty};
 use termigator_core::paths::Paths;
 use termigator_core::vault::plaintext_password_count;
+use termigator_core::window::SETUP_DONE_KEY;
 
 use crate::inject::Injected;
 use crate::shell_qobj::AppState;
@@ -92,6 +93,15 @@ pub mod qobject {
         /// `paths_json`: JSON array of files; `[]` reads Remmina's folders.
         #[qinvokable]
         fn import_remmina(self: &ImportBackend, paths_json: &QString) -> QString;
+
+        /// The sessions found on this computer, for Settings → Set Up Termigator:
+        /// `[{id, label, where, count}]`, only programs with at least one.
+        #[qinvokable]
+        fn local_sources(self: &ImportBackend) -> QString;
+
+        /// Imports the sources `ids_json` (ids of `local_sources`) in one go; one text for all.
+        #[qinvokable]
+        fn import_local(self: &ImportBackend, ids_json: &QString) -> QString;
 
         /// The SSH entries that File → Export would write (0: nothing to export).
         #[qinvokable]
@@ -307,6 +317,30 @@ impl qobject::ImportBackend {
             .json()
     }
 
+    fn local_sources(&self) -> QString {
+        let found: Vec<_> = local_sources()
+            .into_iter()
+            .map(|(id, label, place, count)| {
+                json!({"id": id, "label": label, "where": place, "count": count})
+            })
+            .collect();
+        QString::from(json!(found).to_string().as_str())
+    }
+
+    fn import_local(&self, ids_json: &QString) -> QString {
+        let text = ids_json.to_string();
+        let parsed = serde_json::from_str::<Vec<String>>(&text);
+        let ids = crate::qml_json::logged("import_local", &text, parsed).unwrap_or_default();
+        self.with_state(|app| {
+            combined(
+                ids.iter()
+                    .map(|id| import_source(&mut app.cfg, id))
+                    .collect(),
+            )
+        })
+        .json()
+    }
+
     fn ssh_export_count(&self) -> i32 {
         self.with_state(|app| {
             i32::try_from(export_ssh_config(seq(&app.cfg, "connections"), stamp_now()).exported)
@@ -348,7 +382,11 @@ impl qobject::ImportBackend {
             let out = restore_zip(&app.paths, &path_of(path));
             if out.changed {
                 match save::load(&app.paths) {
-                    Ok(cfg) => app.cfg = merge_defaults_owned(cfg),
+                    Ok(cfg) => {
+                        app.cfg = merge_defaults_owned(cfg);
+                        // A backup from before the key: nothing to offer to its owner.
+                        set_in(&mut app.cfg, &["window", SETUP_DONE_KEY], Value::Bool(true));
+                    }
                     Err(e) => {
                         return Outcome::warning(format!("Restored, but cannot read it:\n{e}"));
                     }
@@ -380,6 +418,80 @@ fn remmina_sources(picked: &[PathBuf], home: &Path) -> Vec<PathBuf> {
         remmina_dirs(xdg.as_deref(), home)
     } else {
         picked.to_vec()
+    }
+}
+
+/// The sessions of other programs on this computer: (id, program, place, how many), none empty.
+fn local_sources() -> Vec<(&'static str, &'static str, String, usize)> {
+    let (home, user) = (home(), local_user());
+    let ssh = default_ssh_config_path(&home);
+    let ssh_count = if ssh.is_file() {
+        parse_ssh_config(&ssh, &home, &user).connections.len()
+    } else {
+        0
+    };
+    let mut out = vec![(
+        "ssh_config",
+        "OpenSSH",
+        ssh.display().to_string(),
+        ssh_count,
+    )];
+    if let Some((place, text)) = local_moba() {
+        let count = parse_moba_export(&text, &user).0.len();
+        out.push(("moba", "MobaXterm", place, count));
+    }
+    if cfg!(windows) {
+        let count = parse_putty_reg(&local_putty_reg(), &user).len();
+        let place = format!("HKEY_CURRENT_USER\\{PUTTY_REG}");
+        out.push(("putty", "PuTTY", place, count));
+    } else if let Some(dir) = default_sessions_dir() {
+        let count = parse_putty_sessions_dir(&dir, &user).len();
+        out.push(("putty", "PuTTY", dir.display().to_string(), count));
+    }
+    if let Some(path) = local_superputty() {
+        let count = parse_putty_export(&path, &user).len();
+        out.push((
+            "superputty",
+            "SuperPuTTY",
+            path.display().to_string(),
+            count,
+        ));
+    }
+    let dirs = remmina_sources(&[], &home);
+    if let Some(first) = dirs.first() {
+        let count = parse_remmina_profiles(&dirs, &[], &home).connections.len();
+        out.push(("remmina", "Remmina", first.display().to_string(), count));
+    }
+    out.retain(|s| s.3 > 0);
+    out
+}
+
+/// Imports the source `id` of [`local_sources`].
+fn import_source(cfg: &mut Value, id: &str) -> Outcome {
+    let (home, user) = (home(), local_user());
+    match id {
+        "ssh_config" => ssh_config(cfg, &default_ssh_config_path(&home), &home, &user),
+        "moba" => moba_text(cfg, &local_moba().map(|m| m.1).unwrap_or_default(), &user),
+        "putty" if cfg!(windows) => {
+            putty_rows(cfg, parse_putty_reg(&local_putty_reg(), &user), &user)
+        }
+        "putty" => putty(cfg, &default_sessions_dir().unwrap_or_default(), &user),
+        "superputty" => putty(cfg, &local_superputty().unwrap_or_default(), &user),
+        "remmina" => remmina(cfg, &remmina_sources(&[], &home), &home),
+        _ => Outcome::warning(format!("Unknown import source: {id}")),
+    }
+}
+
+/// Several imports as one result.
+fn combined(all: Vec<Outcome>) -> Outcome {
+    Outcome {
+        changed: all.iter().any(|o| o.changed),
+        warn: all.iter().any(|o| o.warn),
+        text: all
+            .into_iter()
+            .map(|o| o.text)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
     }
 }
 

@@ -1,0 +1,96 @@
+import QtQuick
+
+// Offscreen check (tests/setup_smoke.rs) of the setup window, one --setup-run=<name> per start:
+//   quit     first start: open, the update check waits; the application quits without an answer
+//   skip     the next start: open again; updates unticked, then closed
+//   menu     done: opens only from the menu; the ssh config ticked, the look and habits clicked, Finish
+//   finish   first start: Finish with nothing changed
+//   offer    a config from before window.setup_done: the banner, closed with its ×
+Item {
+    id: check
+
+    required property var shell
+    readonly property string run: Qt.application.arguments.find(s => s.startsWith("--setup-run=")).slice("--setup-run=".length)
+    readonly property var win: shell.setupWindow
+
+    function expect(ok, what) {
+        if (!ok)
+            throw new Error(what);
+    }
+
+    // Clicks the control named `name` in the setup window.
+    function click(name) {
+        const find = item => item.objectName === name ? item : [...item.children].reduce((hit, c) => hit || find(c), null);
+        const control = find(win.contentItem);
+        expect(control && control.visible, "no " + name);
+        control.click();
+        expect(control.checked, name + " not chosen");
+    }
+
+    function quit() {
+        shell.finishClose();
+    }
+
+    readonly property var runs: ({
+            quit: () => {
+                expect(win && win.visible && win.firstRun, "not open on the first start");
+                expect(!shell.updateTimer.running, "the update check did not wait");
+                // Windows may add what is in this machine's registry (PuTTY, MobaXterm).
+                expect(win.sources.some(s => s.id === "ssh_config" && s.count === 2), "sources " + JSON.stringify(win.sources));
+                expect(win.picked.length === 0, "an import is ticked by default");
+            },
+            skip: () => {
+                expect(win && win.visible && win.firstRun, "not open again after quitting");
+                win.updatesBox.checked = false;
+                win.close();
+                expect(!win.visible && shell.controller.setupState() === "done", "still not answered");
+                expect(shell.updateTimer.running, "the update timer did not start");
+            },
+            menu: () => {
+                expect(!win, "opened by itself though done");
+                shell.shellActions.actions["settings.setup"].trigger();
+                expect(win.visible && !win.firstRun && !win.updatesBox.checked, "not open from the menu");
+                win.pick("ssh_config", true);
+                expect(!shell.sidebarRight, "the panel starts on the right");
+                ["ui_theme-light", "ui_theme-dark", "accent_color-#e9643a", "accent_color-#b875dc", "sidebar_side-right", "paste_on_right_click", "session_restore"].forEach(click);
+                expect(!shell.sidebarRight, "changed before Finish");
+                win.finish();
+                expect(!win.visible, "still open");
+                expect(shell.sidebarRight, "the panel did not move");
+                expect(shell.importHost.lastMessage.startsWith("Imported 2 host(s)"), "message " + shell.importHost.lastMessage);
+                expect(shell.vaultHost.messageWindow.visible, "the result is not shown");
+            },
+            finish: () => {
+                win.finish();
+                expect(!win.visible && shell.importHost.lastMessage === "", "imported without a tick");
+            },
+            offer: () => {
+                expect(!win && shell.controller.setupState() === "offer" && shell.updateTimer.running, "an older config is not a first run");
+                shell.setupOffer = true; // hidden in smoke-test mode
+                expect(shell.setupBanner.visible, "no banner");
+                shell.setupBanner.visible = false; // its × does this
+                expect(shell.controller.setupState() === "done" && !shell.setupOffer, "the × is not remembered");
+            }
+        })
+
+    Timer {
+        interval: 800
+        running: true
+        onTriggered: {
+            try {
+                check.runs[check.run]();
+            } catch (e) {
+                console.error("termigator setup smoke: FAILED in " + check.run + ": " + e.message);
+                Qt.exit(1);
+                return;
+            }
+            console.log("termigator setup smoke: done");
+            const shown = check.win && check.win.visible ? check.win.contentItem : null;
+            if (!shown || !shown.grabToImage(r => {
+                r.saveToFile(check.shell.controller.smokeTestShot);
+                check.quit();
+            }))
+                check.quit();
+        }
+    }
+}

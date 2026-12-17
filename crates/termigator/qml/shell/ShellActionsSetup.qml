@@ -15,6 +15,7 @@ Item {
         a.populate(shell.menuBar);
         a.handle("file.quit", () => shell.requestQuit());
         a.handle("settings.configure", () => shell.openPreferences());
+        a.handle("settings.setup", () => shell.openSetup());
         a.handle("file.open_config_folder", () => {
             const url = shell.controller.configFolderUrl();
             if (url.toString() !== "")

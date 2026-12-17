@@ -11,26 +11,6 @@ PrefPage {
     readonly property bool windows: Qt.platform.os === "windows"
     // An external terminal (setsid + launch.template) exists on Linux only.
     readonly property bool externalTerminal: Qt.platform.os === "linux"
-    // Detected once the page has its window (the dialog), not on every draft change.
-    readonly property var shells: windows && prefsWindow ? JSON.parse(prefsWindow.controller.localShells()) : []
-
-    function windowsShellChoices(current) {
-        const out = [{
-                "text": qsTr("Automatic (WSL, else Command Prompt)"),
-                "value": ""
-            }];
-        for (const s of shells)
-            out.push({
-                "text": s.available ? s.label : qsTr("%1 (not installed)").arg(s.label),
-                "value": s.id
-            });
-        if (current !== "" && current !== "auto" && !out.some(o => o.value === current))
-            out.push({
-                "text": current,
-                "value": current
-            });
-        return out;
-    }
 
     title: qsTr("Terminal")
 
@@ -124,14 +104,7 @@ PrefPage {
         placeholderText: qsTr("your login shell ($SHELL)")
         Kirigami.FormData.label: qsTr("Local shell:")
     }
-    // Windows: the detected shells (local_shell.rs); a value typed into config.yaml by hand stays
-    // selectable as itself.
-    PrefCombo {
-        key: "shell"
-        visible: page.windows
-        model: page.windowsShellChoices(current)
-        // A new list (a hand-typed value appeared or went) resets the index: select again.
-        onModelChanged: Qt.callLater(sync)
+    ShellCombo {
         Kirigami.FormData.label: qsTr("Local shell:")
     }
     PrefField {

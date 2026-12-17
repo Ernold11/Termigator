@@ -510,6 +510,32 @@ QQC2.ApplicationWindow {
                     }
                 }
 
+                // Once after updating from a version without the setup window; any answer ends it.
+                Kirigami.InlineMessage {
+                    id: setupBanner
+
+                    Layout.fillWidth: true
+                    visible: root.setupOffer
+                    type: Kirigami.MessageType.Information
+                    showCloseButton: true
+                    text: qsTr("New: import the sessions found on this computer and review the basics.")
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
+                    actions: Kirigami.Action {
+                        text: qsTr("Set Up…")
+                        icon.name: "configure"
+                        onTriggered: root.openSetup()
+                    }
+                    // The close button.
+                    onVisibleChanged: {
+                        if (visible || !root.setupOffer || root.closedForGood)
+                            return;
+                        root.setupOffer = false;
+                        appController.setWindowBool("setup_done", true);
+                        appController.persist();
+                    }
+                }
+
                 // MultiExec banner above the terminals while it is on.
                 MultiExecBanner {
                     Layout.fillWidth: true
@@ -619,6 +645,13 @@ QQC2.ApplicationWindow {
     readonly property var preferencesDialog: dialogs.preferences
 
     function openPreferences() { return dialogs.openPreferences(); }
+    // The setup window (SetupDialog.qml), null until first opened.
+    readonly property var setupWindow: dialogs.setup
+    function openSetup() { return dialogs.openSetup(); }
+    // The banner that offers the setup to a config from before it existed.
+    property bool setupOffer: false
+    readonly property alias setupBanner: setupBanner
+    readonly property var updateTimer: updateHost.updateTimer
 
     // Connection editors; sets openEditor and handles File → Quick connect….
     EditorHost {
@@ -692,10 +725,13 @@ QQC2.ApplicationWindow {
             showMaximized();
         else
             visible = true;
-        if (appController.firstRunMessage !== "")
-            dialogs.firstRunBox.open();
+        // --warm-up (the Windows installer) waits for this window's first frame and quits.
+        const setup = Qt.application.arguments.includes("--warm-up") ? "done" : appController.setupState();
+        if (setup === "first")
+            openSetup();
         else
             updateHost.startTimer();
+        setupOffer = setup === "offer" && appController.smokeTestShot === "";
     }
 
     ShellTray {

@@ -732,6 +732,17 @@
        "tip": "Change the keys and mouse buttons of the actions",
        "display_only": false,
        "kind": "action"
+      },
+      {
+       "kind": "separator"
+      },
+      {
+       "text": "&Set Up Termigator…",
+       "keys": [],
+       "checkable": false,
+       "tip": "Import sessions found on this computer, colors and update checks",
+       "display_only": false,
+       "kind": "action"
       }
      ]
     },

@@ -399,6 +399,13 @@ Item {
                 }
             },
             {
+                name: "Setup",
+                open: () => {
+                    shell.openSetup();
+                    return shell.setupWindow;
+                }
+            },
+            {
                 name: "Prompt",
                 popup: true,
                 open: () => {

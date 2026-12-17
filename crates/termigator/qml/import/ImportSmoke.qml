@@ -124,6 +124,7 @@ Item {
         () => {
             starts(host.lastMessage, "Restored config.yaml and session.yaml from " + dir + "/restore.zip", "restore");
             expect(host.backend.sshExportCount() === 1, "reloaded: " + host.backend.sshExportCount());
+            expect(shell.controller.setupState() === "done", "a restored older backup is offered the setup");
         },
         () => {
             const grabbed = shell.contentArea.grabToImage(result => {

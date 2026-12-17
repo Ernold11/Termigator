@@ -2,8 +2,8 @@
 //! (`termigator/src/shell_qobj.rs`) are thin conversions over this module.
 //!
 //! Everything here reads or writes the merged config ([`Value`]): follow-the-terminal mode, the
-//! geometry, placement and dialog sizes the window remembers, the close question, the first-run
-//! welcome, and the About / action table / shortcut payloads QML shows.
+//! geometry, placement and dialog sizes the window remembers, the close question, the setup
+//! state, and the About / action table / shortcut payloads QML shows.
 
 use std::path::{Path, PathBuf};
 
@@ -154,18 +154,27 @@ pub fn set_dialog_size(cfg: &mut Value, name: &str, width: i32, height: i32) {
     set_in(cfg, &["window", "dialog_sizes", name], size);
 }
 
-/// The welcome shown when neither config file exists yet.
-pub fn first_run_message(paths: &Paths) -> Option<String> {
-    if paths.config_path.is_file() {
-        return None;
+/// `window.setup_done`: how Settings → Set Up Termigator stands (see [`setup_state`]). Not in the
+/// defaults table: a default would be stripped on save, and the answer lost.
+pub const SETUP_DONE_KEY: &str = "setup_done";
+
+/// At start: without a `config.yaml` this is the first run, noted as "not answered yet" so that
+/// whatever saves the config before the answer (an import, quitting) does not make the next start
+/// look like an update from a version without the key.
+pub fn begin_setup(cfg: &mut Value, paths: &Paths) {
+    if !paths.config_path.is_file() && setup_state(cfg) == "offer" {
+        set_in(cfg, &["window", SETUP_DONE_KEY], Value::Bool(false));
     }
-    Some(format!(
-        "Welcome to Termigator.\n\nYour connections and settings will be saved in {}.\n\n\
-         Add a connection with the + button above the host list (or File → New connection), or \
-         bring your existing sessions in with File → Import (MobaXterm, PuTTY, Remmina, \
-         ~/.ssh/config).",
-        paths.config_dir.display(),
-    ))
+}
+
+/// "first": the first run, not answered yet (the setup window opens, the update check waits for
+/// it); "offer": a config from before the key (a banner offers the setup once); "done".
+pub fn setup_state(cfg: &Value) -> &'static str {
+    match cfg.get("window").and_then(|w| w.get(SETUP_DONE_KEY)) {
+        None | Some(Value::Null) => "offer",
+        Some(v) if truthy(v) => "done",
+        Some(_) => "first",
+    }
 }
 
 /// Whether a "6.10.2"-style version is at least `want` (missing parts count as 0).

@@ -138,18 +138,34 @@ fn dialog_sizes_round_trip_outside_window_dialogs() {
 }
 
 #[test]
-fn first_run_message_names_the_files() {
+fn setup_is_first_until_answered_and_only_offered_to_older_configs() {
     let dir = std::env::temp_dir().join(format!("termigator-u1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let paths = Paths::resolve(
         Layout::ACTIVE,
         &|k: &str| (k == "TERMIGATOR_CONFIG_DIR").then(|| dir.clone().into_os_string()),
         Path::new("/nonexistent-root"),
     );
-    let msg = first_run_message(&paths).expect("no config yet");
-    assert!(msg.starts_with("Welcome to Termigator."));
-    assert!(msg.contains(&format!("will be saved in {}.", dir.display())));
-    assert!(msg.contains("File → Import"));
-    assert!(!msg.contains("repository"));
+    let start = || {
+        let mut cfg = save::load(&paths).expect("load");
+        begin_setup(&mut cfg, &paths);
+        cfg
+    };
+    // Quit without an answer: the window size is saved, the next start is still the first run.
+    let mut cfg = start();
+    assert_eq!(setup_state(&cfg), "first");
+    save_window_state(&mut cfg, false, 1000, 700, 0);
+    save::save(&paths, &cfg, false).expect("save");
+    let mut cfg = start();
+    assert_eq!(setup_state(&cfg), "first");
+    // Answered with every default kept: remembered.
+    set_in(&mut cfg, &["window", SETUP_DONE_KEY], Value::Bool(true));
+    save::save(&paths, &cfg, false).expect("save");
+    assert_eq!(setup_state(&start()), "done");
+    // A config from before the key.
+    std::fs::write(&paths.config_path, "window: {width: 1000}\n").expect("old config");
+    assert_eq!(setup_state(&start()), "offer");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -167,7 +183,6 @@ fn a_stray_config_in_the_source_tree_is_never_read_or_migrated() {
     let doc = save::load(&paths).expect("load");
     assert!(!format!("{doc:?}").contains("10.9.8.7"), "{doc:?}");
     assert!(!cfg.join("config.yaml").exists() && !cfg.join("session.yaml").exists());
-    assert!(first_run_message(&paths).is_some());
     let _ = std::fs::remove_dir_all(&base);
 }
 

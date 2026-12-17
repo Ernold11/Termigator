@@ -18,7 +18,7 @@ Item {
     readonly property alias closeMessageBox: closeSureBox
     readonly property alias restartMessageBox: restartBox
     readonly property alias warningBox: warnBox
-    readonly property alias firstRunBox: welcomeBox
+    readonly property alias setup: setupLoader.item
     readonly property alias tipsBox: tipsDialog
     readonly property alias shortcutsComponent: shortcutsDialog
 
@@ -135,23 +135,6 @@ Item {
     }
 
     MessageBox {
-        id: welcomeBox
-
-        title: "Termigator"
-        text: host.shell.controller.firstRunMessage
-        buttons: MessageDialog.Ok
-        checkBoxText: qsTr("Check for new versions on GitHub (at startup and every few hours)")
-        checked: true
-        // Any way out of the welcome (OK, Esc) stores the choice; then the first check may run.
-        onButtonClicked: {
-            host.shell.controller.setWindowBool("check_updates", checked);
-            host.shell.controller.persist();
-            host.shell.updateStatus = host.shell.controller.updateStatus();
-            host.updateTimer.start();
-        }
-    }
-
-    MessageBox {
         id: tipsDialog
 
         title: qsTr("Hosts & favorites")
@@ -170,6 +153,39 @@ Item {
             + "• Quick connect (File menu, Ctrl+Shift+O): connect as user@host[:port] without saving.\n\n"
             + "• Import MobaXterm sessions (File → Import or + above the list): pick an exported .ini to merge its SSH bookmarks into the host list.\n\n"
             + "• Session log / broadcast: Session menu or terminal tab bar — log embedded output to a file, broadcast one line to all embedded tabs. All keyboard shortcuts: Settings → Configure Keyboard Shortcuts…")
+    }
+
+    // Settings → Set Up Termigator…, the first start and the banner: a new window each time.
+    function openSetup() {
+        if (!setupLoader.item || !setupLoader.item.visible) {
+            setupLoader.active = false;
+            setupLoader.active = true;
+        }
+        setupLoader.item.open();
+    }
+
+    Component {
+        id: setupComponent
+
+        SetupDialog {
+            // qmllint disable unqualified
+            shell: host.shell
+            onDone: {
+                host.applyPreferences();
+                host.shell.setupOffer = false;
+                host.shell.updateStatus = host.shell.controller.updateStatus();
+                // Held back on the first start until this answer; else it runs already.
+                if (firstRun)
+                    host.updateTimer.start();
+            }
+        }
+    }
+
+    Loader {
+        id: setupLoader
+
+        active: false
+        sourceComponent: setupComponent
     }
 
     Component {
