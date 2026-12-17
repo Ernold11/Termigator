@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-17
+
 ### Added
 
 - **A setup window on the first start** instead of the welcome message: it lists the sessions found on this
