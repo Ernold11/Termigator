@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-17
+
 ### Fixed
 
 - **Files: Delete, Rename and Permissions act on the entry the dialog named**, also when the list was read again
@@ -19,8 +21,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **Quick connect never offers a host under a name that opens another one** (a host named like another host's
   "name — folder").
 - **A saved tunnel without an SSH host** says so instead of starting through a host that has no name.
-- **The keys of the file lists (arrows, Enter, F2, Delete…) always work.** After a slow start they could be
-  dead in Files until the list was opened again.
+- **The keys of the file and host lists (arrows, Enter, F2, Delete…) always work.** After a slow start they
+  could be dead until the list was opened again.
 - **Searching and refreshing a host list with thousands of entries is about four times faster** (2000 hosts
   with labelled folders: about 40 ms a key instead of 150).
 - **Renaming a host is fast with thousands of hosts**; with 10 000 it froze the window for seconds.
