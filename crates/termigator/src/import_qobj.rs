@@ -34,7 +34,8 @@ use termigator_core::import::windows::{PUTTY_REG, local_moba, local_putty_reg, l
 use termigator_core::paths::Paths;
 use termigator_core::vault::plaintext_password_count;
 
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 use termigator_core::config::doc::set_in;
 
 #[cxx_qt::bridge]
@@ -127,7 +128,7 @@ pub mod qobject {
 pub struct ImportBackendRust {
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 /// What QML shows after an action.
@@ -192,7 +193,7 @@ impl cxx_qt::Initialize for qobject::ImportBackend {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the backend: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -202,7 +203,7 @@ impl ImportBackendRust {
     /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
     /// follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "ImportBackend");
+        let mut app = self.deps.state("ImportBackend");
         f(&mut app)
     }
 }

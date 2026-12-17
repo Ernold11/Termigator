@@ -2,7 +2,16 @@
 //! that change the folder, the filter and the sort order. The decisions are the service's;
 //! this module carries their effects out.
 
-use super::*;
+use std::pin::Pin;
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
+use termigator_core::config::doc::Value;
+use termigator_core::credentials::apply_credential;
+use termigator_core::remote::files::RowContent;
+
+use super::helpers::{ROLES, USER_ROLE, credentials, qs};
+use super::qobject;
 
 impl qobject::FilesCore {
     pub(super) fn data(&self, index: &QModelIndex, role: i32) -> QVariant {

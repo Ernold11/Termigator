@@ -85,6 +85,18 @@ Item {
         return out;
     }
 
+    // The highest `FLOOD_RESTART_<pid>_<n>` line number in a tab's scrollback (0 when none yet).
+    function floodLastLine(tab) {
+        let last = 0;
+        if (tab.session === null)
+            return last;
+        const re = /FLOOD_RESTART_\d+_(\d+)/g;
+        let m;
+        while ((m = re.exec(tab.session.ext.history)) !== null)
+            last = Number(m[1]);
+        return last;
+    }
+
     function view(tab) {
         return host.viewFor(tab);
     }
@@ -1564,7 +1576,9 @@ Item {
             "fn": () => {
                 // A finite flood well inside the scrollback (10 000 lines by default): if the old
                 // epoch's output leaked into the new session, it would still be there to catch.
-                held.flood = open("flood", "for i in $(seq 1 3000); do echo FLOOD_RESTART_$$_$i; done; sleep 600");
+                // The loop sleeps every 100 lines, so all 3000 take ~0.3 s and the restart below
+                // lands while the flood is still producing output (not after it ended).
+                held.flood = open("flood", "for i in $(seq 1 3000); do echo FLOOD_RESTART_$$_$i; if [ $((i % 100)) -eq 0 ]; then sleep 0.01; fi; done; sleep 600");
             }
         },
         {
@@ -1574,6 +1588,12 @@ Item {
                 const pids = floodPids(t);
                 if (pids.length === 0)
                     return false;
+                // The restart must happen in the middle of the flood: the last marker is still
+                // short of the end, so the old process is genuinely busy when it is replaced.
+                const last = floodLastLine(t);
+                if (last === 0)
+                    return false;
+                expect(last < 3000, "the flood had already ended before the restart: " + last);
                 held.floodPid = pids[0];
                 held.floodOld = t;
                 held.floodNew = area.restartTab(t);

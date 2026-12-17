@@ -28,7 +28,8 @@ use termigator_core::connectivity::probe_connection;
 use termigator_core::hosts::{self, HostList, Outcome, RowKind};
 use termigator_core::proto::ssh;
 
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::{self, AppState};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -380,7 +381,7 @@ pub struct HostListModelRust {
     list: HostList,
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
     status: QString,
     hint: QString,
 }
@@ -429,7 +430,7 @@ impl cxx_qt::Initialize for qobject::HostListModel {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the model: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -439,13 +440,13 @@ impl HostListModelRust {
     /// reentrant invokable happens while it is held (a violation panics on the
     /// `try_borrow_mut` guard); Qt work follows after it ends.
     fn with_list<R>(&self, f: impl FnOnce(&HostList, &mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "HostListModel");
+        let mut app = self.deps.state("HostListModel");
         f(&self.list, &mut app)
     }
 
     /// [`Self::with_list`] for the invokables that change the list state.
     fn with_list_mut<R>(&mut self, f: impl FnOnce(&mut HostList, &mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "HostListModel");
+        let mut app = self.deps.state("HostListModel");
         f(&mut self.list, &mut app)
     }
 }
@@ -883,3 +884,6 @@ impl qobject::HostListModel {
             .unwrap_or_default())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2,10 +2,35 @@
 //! parked start and everything the launch does after the gate (spawn, registration, routing,
 //! attach, the session state and the automatic log).
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::pin::Pin;
+use std::time::Instant;
+
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::QString;
+use serde_json::Value as J;
+use termigator_core::config::doc::Value;
+use termigator_core::proc::pty::SessionSpec as PtySpec;
+use termigator_core::proc::supervisor::AttemptId;
+use termigator_core::proc::tab_start::{
+    GateAnswer, StartStep, TabStart, after_gate, gate_argv, session_spec, tab_start, ungate,
+};
+use termigator_core::session_state::{Effect, Event, Session};
+use termigator_core::text::session_log::auto_log_path_with_home;
+
+use crate::app::gates::Released;
+use crate::gate_start::{Begun, begin_gated, settle};
+use crate::platform;
+use crate::shell_qobj::AppState;
+
 use super::effects::effect_json;
 use super::helpers::{home_dir, launch_options, local_time, parse_json, str_of};
+use super::qobject;
 use super::router::with_router;
-use super::*;
+use super::supervise::{
+    StartError, UNAVAILABLE_TEXT, begin_session, classify_terminal, spawn_session_on,
+};
 
 /// A terminal start held back by the gate (Stage 2.2d, D1): everything
 /// [`qobject::TerminalCore::launch`] needs once the gate lets the attempt
@@ -51,7 +76,7 @@ impl qobject::TerminalCore {
         let plain_seen = self.with_state(|app| app.plain_shell_lines.clone());
         // The mapping from the request to the spec is pure and lives in core.
         let TabStart {
-            mut spec,
+            spec,
             conn,
             inner,
             plain_inner,
@@ -72,10 +97,8 @@ impl qobject::TerminalCore {
         let parked_withdrawn = {
             let r = self.as_mut().rust_mut().get_mut();
             let withdrawn = r.parked.take().map(|p| p.attempt);
-            if let Some(attempt) = withdrawn
-                && let Some(supervisor) = r.supervisor.as_deref()
-            {
-                supervisor.withdrawn(attempt);
+            if let Some(attempt) = withdrawn {
+                r.deps.supervisor("TerminalCore").withdrawn(attempt);
             }
             withdrawn.is_some()
         };
@@ -89,28 +112,23 @@ impl qobject::TerminalCore {
                 r.close_pty(&mut pty);
             }
         }
-        let supervisor_arc = self.as_mut().rust_mut().get_mut().supervisor.clone();
-        let Some(supervisor_arc) = supervisor_arc else {
-            // The same controlled error a refused `begin()` produces.
-            return QString::from(UNAVAILABLE_TEXT);
-        };
+        let supervisor_arc = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .deps
+            .supervisor("TerminalCore")
+            .clone();
         // D2/D3 (Stage 2.2d): the app-built ssh line of a Unix tab may wait at
         // the gate. A `Wait` parks the start — the tab shows the waiting
         // overlay (G5, the holder may be any login to the host), `start()`
         // returns "" (poll without a pty does nothing) and `gate_released`
         // continues the start when the gate lets the attempt through; a
-        // released start that fails reports on `startFailed` (D4).
-        #[cfg_attr(windows, allow(unused_mut))]
-        // Windows tabs run an argv or a login shell, never `BashLc`
-        let mut gated_command: Option<ShellCommand> = None;
-        #[cfg_attr(windows, allow(unused_mut))]
-        let mut parked = false;
-        #[cfg_attr(windows, allow(unused_mut))]
-        let mut gated_attempt: Option<AttemptId> = None;
-        if let ShellCommand::BashLc(line) = &spec.command
-            && let Ok(built) = termigator_core::shell::split(line)
-        {
-            let argv: Vec<OsString> = built.iter().map(OsString::from).collect();
+        // released start that fails reports on `startFailed` (D4). Only a line
+        // the shell splitter accepts is gated (core's `gate_argv`): Windows
+        // tabs run an argv or a login shell, never `BashLc`.
+        let gated = gate_argv(&spec).map(|strings| {
+            let argv: Vec<OsString> = strings.iter().map(OsString::from).collect();
             let env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
             let thread = self.qt_thread();
             // D4: the notify is how a parked start continues (C5): queued into
@@ -122,55 +140,71 @@ impl qobject::TerminalCore {
                     .queue(move |c: Pin<&mut qobject::TerminalCore>| c.gate_released(released))
                     .is_ok()
             };
-            let app = injected_app(&self.app, "TerminalCore").clone();
-            match begin_gated(&app, &supervisor_arc, &argv, &env, deliver) {
+            let app = self.deps.handle("TerminalCore").clone();
+            // The class comes from the terminal's real spawn shape, the same one the ungated
+            // start reports (`begin_session`), so the attempt is begun identically either way.
+            let class = classify_terminal(&spec.command, conn.as_ref()).0;
+            (
+                begin_gated(&app, &supervisor_arc, class, &argv, &env, deliver),
+                argv,
+            )
+        });
+        let (attempt, answer) = match gated {
+            Some((
                 Begun::Run {
                     attempt,
                     argv: run_argv,
-                } => {
-                    gated_attempt = Some(attempt);
-                    if run_argv != argv
-                        && let Some(ungated) = ungated_line(line)
-                    {
-                        gated_command = Some(ShellCommand::BashLc(ungated));
-                    }
-                }
-                Begun::Wait { attempt } => {
-                    gated_attempt = Some(attempt);
-                    parked = true;
-                }
-                Begun::Failed => return QString::from(UNAVAILABLE_TEXT),
+                },
+                argv,
+            )) => {
+                // The gate only rewrites the line on `Ungated`, so a different argv is that
+                // answer (core's `ungate` applies the same single rewrite).
+                let answer = if run_argv == argv {
+                    GateAnswer::Run
+                } else {
+                    GateAnswer::Ungated
+                };
+                (attempt, answer)
             }
-        }
-        let Some(attempt) = gated_attempt.or_else(|| {
+            Some((Begun::Wait { attempt }, _)) => (attempt, GateAnswer::Wait),
+            // `gated_start` already withdrew a refused attempt: nothing may start.
+            Some((Begun::Failed, _)) => return QString::from(UNAVAILABLE_TEXT),
             // Not a gated line (or not splittable): `begin()` first (the attempt is
             // Armed, nothing runs yet — supervise.rs), then the launch.
-            begin_session(Some(supervisor_arc.as_ref()), &spec, conn.as_ref()).ok()
-        }) else {
-            return QString::from(UNAVAILABLE_TEXT);
+            None => match begin_session(Some(supervisor_arc.as_ref()), &spec, conn.as_ref()) {
+                Ok(attempt) => (attempt, GateAnswer::Run),
+                Err(_) => return QString::from(UNAVAILABLE_TEXT),
+            },
         };
-        if let Some(command) = gated_command {
-            spec.command = command;
-        }
-        let parked_start = ParkedStart {
-            attempt,
-            spec,
-            conn,
-            req,
-            plain_inner,
-            inner,
-        };
-        if parked {
-            let wait = effect_json(&Effect::ShowStoppedOverlay {
-                text: waiting_text(parked_start.conn.as_ref()),
-            });
-            self.as_mut().rust_mut().get_mut().parked = Some(parked_start);
-            self.as_mut().emit_effects(vec![wait]);
-            return QString::default();
-        }
-        match self.as_mut().launch(parked_start) {
-            Ok(()) => QString::default(),
-            Err(err) => QString::from(err.as_str()),
+        match after_gate(spec, conn.as_ref(), answer) {
+            StartStep::Park { spec, overlay } => {
+                let parked_start = ParkedStart {
+                    attempt,
+                    spec,
+                    conn,
+                    req,
+                    plain_inner,
+                    inner,
+                };
+                let wait = effect_json(&Effect::ShowStoppedOverlay { text: overlay });
+                self.as_mut().rust_mut().get_mut().parked = Some(parked_start);
+                self.as_mut().emit_effects(vec![wait]);
+                QString::default()
+            }
+            StartStep::Launch(spec) => {
+                let parked_start = ParkedStart {
+                    attempt,
+                    spec,
+                    conn,
+                    req,
+                    plain_inner,
+                    inner,
+                };
+                match self.as_mut().launch(parked_start) {
+                    Ok(()) => QString::default(),
+                    Err(err) => QString::from(err.as_str()),
+                }
+            }
         }
     }
 
@@ -191,26 +225,17 @@ impl qobject::TerminalCore {
             plain_inner,
             inner,
         } = parked;
-        let Some(supervisor) = self.as_mut().rust_mut().get_mut().supervisor.clone() else {
-            return; // not reachable: a gated start needed the Supervisor
-        };
+        let supervisor = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .deps
+            .supervisor("TerminalCore")
+            .clone();
         // The gate fell back after `max_wait` (G4): start with `ControlMaster=no`
         // (Stage 2.2c) — the line keeps its single `ControlMaster=auto` rewritten,
         // or stays as it is when the text does not occur exactly once.
-        let Some(spec) = settle(
-            released,
-            spec,
-            |mut spec| {
-                if let ShellCommand::BashLc(line) = &spec.command
-                    && let Some(ungated) = ungated_line(line)
-                {
-                    spec.command = ShellCommand::BashLc(ungated);
-                }
-                spec
-            },
-            &supervisor,
-            attempt,
-        ) else {
+        let Some(spec) = settle(released, spec, ungate, &supervisor, attempt) else {
             // The application is closing: no message (D4) — the tab goes with it.
             return;
         };
@@ -236,10 +261,12 @@ impl qobject::TerminalCore {
     /// `Err(text)` is the controlled error the tab shows: synchronously as
     /// `start()`'s return value, for a parked start through `start_failed`.
     pub(super) fn launch(mut self: Pin<&mut Self>, p: ParkedStart) -> Result<(), String> {
-        let supervisor_arc = self.as_mut().rust_mut().supervisor.clone();
-        let Some(supervisor) = supervisor_arc.as_deref() else {
-            return Err(UNAVAILABLE_TEXT.to_owned());
-        };
+        let supervisor = self
+            .as_mut()
+            .rust_mut()
+            .deps
+            .supervisor("TerminalCore")
+            .clone();
         let ParkedStart {
             attempt,
             spec,
@@ -254,7 +281,7 @@ impl qobject::TerminalCore {
         // controlled error before any process runs (supervise.rs): the attempt is
         // this session's from here on.
         let mut pty = match spawn_session_on(
-            supervisor,
+            &supervisor,
             attempt,
             &spec,
             conn.as_ref(),
@@ -287,32 +314,11 @@ impl qobject::TerminalCore {
             }
         };
         let title = str_of(&req, "title").to_owned();
-        let startup = conn
-            .as_ref()
-            .and_then(|c| c.get("startup_commands"))
-            .filter(|v| truthy(v))
-            .map(value_str);
-        let auto_reconnect = conn
-            .as_ref()
-            .and_then(|c| c.get("auto_reconnect"))
-            .is_some_and(|v| matches!(v, Value::Bool(true)));
         let carry = str_of(&req, "carry_log").to_owned();
         // Re-read at launch time (as the old static was): a line this run already had to start
         // plainly runs without the bootstrap from the first effect, not only on the retry.
         let plain_seen = self.with_state(|app| needs_plain_shell(app, &inner));
-        let state_spec = SessionSpec {
-            title: title.clone(),
-            startup_commands: startup,
-            auto_reconnect,
-            has_connection: conn.is_some(),
-            reconnect_attempt: req
-                .get("attempt")
-                .and_then(J::as_u64)
-                .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or(0),
-            log_path: None,
-            plain_inner: plain_inner.filter(|_| !plain_seen),
-        };
+        let state_spec = session_spec(&req, conn.as_ref(), plain_inner, plain_seen);
         self.as_mut().rust_mut().inner = inner;
         // Registered before attach: the bridge may deliver the first bytes right after
         // attach_pty(), and the registration already holds this core's delivery address.

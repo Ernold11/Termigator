@@ -402,15 +402,14 @@ pub fn nettool_line(c: &Value, tool: &str) -> Result<(String, String), String> {
     Ok((cmd, title))
 }
 
-/// `launch.probe_timeout` as seconds, 5 s when unusable.
+/// `launch.probe_timeout` as seconds, 5 s when unusable: a positive integer or a finite,
+/// positive float; everything else (missing, zero, negative, `true`/`false`, text such as
+/// `'1.5'`) is the default.
 pub fn probe_timeout(cfg: &Value) -> Duration {
     let secs = match section(cfg, "launch").get("probe_timeout") {
-        Some(Value::Int(i)) if *i != 0 => Some(*i as f64),
-        Some(Value::Float(f)) if *f != 0.0 => Some(*f),
-        Some(Value::Bool(true)) => Some(1.0),
-        Some(Value::Str(s)) if !s.is_empty() => strip_space(s).parse::<f64>().ok(),
-        Some(v) if truthy(v) => None,
-        _ => Some(5.0),
+        Some(Value::Int(i)) if *i > 0 => Some(*i as f64),
+        Some(Value::Float(f)) if f.is_finite() && *f > 0.0 => Some(*f),
+        _ => None,
     };
     secs.and_then(|s| Duration::try_from_secs_f64(s).ok())
         .unwrap_or(DEFAULT_TIMEOUT)

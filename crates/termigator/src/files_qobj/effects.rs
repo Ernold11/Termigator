@@ -2,7 +2,12 @@
 //! synchronously (a refused gate), so handlers may recurse into the service — no borrow is
 //! held across effects.
 
-use super::*;
+use std::pin::Pin;
+
+use termigator_core::remote::files::FilesEffect;
+
+use super::helpers::qs;
+use super::qobject;
 
 impl qobject::FilesCore {
     // ---- effects

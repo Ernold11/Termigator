@@ -1,7 +1,15 @@
 use super::*;
+use serde_json::Value as J;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use termigator_core::config::doc;
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::TERMINAL_EMBEDDED;
 use termigator_core::config::save::merge_defaults;
+use termigator_core::panes::{RestoreSource, RestoreTab, TabRecord};
+use termigator_core::proto::local_shell::LocalShell;
+use termigator_core::proto::rdp::EmbeddedRdp;
+use termigator_core::vault::Secret;
 
 fn cfg(yaml: &str) -> Value {
     merge_defaults(&doc::load(yaml).expect("test yaml"))
@@ -112,14 +120,14 @@ fn snapshot_saved_only_when_enabled_and_restored() {
     records.insert(c, rec("", "htop"));
 
     let mut off = cfg("last_session: {tabs: []}\nzz: 1\n");
-    save_snapshot(&mut off, &p, &records);
+    save_snapshot(&mut off, false, &p, &records);
     assert!(off.get("last_session").is_none());
     assert!(restore_session(&cfg("last_session: {tabs: []}\n"), false).is_none());
     // The restart after a style change reopens the tabs without session_restore.
     assert!(restore_session(&cfg("last_session: {tabs: []}\n"), true).is_some());
 
     let mut on = cfg("window: {session_restore: true}\nlast_session: old\nzz: 1\n");
-    save_snapshot(&mut on, &p, &records);
+    save_snapshot(&mut on, false, &p, &records);
     let text = doc::dump(&on);
     assert!(!text.contains("secret"), "{text}");
     let Value::Map(pairs) = &on else {
@@ -711,4 +719,36 @@ fn qml_plan_consumers_read_only_produced_fields() {
     let rdp_host = qml("rdp/RdpHost.qml");
     let open_tab = function_body(&rdp_host, "function openTab(plan, entryJson)");
     check("qml/rdp/RdpHost.qml: openTab()", open_tab, "plan", &rdp);
+}
+
+/// The field half of the snapshot contract (audit 2 D-4): every key of the `records` object
+/// `PanesArea.shutdown()` builds is a key `parse_records` (plans.rs) reads, and the reader
+/// takes no key the snapshot has no place for. A renamed key would restore a tab with an empty
+/// title / no connection instead of failing anywhere.
+#[test]
+fn qml_panes_snapshot_records_keys_are_parsed_by_parse_records() {
+    use crate::qml_contract::{function_body, literal_keys, qml, quoted_after};
+
+    let source = qml("panes/PanesArea.qml");
+    let sent = literal_keys(function_body(&source, "function shutdown()"));
+
+    let rust = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/panes_qobj/plans.rs"),
+    )
+    .expect("src/panes_qobj/plans.rs");
+    let read = quoted_after(
+        function_body(&rust, "pub fn parse_records(invokable: &str, json: &str)"),
+        // `v\n    .get("conn")` is split across lines.
+        &[".get(\"", "text(v, \""],
+    );
+
+    assert!(!sent.is_empty() && !read.is_empty(), "no keys parsed");
+    let missing: Vec<&String> = sent.difference(&read).collect();
+    let extra: Vec<&String> = read.difference(&sent).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "panes snapshot: `shutdown()` sends {missing:?}, which `parse_records` does not read, \
+         and it reads {extra:?}, which the snapshot does not send — rename one side \
+         (sent: {sent:?}, read: {read:?})"
+    );
 }

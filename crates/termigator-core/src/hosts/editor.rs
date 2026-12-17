@@ -6,18 +6,16 @@
 //! and keys come out in insertion order). The form travels as JSON between QML and Rust; the
 //! entry as `Value::to_json()`.
 
-use std::time::Duration;
-
 use serde_json::{Value as J, json};
 
 use crate::config::doc::Value;
 use crate::config::environments;
 use crate::config::groups::normalize_group_path;
 use crate::config::model::{
-    PROTOCOL_SSH, connection_protocol, section, strip_space, terminal_mode_for_entry, truthy,
-    value_int, value_str,
+    PROTOCOL_SSH, connection_protocol, strip_space, terminal_mode_for_entry, truthy, value_int,
+    value_str,
 };
-use crate::connectivity::{DEFAULT_TIMEOUT, ProbeReport};
+use crate::connectivity::ProbeReport;
 use crate::hosttree::{all_group_names, environment_of};
 use crate::proto::rdp::{RDP_DEFAULT_PORT, RDP_DIALOG_MANAGED_KEYS};
 use crate::proto::serial::{BAUD_RATES, serial_access_problem};
@@ -69,19 +67,6 @@ impl Kind {
 pub fn entry_from_json(j: &J) -> Option<Value> {
     let v = Value::from_json(j);
     (matches!(v, Value::Map(_)) && truthy(&v)).then_some(v)
-}
-
-/// `launch.probe_timeout` for the editors' probe (5 s when unset or unusable).
-pub fn probe_timeout(cfg: &Value) -> Duration {
-    let secs = section(cfg, "launch")
-        .get("probe_timeout")
-        .filter(|v| truthy(v))
-        .and_then(|v| match v {
-            Value::Float(f) => Some(*f),
-            other => value_int(other).map(|i| i as f64),
-        })
-        .filter(|s| s.is_finite() && *s > 0.0);
-    secs.map_or(DEFAULT_TIMEOUT, Duration::from_secs_f64)
 }
 
 pub fn report_json(r: &ProbeReport) -> J {

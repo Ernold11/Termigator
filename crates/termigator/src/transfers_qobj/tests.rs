@@ -1,4 +1,8 @@
-use super::*;
+use std::ffi::OsString;
+use termigator_core::config::doc::Value;
+use termigator_core::vault::Secret;
+
+use super::queue::{LOCKED_TEXT, gate_argv, reveal_with_key, transfer_env};
 
 #[test]
 fn a_password_that_cannot_open_says_why() {

@@ -40,7 +40,7 @@ const PROXY_SSH: i64 = 6;
 
 /// `~/.putty/sessions` (`$HOME`, else the passwd home); `None` if there is no home.
 pub fn default_sessions_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
+    let home = crate::platform::home_var()
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .or_else(crate::platform::current_user_home)?;

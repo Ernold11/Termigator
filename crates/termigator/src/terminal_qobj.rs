@@ -14,52 +14,20 @@
 //! `Timer` that calls `tick()`), and what it wants done comes as `effects(list)`: a QVariant
 //! list of `{"k": kind, …}` maps ([`effects::effect_json`]) that `TabSession.qml` carries out.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
-use std::path::PathBuf;
 use std::pin::Pin;
-use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-#[cfg(not(unix))]
-use termigator_core::proto::local_shell::windows_local_dir;
 
-use cxx_qt::{CxxQtThread, CxxQtType, Threading};
-use cxx_qt_lib::{QList, QString, QStringList, QVariant};
-use serde_json::{Value as J, json};
-use termigator_core::config::doc::Value;
-use termigator_core::config::model::{
-    COPY_ON_SELECT, DEFAULT_SCROLLBACK_LINES, launch_embedded_int, section, strip_space, truthy,
-    value_int, value_str,
-};
-use termigator_core::konsole::{
-    XdgDirs, choose_color_scheme, default_appearance, effective_font_size, pick_terminal_font,
-};
-use termigator_core::proc::pty::{
-    Pty, SessionSink, SessionSpec as PtySpec, ShellCommand, SinkEvent, Size, save_output,
-};
+use cxx_qt::{CxxQtType, Threading};
+use termigator_core::proc::pty::{Pty, SessionSink, Size};
 use termigator_core::proc::sink_worker::SinkWorker;
-use termigator_core::proc::supervisor::{AttemptId, Supervisor};
-use termigator_core::proc::tab_start::{TabStart, tab_start};
-use termigator_core::session_state::{Effect, Event, Session, SessionSpec, StopKey};
-use termigator_core::text::osc7::OSC7_SHELL_SNIPPET;
-use termigator_core::text::session_log::{LocalTime, auto_log_path_with_home};
-use termigator_term_bridge::{PtyEvents, set_pty_events};
+use termigator_core::proc::supervisor::AttemptId;
+use termigator_core::session_state::Session;
 
-use crate::app::gates::Released;
-use crate::app::sessions;
-use crate::platform;
-use crate::shell_qobj::{AppState, AppStateHandle, app_state_handle, borrow_app, injected_app};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 
 mod supervise;
-use supervise::{
-    StartError, UNAVAILABLE_TEXT, begin_session, poll_pty, resolve_closing, spawn_session_on,
-    ungated_line, waiting_text,
-};
-
-use crate::gate_start::{Begun, begin_gated, settle};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -290,16 +258,12 @@ pub struct TerminalCoreRust {
     inner: String,
     shell_pid: u32,
     output_count: i32,
-    /// The handed-over application state (injected in `initialize`): the config every launch,
-    /// log and terminal look reads, borrowed for one call at a time. The `supervisor` above is
-    /// a clone of the same state's.
-    app: Option<AppStateHandle>,
-    /// The one Supervisor of this app instance (a clone of the state's, injected when QML
-    /// constructs the object, like FilesCore's — only the `Arc`, never the
-    /// `AppStateHandle`; the config is still read through the injected handle). Every terminal
-    /// process is one attempt reported to it. `None` before injection: `start()` then
-    /// refuses with a controlled error instead of spawning untracked.
-    supervisor: Option<Arc<Supervisor>>,
+    /// The handed-over application state ([`crate::inject::Injected`], injected in
+    /// `initialize`): the config every launch, log and terminal look reads, borrowed for one
+    /// call at a time, and the one Supervisor of this app instance. Every terminal process is
+    /// one attempt reported to it; before injection `start()` fails loudly instead of spawning
+    /// untracked.
+    deps: Injected,
     /// The Supervisor attempt of this terminal's process, while it is still open. Consumed
     /// (set to `None`) the moment it is resolved — an `exited()` from a real reap, or a
     /// `cancelled()` + `exited()` around a real close — so no path can account for it
@@ -335,8 +299,7 @@ impl Default for TerminalCoreRust {
             inner: String::new(),
             shell_pid: 0,
             output_count: 0,
-            app: None,
-            supervisor: None,
+            deps: Injected::default(),
             attempt: None,
             parked: None,
         }
@@ -348,20 +311,18 @@ impl TerminalCoreRust {
     /// held only inside `f` — no Qt call, signal emission or reentrant invokable happens while
     /// it is held (a violation panics on the `try_borrow_mut` guard); Qt work follows after it.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = borrow_app(&self.app, "TerminalCore");
+        let mut app = self.deps.state("TerminalCore");
         f(&mut app)
     }
 }
 
-/// The one Supervisor of this app instance, injected when QML constructs the terminal (the
-/// same pattern as FilesCore's): every terminal process becomes one attempt reported to
-/// it. The state handle is injected too, so the config and the `Arc` come from the same
-/// state, and is borrowed only for one call at a time.
+/// The state and the one Supervisor of this app instance, injected when QML constructs the
+/// terminal (the same pattern as FilesCore's): every terminal process becomes one attempt
+/// reported to it. Both come from [`crate::inject::Injected::from_root`], so the config and
+/// the `Arc` are the same state's, and the state is borrowed only for one call at a time.
 impl cxx_qt::Initialize for qobject::TerminalCore {
     fn initialize(mut self: Pin<&mut Self>) {
-        let app = app_state_handle();
-        self.as_mut().rust_mut().app = Some(Rc::clone(&app));
-        self.as_mut().rust_mut().supervisor = Some(Arc::clone(&app.borrow().supervisor));
+        self.as_mut().rust_mut().deps = Injected::from_root();
         // Phase 3 (P3-4): the worker created at construction had no Qt thread to
         // hand its events to (nothing flows before this); it is replaced by the
         // real one, whose callback queues into this core. The generation is

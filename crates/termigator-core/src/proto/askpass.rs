@@ -303,8 +303,8 @@ fn broker_path() -> Option<PathBuf> {
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).ok()?;
     let name = channel_name(
-        &std::env::var("USERNAME")
-            .or_else(|_| std::env::var("USER"))
+        &platform::env_var("USERNAME")
+            .or_else(|| platform::env_var("USER"))
             .unwrap_or_default(),
         u64::from_le_bytes(nonce),
     );

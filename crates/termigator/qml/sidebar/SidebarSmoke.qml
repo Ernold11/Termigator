@@ -488,13 +488,21 @@ Item {
             panel.prompt.combo.editText = "lab";
             panel.prompt.accept();
             expect(groupOf("db") === "lab/db", "folder moved " + groupOf("db"));
+        },
+        () => {
+            // The closing dialog hands the focus back when its exit ends; a rename started
+            // before that loses its field's focus (and commits the old name) — seen on Windows.
+            if (panel.prompt.visible)
+                return false;
             // Rename folder: the name in place in its row; Enter takes it.
             shell.requestActivate();
             panel.startRename(panel.hosts.groupRow("lab"));
         },
         () => {
-            const field = panel.list.itemAtIndex(panel.editingRow).renameField;
-            if (!field.activeFocus)
+            // The rebuilt list may not have created the row's delegate yet (seen on Windows).
+            const row = panel.list.itemAtIndex(panel.editingRow);
+            const field = row ? row.renameField : null;
+            if (field === null || !field.activeFocus)
                 return false;
             expect(field.text === "lab" && field.selectedText === "lab", "rename field " + field.text + " / " + field.selectedText);
             field.text = "infra";

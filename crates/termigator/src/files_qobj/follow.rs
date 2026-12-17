@@ -2,7 +2,13 @@
 //! panel's follow verdict asks for (R21). The verdict is the service's; this module applies
 //! its effects.
 
-use super::*;
+use std::pin::Pin;
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+
+use super::helpers::qs;
+use super::qobject;
 
 impl qobject::FilesCore {
     pub(super) fn follow_directory(self: Pin<&mut Self>, path: &QString, enabled: bool) {

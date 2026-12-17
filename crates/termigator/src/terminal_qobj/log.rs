@@ -1,9 +1,17 @@
 //! The session log and the asciicast recording: starting / stopping them, their paths, the
 //! "save terminal output" write and the suggested recording name.
 
+use std::path::PathBuf;
+use std::pin::Pin;
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use termigator_core::proc::pty::save_output;
+use termigator_core::session_state::Event;
+
 use super::helpers::{home_dir, launch_options, local_time};
 use super::look::opt_bool;
-use super::*;
+use super::qobject;
 
 impl qobject::TerminalCore {
     pub(super) fn start_log(mut self: Pin<&mut Self>, path: &QString) -> QString {

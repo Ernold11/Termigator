@@ -21,7 +21,8 @@ use termigator_core::remote::listing::human_size;
 use termigator_core::remote::local_ops;
 
 use crate::files_qobj::{credentials, qs, text_json};
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 use crate::transfers_qobj::{LOCKED_TEXT, reveal_conn};
 
 #[cxx_qt::bridge]
@@ -110,7 +111,7 @@ pub mod qobject {
 pub struct FilesHelperRust {
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 /// Qt hands out `C:/dir` on Windows; the rest of the app (and the user) spells it `C:\\dir`.
@@ -174,7 +175,7 @@ impl cxx_qt::Initialize for qobject::FilesHelper {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the helper: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -184,7 +185,7 @@ impl FilesHelperRust {
     /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
     /// follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "FilesHelper");
+        let mut app = self.deps.state("FilesHelper");
         f(&mut app)
     }
 }

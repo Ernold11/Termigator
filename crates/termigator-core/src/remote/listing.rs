@@ -499,11 +499,7 @@ pub fn with_typed_password(conn: &Value, password: &str) -> Value {
 }
 
 fn default_edit_root() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")))
-        .unwrap_or_else(|| PathBuf::from(".cache"));
+    let base = platform::cache_home().unwrap_or_else(|| PathBuf::from(".cache"));
     base.join("termigator").join("edit")
 }
 

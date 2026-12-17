@@ -16,6 +16,7 @@ mod files_qobj;
 mod files_sync_qobj;
 mod gate_start;
 mod import_qobj;
+mod inject;
 mod job_windows;
 mod panes_qobj;
 mod platform;
@@ -278,7 +279,7 @@ pub fn run() -> ExitCode {
     )
     .opacity
         < 100;
-    shell_qobj::hand_over(startup);
+    let state = inject::hand_over(startup);
     termigator_term_bridge::register_ghostty_types();
     // A see-through terminal background (Preferences → Terminal) needs windows with alpha; set
     // before the first window so the setting can change without a restart. Windows: only when it is
@@ -319,9 +320,7 @@ pub fn run() -> ExitCode {
     // Stage 2.1f (F6): the gate registry stops first, while the QObjects are
     // still alive — the `Refused` callbacks may touch them. The supervisor
     // ends after that, with the QML objects gone.
-    let releases = shell_qobj::borrow_handle(&shell_qobj::app_state_handle())
-        .gates
-        .shutdown();
+    let releases = inject::borrow_handle(&state).gates.shutdown();
     for release in releases {
         release.fire();
     }
@@ -339,8 +338,13 @@ pub fn run() -> ExitCode {
     termigator_core::proto::ssh::remove_private_key_copies();
     termigator_core::proto::askpass::shutdown_broker();
     // An update: the installer waits for this process to end and starts the new version itself;
-    // only when it cannot start does this version come back as asked.
-    if !update_qobj::run_armed_installer() && shell_qobj::restarting() {
+    // only when it cannot start does this version come back as asked. Taken once, before the
+    // handle goes away, from the state the QObjects wrote.
+    let (armed, restart_asked) = {
+        let mut app = inject::borrow_handle(&state);
+        (app.update.take_armed(), app.restart)
+    };
+    if !update_qobj::run_armed_installer(armed) && restart_asked {
         restart();
     }
     if let Some(dir) = warm_up {

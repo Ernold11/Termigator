@@ -216,8 +216,17 @@ Item {
         () => {
             expect(area.paneCount === 2 && layout().root.children[0].type === "pane", "close pane unwraps");
             expect(area.activePane === 0, "active " + area.activePane);
-            press(shell, Qt.Key_S, Qt.ControlModifier | Qt.AltModifier);
+            // The rebuild reparents the panes and drops the focus; the active pane's view must get
+            // it back (PanesArea.sync → focusCurrent), so keys keep reaching the terminal.
+            const view = area.paneViews[area.activePane];
+            const term = area.terminalHost.viewFor(area.activeTab);
+            const focused = view.activeFocus || (term !== null && term.term.activeFocus);
+            if (!focused && waitTicks++ < 20)
+                return retry;
+            waitTicks = 0;
+            expect(focused, "the active pane's view lost the focus");
         },
+        () => press(shell, Qt.Key_S, Qt.ControlModifier | Qt.AltModifier),
         // Session → Rename (Ctrl+Alt+S): the dialog, then a stripped title.
         () => {
             const left = panes()[0];

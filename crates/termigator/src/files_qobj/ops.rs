@@ -2,7 +2,21 @@
 //! bookmarks, drag and drop, edit in place and the remembered settings (columns, two panes,
 //! the terminal-user probe, the local folder), plus the window close.
 
-use super::*;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::SystemTime;
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use serde_json::{Value as J, json};
+use termigator_core::config::doc::Value;
+use termigator_core::remote::listing::{
+    RemoteEntry, display_name, edit_cache_path, host_key, human_size, mode_bits, remote_join,
+};
+use termigator_core::remote::panel::{self, Row, file_fingerprint, local_drop_paths, parse_drag};
+
+use super::helpers::{delete_question_text, int_list, qs, set_in, slot, string_list, text_json};
+use super::qobject;
 
 impl qobject::FilesCore {
     // ---- transfers
@@ -477,9 +491,9 @@ impl qobject::FilesCore {
         // Cancellation order: the Supervisor hears about the cancel first, then the process
         // group is signalled. `exited()` comes later, from the worker, once it holds the
         // real outcome — a cancel alone is never reported as an exit.
-        let supervisor = self.supervisor.clone();
+        let supervisor = self.deps.supervisor("FilesCore").clone();
         for (_, (cancel, attempt)) in self.as_mut().rust_mut().pending.drain() {
-            if let (Some(supervisor), Some(attempt)) = (supervisor.as_deref(), attempt) {
+            if let Some(attempt) = attempt {
                 supervisor.cancelled(attempt);
             }
             cancel.cancel();
@@ -488,9 +502,7 @@ impl qobject::FilesCore {
         // Gate-held starts (Stage 2.2c) never spawned: their attempts are withdrawn, so
         // the gate lets them go (and forgets the notify with the owner entry).
         for (_, gated) in self.as_mut().rust_mut().gated.drain() {
-            if let Some(supervisor) = supervisor.as_deref() {
-                supervisor.withdrawn(gated.attempt);
-            }
+            supervisor.withdrawn(gated.attempt);
         }
         // A shell start parked at the gate (Stage 2.1g, U4): the same — withdrawn,
         // and its env (with the secrets) wiped.

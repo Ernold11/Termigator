@@ -2,7 +2,30 @@
 //! handles, starting / resuming / retrying jobs through the ControlMaster gate, the cancel
 //! and the close. The decisions and the counters are core's; this module drives them.
 
-use super::*;
+use std::ffi::OsString;
+use std::pin::Pin;
+use std::sync::mpsc::TryRecvError;
+
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::QString;
+use termigator_core::config::model::section;
+use termigator_core::proc::supervisor::{Observed, Supervised};
+use termigator_core::proc::transfer::{self, Event, ResumePlan};
+use termigator_core::proto::scp::{SftpResume, sftp_resume_argv};
+use termigator_core::proto::ssh_master::with_control_master_no;
+use termigator_core::remote::transfers::{
+    Applied, CancelStep, JobState, TransferJob, close_question, job_json, resumed, retried,
+    title_text, ungated_argv,
+};
+
+use crate::app::gates::Released;
+use crate::files_qobj::classify_ssh;
+use crate::gate_start::{Begun, begin_gated, settle};
+use crate::inject::borrow_handle;
+
+use super::TransfersCoreRust;
+use super::qobject;
+use super::queue::{Meta, NON_UTF8_MSG, ResumeBuild, gate_argv, transfer_env};
 
 fn qs(s: &str) -> QString {
     QString::from(s)
@@ -14,11 +37,9 @@ impl qobject::TransfersCore {
         // The registry lives in the shared state (GUI thread only): `queue_scp` finds the
         // thread there through the caller's injected handle. The entry stays after close —
         // `queue()` on a dead object returns `Err`, which the caller reports.
-        let app = shell_qobj::injected_app(&self.app, "TransfersCore").clone();
+        let app = self.deps.handle("TransfersCore").clone();
         let name = name.to_string();
-        shell_qobj::borrow_handle(&app)
-            .transfer_queues
-            .insert(name, thread);
+        borrow_handle(&app).transfer_queues.insert(name, thread);
     }
 
     pub(super) fn poll(mut self: Pin<&mut Self>) {
@@ -149,12 +170,8 @@ impl qobject::TransfersCore {
         // Stage 2.1d-c (T6/T7): the attempt is begun before the gate decides, and
         // the gate identity is the ssh command line the Files builder produces for
         // the same `conn` — the key comes from `ssh -G`, the probe from
-        // `ssh -O check`. `None` = the jobs start exactly as they did before
-        // Stage 2.1d (T7).
-        let Some(supervisor) = self.supervisor.clone() else {
-            self.start_now(id, job, m, None, false);
-            return;
-        };
+        // `ssh -O check`. The Supervisor always comes from the injected state.
+        let supervisor = self.deps.supervisor("TransfersCore").clone();
         // The classification argv (T7): the scp argv, or — for a resume, whose
         // real argv is built in the worker — the gate's ssh argv (T6).
         if !m.resume {
@@ -198,8 +215,15 @@ impl qobject::TransfersCore {
                 .is_ok()
         };
         let env = transfer_env(std::env::vars_os());
-        let app = shell_qobj::injected_app(&self.app, "TransfersCore").clone();
-        match begin_gated(&app, &supervisor, &gate_ssh, &env, deliver) {
+        let app = self.deps.handle("TransfersCore").clone();
+        match begin_gated(
+            &app,
+            &supervisor,
+            classify_ssh(&gate_ssh).0,
+            &gate_ssh,
+            &env,
+            deliver,
+        ) {
             Begun::Run {
                 attempt,
                 argv: run_argv,
@@ -312,9 +336,7 @@ impl qobject::TransfersCore {
         let Some(attempt) = self.as_mut().rust_mut().gated.remove(&id) else {
             return;
         };
-        let Some(supervisor) = self.supervisor.clone() else {
-            return; // not reachable: a gated start needed the Supervisor
-        };
+        let supervisor = self.deps.supervisor("TransfersCore").clone();
         let Some(job) = self.as_mut().rust_mut().queue.get(id).cloned() else {
             supervisor.withdrawn(attempt);
             return;
@@ -345,13 +367,12 @@ impl qobject::TransfersCore {
         let observed = class_argv
             .map(|a| classify_ssh(&a).1)
             .unwrap_or(Observed::Foreground);
-        let Some((job, meta, observed, ungated)) = settle(
-            released,
-            (job, meta, observed, false),
-            |(job, meta, observed, _)| (job, meta, observed, true),
-            &supervisor,
-            attempt,
-        ) else {
+        // `Ungated` is the only release that rewrites the command (G4); like
+        // `as_user_released`, the flag is computed from the release itself.
+        let ungated = released == Released::Ungated;
+        let Some((job, meta, observed)) =
+            settle(released, (job, meta, observed), |c| c, &supervisor, attempt)
+        else {
             self.job_failed_closing(id);
             return;
         };
@@ -392,10 +413,8 @@ impl qobject::TransfersCore {
                     // A start parked at the gate has no handle (T8): its
                     // attempt is withdrawn — it never spawned — and the wait
                     // ends as a cancel reported like a queued one.
-                    if let Some(attempt) = self.as_mut().rust_mut().gated.remove(&id)
-                        && let Some(supervisor) = self.supervisor.as_ref()
-                    {
-                        supervisor.withdrawn(attempt);
+                    if let Some(attempt) = self.as_mut().rust_mut().gated.remove(&id) {
+                        self.deps.supervisor("TransfersCore").withdrawn(attempt);
                     }
                     self.as_mut().updated(id);
                     self.as_mut().finished(id);
@@ -501,10 +520,8 @@ impl qobject::TransfersCore {
                     // A start parked at the gate has no handle (T8): its
                     // attempt is withdrawn — it never spawned — and the job is
                     // reported finished like a queued one cancelled at close.
-                    if let Some(attempt) = self.as_mut().rust_mut().gated.remove(&id)
-                        && let Some(supervisor) = self.supervisor.as_ref()
-                    {
-                        supervisor.withdrawn(attempt);
+                    if let Some(attempt) = self.as_mut().rust_mut().gated.remove(&id) {
+                        self.deps.supervisor("TransfersCore").withdrawn(attempt);
                     }
                     self.as_mut().updated(id);
                     self.as_mut().finished(id);

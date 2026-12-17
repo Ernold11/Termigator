@@ -25,7 +25,7 @@ pub fn is_executable(p: &Path) -> bool {
 /// First `dir\name` on `PATH` that exists, trying the `PATHEXT` extensions (`.EXE` ...).
 pub(super) fn search_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+    let pathext = super::pathext();
     let names = super::pathext_names(name, &pathext);
     std::env::split_paths(&path)
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))

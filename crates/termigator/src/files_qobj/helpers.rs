@@ -5,10 +5,26 @@
 //! error-text helper live in the service (`termigator_core::remote::files`) and are
 //! re-exported for the modules that shared them.
 
-use termigator_core::proc::runner::{Outcome, RunnerError, Running};
-use termigator_core::proc::supervisor::{AttemptId, Observed, SshClass, Supervisor};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::time::Duration;
 
-use super::*;
+use cxx_qt_lib::QString;
+use serde_json::Value as J;
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::{section, strip_space};
+use termigator_core::proc::runner::{
+    self, Command, DEFAULT_MAX_OUTPUT, Outcome, RunnerError, Running,
+};
+use termigator_core::proc::supervisor::{AttemptId, Observed, SshClass, Supervisor};
+use termigator_core::proto::ssh::{Env, ssh_password_env};
+use termigator_core::remote::files::{FilesCtx, FilesService};
+use termigator_core::remote::listing::{Argv, RemoteEntry, RemoteOps, display_name};
+
+use crate::shell_qobj::AppState;
+use crate::transfers_qobj::reveal_conn;
+
+use super::FilesCoreRust;
 
 pub(crate) fn qs(s: &str) -> QString {
     QString::from(s)
@@ -345,7 +361,7 @@ impl FilesCoreRust {
     /// emission or reentrant invokable happens while it is held (a violation panics on the
     /// `try_borrow_mut` guard). Worker threads only ever receive owned data extracted here.
     pub(super) fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "FilesCore");
+        let mut app = self.deps.state("FilesCore");
         f(&mut app)
     }
 
@@ -367,7 +383,7 @@ impl FilesCoreRust {
         &mut self,
         f: impl FnOnce(&mut FilesService, &FilesCtx<'_>) -> R,
     ) -> R {
-        let app = shell_qobj::borrow_app(&self.app, "FilesCore");
+        let app = self.deps.state("FilesCore");
         let env = Env::system();
         let launch = section(&app.cfg, "launch").clone();
         let ctx = FilesCtx {
@@ -383,7 +399,7 @@ impl FilesCoreRust {
         &mut self,
         f: impl FnOnce(&mut FilesService, &mut Value, &FilesCtx<'_>) -> R,
     ) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "FilesCore");
+        let mut app = self.deps.state("FilesCore");
         let env = Env::system();
         let launch = section(&app.cfg, "launch").clone();
         let ctx = FilesCtx {

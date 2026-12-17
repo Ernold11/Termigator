@@ -452,7 +452,7 @@ mod tests {
             std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
             let mut path = OsString::from(&dir);
             path.push(":");
-            path.push(std::env::var_os("PATH").unwrap_or_default());
+            path.push(crate::platform::env_var_os("PATH").unwrap_or_default());
             BTreeMap::from([(OsString::from("PATH"), path)])
         };
         let input = argv(&["ssh", "u@h.invalid"]);

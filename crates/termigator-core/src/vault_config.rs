@@ -24,7 +24,7 @@ use crate::vault::{self, Secret};
 
 /// `~/.ssh` of the current user: `HOME` (`.` when unset) plus `.ssh`.
 pub fn default_ssh_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    crate::platform::home_var()
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
         .join(".ssh")
 }
@@ -380,7 +380,7 @@ pub fn free_key_path(ssh_dir: &Path, key_type: &str) -> String {
 pub fn default_comment() -> String {
     let user = ["LOGNAME", "USER", "LNAME", "USERNAME"]
         .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .find_map(|k| crate::platform::env_var(k).filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "user".to_owned());
     let host = crate::platform::hostname().unwrap_or_else(|| "localhost".to_owned());
     format!("{user}@{host}")

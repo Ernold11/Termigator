@@ -7,57 +7,14 @@ use super::*;
 
 use std::process::ExitStatus;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 use supervise::{
-    UNAVAILABLE_TEXT, classify_terminal, exit_code, poll_pty, poll_verdict, resolve_closing,
-    supervised_session, ungated_line, waiting_text,
+    StartError, UNAVAILABLE_TEXT, classify_terminal, exit_code, poll_pty, poll_verdict,
+    resolve_closing, supervised_session,
 };
 use termigator_core::proc::pty::PtyError;
+use termigator_core::proc::pty::{Pty, SessionSpec as PtySpec, ShellCommand, Size};
 use termigator_core::proc::supervisor::{EntryState, Observed, SshClass, SupEvent};
-
-/// The `Ungated` rewrite (Stage 2.2c) touches the app-built line only when the
-/// text `ControlMaster=auto` occurs exactly once; zero or several occurrences
-/// leave the line as it is.
-#[test]
-fn ungated_line_replaces_a_single_occurrence() {
-    assert_eq!(
-        ungated_line("sshpass -e ssh -o ControlMaster=auto u@h.invalid"),
-        Some("sshpass -e ssh -o ControlMaster=no u@h.invalid".to_owned())
-    );
-    assert_eq!(
-        ungated_line("ssh -o ControlMaster=no u@h.invalid"),
-        None,
-        "nothing to gate"
-    );
-    assert_eq!(
-        ungated_line("ssh -o ControlMaster=auto -o X=ControlMaster=auto u@h.invalid",),
-        None,
-        "two occurrences: the rewrite could target the wrong one"
-    );
-}
-
-/// The waiting overlay text (Stage 2.2d, D3): `user@host` with a user, the
-/// bare host without one, and an unnamed login without a connection.
-#[test]
-fn waiting_text_names_the_destination() {
-    assert_eq!(
-        waiting_text(Some(&conn_yaml("host: h.example\nuser: adam\n"))),
-        "Waiting for another login to adam@h.example…"
-    );
-    assert_eq!(
-        waiting_text(Some(&conn_yaml("host: h.example\n"))),
-        "Waiting for another login to h.example…"
-    );
-    assert_eq!(
-        waiting_text(Some(&conn_yaml("user: adam\n"))),
-        "Waiting for another login to adam@…",
-        "an entry without a host still names its user"
-    );
-    assert_eq!(
-        waiting_text(None),
-        "Waiting for another login to …",
-        "no connection: an unnamed login"
-    );
-}
 
 fn conn_yaml(text: &str) -> Value {
     yaml(text)

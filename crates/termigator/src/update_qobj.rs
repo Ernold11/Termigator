@@ -10,14 +10,14 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Mutex;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QVariant};
 use termigator_core::update_check;
 use termigator_core::update_install::{self, Installation, Pending};
 
-use crate::shell_qobj::{self, AppState, AppStateHandle, SMOKE_TEST_ENV, UPDATE_URL_ENV};
+use crate::inject::Injected;
+use crate::shell_qobj::{AppState, SMOKE_TEST_ENV, UPDATE_URL_ENV};
 
 /// Tests only (with [`UPDATE_URL_ENV`]): treat this folder as the installation to update.
 pub const UPDATE_ROOT_ENV: &str = "TERMIGATOR_UPDATE_ROOT";
@@ -98,14 +98,14 @@ pub struct UpdateControllerRust {
     can_install: bool,
     /// The handed-over application state (injected in `initialize`): the shared config and
     /// paths the shell owns.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 impl Default for UpdateControllerRust {
     fn default() -> Self {
         Self {
             can_install: this_installation().is_some(),
-            app: None,
+            deps: Injected::default(),
         }
     }
 }
@@ -114,7 +114,7 @@ impl cxx_qt::Initialize for qobject::UpdateController {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the controller: the shared state the shell
         // owns. There is no fallback — a missing hand_over fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -123,22 +123,33 @@ impl UpdateControllerRust {
     /// signal emission or reentrant invokable happens while it is held (a violation panics on
     /// the `try_borrow_mut` guard).
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "UpdateController");
+        let mut app = self.deps.state("UpdateController");
         f(&mut app)
     }
 }
 
 /// The installer to start once the app has quit, armed by `prepare_install`.
-struct Armed {
+pub(crate) struct Armed {
     installer: PathBuf,
     installation: Installation,
     pending: Pending,
     config_dir: PathBuf,
 }
 
-static ARMED: Mutex<Option<Armed>> = Mutex::new(None);
-/// The installer the last signature check passed.
-static VERIFIED: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The update run's state, kept in [`AppState`] (GUI thread only): the installer armed for the
+/// quit and the one the last signature check passed. `Default` is a run that has neither.
+#[derive(Default)]
+pub(crate) struct UpdateRun {
+    armed: Option<Armed>,
+    verified: Option<PathBuf>,
+}
+
+impl UpdateRun {
+    /// The armed installer, taken once after the event loop ([`run_armed_installer`]).
+    pub(crate) fn take_armed(&mut self) -> Option<Armed> {
+        self.armed.take()
+    }
+}
 
 fn test_mode() -> bool {
     std::env::var_os(UPDATE_URL_ENV).is_some_and(|u| !u.is_empty())
@@ -244,9 +255,7 @@ impl qobject::UpdateController {
         let name = name.to_string();
         let size = update_install::size_from_qml(size);
         let keys = test_keys();
-        if let Ok(mut v) = VERIFIED.lock() {
-            *v = None;
-        }
+        self.with_state(|app| app.update.verified = None);
         let thread = self.qt_thread();
         let spawned = std::thread::Builder::new()
             .name("termigator-update-verify".into())
@@ -254,17 +263,21 @@ impl qobject::UpdateController {
                 let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
                 let result =
                     update_install::verify_download(&installer, &signature, &name, size, &keys);
-                if result.is_ok()
-                    && let Ok(mut v) = VERIFIED.lock()
-                {
-                    *v = Some(installer.clone());
-                }
+                let verified = result.is_ok().then(|| installer.clone());
                 if result.is_err() {
                     // Never left where it could be started by mistake.
                     let _ = std::fs::remove_file(&installer);
                 }
                 let error = result.err().unwrap_or_default();
-                let _ = thread.queue(move |m| m.verified(QString::from(error.as_str())));
+                let _ = thread.queue(move |mut m| {
+                    // The state lives on the GUI thread: the result lands here, not in the worker.
+                    if let Some(path) = verified {
+                        m.as_mut()
+                            .rust_mut()
+                            .with_state(|app| app.update.verified = Some(path));
+                    }
+                    m.verified(QString::from(error.as_str()));
+                });
             });
         if let Err(e) = spawned {
             eprintln!("termigator: update: cannot start the signature check: {e}");
@@ -273,7 +286,7 @@ impl qobject::UpdateController {
 
     fn prepare_install(&self, installer: &QString, version: &QString) -> QString {
         let installer = PathBuf::from(installer.to_string());
-        let verified = VERIFIED.lock().ok().and_then(|v| v.clone());
+        let verified = self.with_state(|app| app.update.verified.clone());
         let installation = match update_install::install_precheck(
             verified.as_deref(),
             &installer,
@@ -295,19 +308,12 @@ impl qobject::UpdateController {
             },
             config_dir,
         };
-        match ARMED.lock() {
-            Ok(mut a) => {
-                *a = Some(armed);
-                QString::default()
-            }
-            Err(_) => QString::from("internal error"),
-        }
+        self.with_state(|app| app.update.armed = Some(armed));
+        QString::default()
     }
 
     fn cancel_install(&self) {
-        if let Ok(mut a) = ARMED.lock() {
-            *a = None;
-        }
+        self.with_state(|app| app.update.armed = None);
     }
 
     fn take_outcome(&self) -> QVariant {
@@ -326,8 +332,8 @@ impl qobject::UpdateController {
 /// After the event loop: starts the armed installer, which waits for this process to end, installs
 /// and starts Termigator again. False when nothing was armed or it could not start (the caller then
 /// restarts the old version as asked).
-pub fn run_armed_installer() -> bool {
-    let Some(armed) = ARMED.lock().ok().and_then(|mut a| a.take()) else {
+pub fn run_armed_installer(armed: Option<Armed>) -> bool {
+    let Some(armed) = armed else {
         return false;
     };
     // Tests: the stand-in installer is a script.

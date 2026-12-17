@@ -76,7 +76,7 @@ pub struct Tunnel {
 
 /// The current environment overlaid with `extra`.
 pub fn with_system_env(extra: &BTreeMap<OsString, OsString>) -> BTreeMap<OsString, OsString> {
-    let mut env: BTreeMap<_, _> = std::env::vars_os().collect();
+    let mut env: BTreeMap<_, _> = crate::platform::process_env();
     env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
     env
 }

@@ -86,10 +86,10 @@ pub fn parse_keygen_line(output: &str) -> Option<KeyLine> {
 fn tool_command(argv: &[&str], vars: &[&str]) -> Command {
     let mut c = Command::new(argv);
     if cfg!(windows) {
-        c.env = std::env::vars_os().collect();
+        c.env = crate::platform::process_env();
     }
     for v in vars {
-        if let Some(val) = std::env::var_os(v) {
+        if let Some(val) = crate::platform::env_var_os(v) {
             c.env.insert(OsString::from(v), val);
         }
     }
@@ -231,7 +231,7 @@ pub fn parse_agent_list(code: i32, stdout: &str) -> Option<BTreeSet<String>> {
 
 /// Fingerprints loaded in the agent; `None` when there is no agent or `ssh-add` is missing.
 pub fn agent_fingerprints() -> Option<BTreeSet<String>> {
-    std::env::var_os("SSH_AUTH_SOCK").filter(|s| !s.is_empty())?;
+    crate::platform::env_var_os("SSH_AUTH_SOCK").filter(|s| !s.is_empty())?;
     if !crate::proto::vnc::which_in_path("ssh-add") {
         return None;
     }

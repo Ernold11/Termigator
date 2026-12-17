@@ -1,22 +1,21 @@
 //! Application shell: `AppController`, exposed to QML as `Termigator.AppController`.
 //!
 //! The merged config ([`Value`]) and the layout of the whole UI live in one shared [`AppState`]
-//! (GUI thread only; owned by `run()`, which loads it and calls [`hand_over`] once before QML
-//! starts — there is no fallback that would construct a default config implicitly).
+//! (GUI thread only; owned by `run()`, which loads it and calls `inject::hand_over` once before
+//! QML starts — there is no fallback that would construct a default config implicitly).
 //! The controller's typed invokables read and change it and `persist()` writes
-//! it; every QObject (the controller and the areas in `<area>_qobj.rs`) holds an injected
-//! [`AppStateHandle`] and borrows it through [`borrow_app`] for one call, and leaves saving
+//! it; every QObject (the controller and the areas in `<area>_qobj.rs`) holds the state through
+//! [`crate::inject::Injected`] and borrows it for one call, and leaves saving
 //! to `controller.persist()` in QML, which also emits `configChanged`. It also runs the control socket (`--toggle` / `--show`),
 //! registers the KGlobalAccel "Show / hide Termigator" action and hands QML the action table
 //! as a QVariant.
 //! The other areas add their own `<area>_qobj.rs` rather than growing this object.
 
-use std::cell::{RefCell, RefMut};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -358,9 +357,9 @@ pub mod qobject {
 }
 
 /// The layout and the merged config: owned by `run()`, which loads it before the QApplication
-/// exists and hands it over before the QML engine starts ([`hand_over`], which replaces the
-/// stored state), then shared by every QObject through the [`AppStateHandle`] injected in its
-/// `initialize()` for the rest of the event loop.
+/// exists and hands it over before the QML engine starts ([`crate::inject::hand_over`], which
+/// replaces the stored state), then shared by every QObject through the
+/// [`crate::inject::Injected`] taken in its `initialize()` for the rest of the event loop.
 pub struct AppState {
     pub paths: Paths,
     pub cfg: Value,
@@ -385,6 +384,12 @@ pub struct AppState {
     /// removed on close: `queue()` on a dead object only returns `Err`. GUI thread only.
     pub transfer_queues:
         HashMap<String, CxxQtThread<crate::transfers_qobj::qobject::TransfersCore>>,
+    /// Set by `requestRestart`: `main` starts a new process after the event loop ends (the
+    /// session is kept for the new process). GUI thread only.
+    pub restart: bool,
+    /// The pending update: the installer armed by `prepare_install` and the one the last
+    /// signature check passed. GUI thread only.
+    pub update: crate::update_qobj::UpdateRun,
 }
 
 impl AppState {
@@ -402,17 +407,10 @@ impl AppState {
             gates: GateRegistry::new(Budgets::default()),
             plain_shell_lines: Vec::new(),
             transfer_queues: HashMap::new(),
+            restart: false,
+            update: Default::default(),
         })
     }
-}
-
-/// The config layout of the app (ADR-13).
-/// Set by `requestRestart`: `main` starts a new process after the event loop ends.
-static RESTART: AtomicBool = AtomicBool::new(false);
-
-/// Whether the user asked for a restart in this run (the session is kept for the new process).
-pub fn restarting() -> bool {
-    RESTART.load(Ordering::SeqCst)
 }
 
 pub(crate) fn app_paths() -> Paths {
@@ -424,7 +422,6 @@ pub(crate) fn app_paths() -> Paths {
 }
 
 thread_local! {
-    static APP: RefCell<Option<AppStateHandle>> = const { RefCell::new(None) };
     static CONTROL: RefCell<Option<ControlServer>> = const { RefCell::new(None) };
 }
 
@@ -444,54 +441,6 @@ pub fn release_control() {
     drop(CONTROL.with(|c| c.borrow_mut().take()));
 }
 
-/// A shared handle to the handed-over [`AppState`]: clones all borrow the one state the shell
-/// saves (`Rc`, GUI thread only, like the state itself). Injected into every QObject that needs
-/// it in `initialize()`; a handle is never a copy — mutations through it are exactly the ones
-/// [`borrow_app`] hands out and `persist()` saves.
-pub(crate) type AppStateHandle = Rc<RefCell<AppState>>;
-
-/// Hands the loaded config to the QObjects that `ShellWindow.qml` creates. `run()` calls this
-/// once before QML starts; calling it again replaces the stored state (what
-/// [`app_state_handle`] then sees), it is not an error.
-pub fn hand_over(state: AppState) {
-    APP.with(|s| *s.borrow_mut() = Some(Rc::new(RefCell::new(state))));
-}
-
-/// A clone of the handle to the handed-over state ([`AppStateHandle`]): the state itself is
-/// shared, never copied. Fails loudly before [`hand_over`] — there is no fallback that would
-/// construct a default config implicitly.
-pub(crate) fn app_state_handle() -> AppStateHandle {
-    APP.with(|s| {
-        s.borrow().as_ref().map(Rc::clone).expect(
-            "AppState is not handed over: run() must load it and call hand_over() before the QML \
-             engine starts; tests construct AppState and call hand_over() on the current thread",
-        )
-    })
-}
-
-/// The checked handle of an injected state: a QObject that `initialize()` did not give a
-/// handle fails loudly here instead of silently working on a default config (audit L-2).
-pub(crate) fn injected_app<'a>(app: &'a Option<AppStateHandle>, owner: &str) -> &'a AppStateHandle {
-    app.as_ref().unwrap_or_else(|| {
-        panic!(
-            "{owner} has no AppState: initialize() must inject the handed-over state \
-             (run() calls hand_over() before the QML engine starts)"
-        )
-    })
-}
-
-/// The injected state, borrowed for one call (audit L-2). Fails loudly when `initialize()`
-/// did not inject it or when a borrow is held across a callback (an invokable reentering).
-pub(crate) fn borrow_app<'a>(app: &'a Option<AppStateHandle>, owner: &str) -> RefMut<'a, AppState> {
-    borrow_handle(injected_app(app, owner))
-}
-
-/// [`borrow_app`] for a handle the caller already holds.
-pub(crate) fn borrow_handle(app: &AppStateHandle) -> RefMut<'_, AppState> {
-    app.try_borrow_mut()
-        .expect("AppState borrow held across a callback")
-}
-
 const BUNDLED_TRAY_ICON: &str = "qrc:/qt/qml/Termigator/qml/assets/icons/termigator-64.png";
 
 /// The source tree of a development build, the base of `assets/` there. A release build has
@@ -507,9 +456,9 @@ fn source_root() -> Option<PathBuf> {
 }
 
 pub struct AppControllerRust {
-    /// The handed-over application state, injected in `initialize` (audit L-2): the one state
+    /// The handed-over application state, taken in `initialize` (audit L-2): the one state
     /// every invokable reads and `persist()` saves.
-    app: Option<AppStateHandle>,
+    deps: crate::inject::Injected,
     control: Option<ControlServer>,
     version: QString,
     actions_table: QVariant,
@@ -537,7 +486,7 @@ impl Default for AppControllerRust {
         let shot = std::env::var_os(SMOKE_TEST_ENV).unwrap_or_default();
         let resolve_icon = |names: &str| qobject::theme_icon(&QString::from(names)).to_string();
         Self {
-            app: None,
+            deps: crate::inject::Injected::default(),
             first_run_message: QString::from(first_run.as_str()),
             control: None,
             version: QString::from(version),
@@ -566,7 +515,7 @@ impl cxx_qt::Initialize for qobject::AppController {
         // Injected once, when QML constructs the controller: the one state every invokable
         // reads and `persist()` saves. There is no fallback — a missing `hand_over` fails here,
         // loudly.
-        self.as_mut().rust_mut().app = Some(app_state_handle());
+        self.as_mut().rust_mut().deps = crate::inject::Injected::from_root();
         // The source tree's assets in a development build, else the copy compiled into the app
         // (an installed build without the hicolor theme icon, e.g. on Windows).
         let assets = match source_root().map(|r| r.join("assets")) {
@@ -595,14 +544,12 @@ impl cxx_qt::Initialize for qobject::AppController {
         // gate. Without this object (a smoke run without `ShellWindow`) nobody
         // takes the receiver: the events wait in the channel until the process
         // ends, which is short and acceptable.
-        let receiver = borrow_app(&self.app, "AppController")
-            .supervisor
-            .take_receiver();
+        let receiver = self.deps.state("AppController").supervisor.take_receiver();
         if let Some(rx) = receiver {
             // The busy flag lives in the registry (C4): published at the end of
             // every state-changing method, so an `acquire` from Files wakes
             // this pump too.
-            let busy = borrow_app(&self.app, "AppController").gates.busy_flag();
+            let busy = self.deps.state("AppController").gates.busy_flag();
             let thread = self.qt_thread();
             let started = std::thread::Builder::new()
                 .name("termigator-gate-pump".to_owned())
@@ -642,7 +589,7 @@ impl AppControllerRust {
     /// reentrant invokable happens while it is held (a violation panics on the
     /// `try_borrow_mut` guard); Qt work follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = borrow_app(&self.app, "AppController");
+        let mut app = self.deps.state("AppController");
         f(&mut app)
     }
 }
@@ -938,13 +885,13 @@ impl qobject::AppController {
 
     fn save_window_state(&self, width: i32, height: i32, list_width: i32) {
         self.with_state(|app| {
-            save_window_state(&mut app.cfg, restarting(), width, height, list_width);
+            save_window_state(&mut app.cfg, app.restart, width, height, list_width);
             let _ = save_config(&app.paths, &app.cfg); // closing anyway — never block exit
         });
     }
 
     fn request_restart(&self) {
-        RESTART.store(true, Ordering::SeqCst);
+        self.with_state(|app| app.restart = true);
     }
 
     fn set_window_placement(&self, x: i32, y: i32, with_position: bool, maximized: bool) {

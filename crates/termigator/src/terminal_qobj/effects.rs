@@ -1,8 +1,16 @@
 //! The tab effects: the state machine's [`Effect`]s as the JSON `TabSession.qml` applies,
 //! the QVariant emission and the dispatch that feeds the machine and arms its timer.
 
+use std::pin::Pin;
+use std::time::Duration;
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::{QList, QVariant};
+use serde_json::{Value as J, json};
+use termigator_core::session_state::{Effect, Event};
+
 use super::start::remember_plain_shell;
-use super::*;
+use super::{TerminalCoreRust, qobject};
 
 /// The JSON of one [`Effect`] for `TabSession.qml`.
 pub(super) fn effect_json(e: &Effect) -> J {

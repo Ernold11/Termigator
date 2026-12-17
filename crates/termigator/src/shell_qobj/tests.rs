@@ -16,6 +16,8 @@ fn state(yaml: &str) -> AppState {
         gates: GateRegistry::new(Budgets::default()),
         plain_shell_lines: Vec::new(),
         transfer_queues: std::collections::HashMap::new(),
+        restart: false,
+        update: Default::default(),
     }
 }
 
@@ -23,7 +25,7 @@ fn state(yaml: &str) -> AppState {
 /// silent default config (PHASE 2): it panics with the fix in the message and nothing is
 /// cached for later access to work by accident.
 #[test]
-fn app_state_handle_panics_loudly_before_hand_over() {
+fn from_root_panics_loudly_before_hand_over() {
     // Capture the panic message instead of printing it into the test log.
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let default_hook = std::panic::take_hook();
@@ -43,16 +45,19 @@ fn app_state_handle_panics_loudly_before_hand_over() {
         }
     }));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let handle = app_state_handle();
-        let _state = handle.borrow_mut();
+        let injected = crate::inject::Injected::from_root();
+        let _state = injected.state("test");
     }));
     // Nothing was cached: a second access fails the same way instead of silently working.
     let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let handle = app_state_handle();
-        let _state = handle.borrow_mut();
+        let injected = crate::inject::Injected::from_root();
+        let _state = injected.state("test");
     }));
     std::panic::set_hook(default_hook);
-    assert!(result.is_err(), "uninitialized app_state_handle must panic");
+    assert!(
+        result.is_err(),
+        "uninitialized Injected::from_root must panic"
+    );
     assert!(
         again.is_err(),
         "the failed access must not have inserted state"
@@ -66,12 +71,11 @@ fn app_state_handle_panics_loudly_before_hand_over() {
     assert!(seen.contains("hand_over"), "{seen}");
 }
 
-/// `app_state_handle` works on exactly the state `hand_over` received, and handing over again
-/// replaces it (the contract the shell always had, now the only way in).
+/// `hand_over` works on exactly the state it received, and handing over again replaces it
+/// (the contract the shell always had, now the only way in).
 #[test]
-fn app_state_handle_uses_the_handed_over_state() {
-    hand_over(state("window: {follow_konsole: true}\n"));
-    let handle = app_state_handle();
+fn hand_over_uses_the_handed_over_state() {
+    let handle = crate::inject::hand_over(state("window: {follow_konsole: true}\n"));
     let seen = {
         let mut app = handle.borrow_mut();
         app.last_konsole_pid = Some(7);
@@ -79,8 +83,7 @@ fn app_state_handle_uses_the_handed_over_state() {
     };
     assert!(seen);
     assert_eq!(handle.borrow_mut().last_konsole_pid, Some(7));
-    hand_over(state(""));
-    let handle = app_state_handle();
+    let handle = crate::inject::hand_over(state(""));
     assert!(!{
         let app = handle.borrow_mut();
         window_bool(&app.cfg, "follow_konsole", false)
@@ -88,13 +91,12 @@ fn app_state_handle_uses_the_handed_over_state() {
     assert_eq!(handle.borrow_mut().last_konsole_pid, None);
 }
 
-/// The reentrancy rule behind `borrow_app` ("no borrow across a callback") is enforced, not
-/// just a comment: the nested access panics on the held borrow, and the unwind releases the
-/// borrow — the handed-over state stays usable and correct afterwards.
+/// The reentrancy rule behind the state borrow ("no borrow across a callback") is enforced,
+/// not just a comment: the nested access panics on the held borrow, and the unwind releases
+/// the borrow — the handed-over state stays usable and correct afterwards.
 #[test]
 fn nested_app_borrow_fails_and_releases_the_borrow() {
-    hand_over(state("window: {follow_konsole: true}\n"));
-    let handle = app_state_handle();
+    let handle = crate::inject::hand_over(state("window: {follow_konsole: true}\n"));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _outer = handle.borrow_mut();
         let _inner = handle.borrow_mut();

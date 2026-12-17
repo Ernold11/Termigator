@@ -5,7 +5,30 @@
 //! environment, the gate / supervisor / spawn plumbing, the transfer queue and the editor
 //! start.
 
-use super::*;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cxx_qt::{CxxQtType, Threading};
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::strip_space;
+use termigator_core::proc::runner::{CancelHandle, Command};
+use termigator_core::proc::supervisor::{AttemptId, Supervisor};
+use termigator_core::proto::ssh_master::with_control_master_no;
+use termigator_core::remote::files::{RunPurpose, SideStat, TransferJob};
+use termigator_core::remote::listing::{Argv, RemoteEntry};
+use termigator_core::shell::split;
+
+use crate::app::gates::Released;
+use crate::gate_start::{Begun, begin_gated, settle};
+use crate::transfers_qobj::{QueueError, ScpRequest, queue_scp};
+
+use super::helpers::{
+    LIST_TIMEOUT, SupervisedError, classify_ssh, command_env, credentials, qs, report_exit,
+    spawn_attempt,
+};
+use super::qobject;
 
 /// Where a gate-held command goes once the gate lets it through (Stage 2.2c): the panel's
 /// own command (its purpose and ticket live in the [`FilesService`], under the same token)
@@ -100,7 +123,7 @@ impl qobject::FilesCore {
         cmd.env = env;
         cmd.timeout = Some(Duration::from_secs(LIST_TIMEOUT));
         // Worker threads get owned data plus this `Arc` clone — never a borrow of the state.
-        let supervisor = injected_supervisor(&self.supervisor, "FilesCore").clone();
+        let supervisor = self.deps.supervisor("FilesCore").clone();
         // The gate decides: a listing waits for the terminal's login (G5), and the
         // answer comes back through `gate_released` (C5 lives in `begin_gated`).
         let thread = self.qt_thread();
@@ -109,8 +132,15 @@ impl qobject::FilesCore {
                 .queue(move |c: Pin<&mut qobject::FilesCore>| c.gate_released(token, released))
                 .is_ok()
         };
-        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
-        match begin_gated(&app, &supervisor, &cmd.argv, &cmd.env, deliver) {
+        let app = self.deps.handle("FilesCore").clone();
+        match begin_gated(
+            &app,
+            &supervisor,
+            classify_ssh(&cmd.argv).0,
+            &cmd.argv,
+            &cmd.env,
+            deliver,
+        ) {
             Begun::Run {
                 attempt,
                 argv: run_argv,
@@ -228,7 +258,7 @@ impl qobject::FilesCore {
         let Some(gated) = self.as_mut().rust_mut().gated.remove(&token) else {
             return;
         };
-        let supervisor = injected_supervisor(&self.supervisor, "FilesCore").clone();
+        let supervisor = self.deps.supervisor("FilesCore").clone();
         let GatedStart {
             attempt,
             cmd,
@@ -315,7 +345,7 @@ impl qobject::FilesCore {
         } = job;
         let queue = self.transfers_id.to_string();
         let host_label = self.host_label();
-        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
+        let app = self.deps.handle("FilesCore").clone();
         let result = queue_scp(
             ScpRequest {
                 queue: &queue,
@@ -396,7 +426,7 @@ impl qobject::FilesCore {
             return;
         };
         // Worker threads get owned data plus this `Arc` clone — never a borrow of the state.
-        let supervisor = injected_supervisor(&self.supervisor, "FilesCore").clone();
+        let supervisor = self.deps.supervisor("FilesCore").clone();
         // A side command waits at the gate like a listing, but says nothing: it
         // is a background stat, not a panel action (C6 is only for `run()`).
         let thread = self.qt_thread();
@@ -405,8 +435,15 @@ impl qobject::FilesCore {
                 .queue(move |c: Pin<&mut qobject::FilesCore>| c.gate_released(token, released))
                 .is_ok()
         };
-        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
-        match begin_gated(&app, &supervisor, &cmd.argv, &cmd.env, deliver) {
+        let app = self.deps.handle("FilesCore").clone();
+        match begin_gated(
+            &app,
+            &supervisor,
+            classify_ssh(&cmd.argv).0,
+            &cmd.argv,
+            &cmd.env,
+            deliver,
+        ) {
             Begun::Run {
                 attempt,
                 argv: run_argv,
@@ -482,9 +519,7 @@ impl qobject::FilesCore {
     /// still reaps it). No `exited()` — the real end is unknown here; the attempt stays open
     /// for the shutdown sweep.
     fn stop_unwatched(&self, attempt: AttemptId, stop: &CancelHandle) {
-        if let Some(supervisor) = self.supervisor.as_deref() {
-            supervisor.cancelled(attempt);
-        }
+        self.deps.supervisor("FilesCore").cancelled(attempt);
         stop.cancel();
     }
 

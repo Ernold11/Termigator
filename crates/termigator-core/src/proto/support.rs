@@ -38,7 +38,7 @@ fn windows_viewer(which: Which) -> bool {
     let program_files: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"]
         .iter()
         .filter(|_| cfg!(windows))
-        .filter_map(std::env::var_os)
+        .filter_map(|k| crate::platform::env_var_os(k))
         .map(Into::into)
         .collect();
     let env = DetectEnv {

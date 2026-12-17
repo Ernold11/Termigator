@@ -1,28 +1,37 @@
 //! The session's live state: the output tap handling, the resizes, the reaping poll, the
 //! overlay keys and the attention events, plus the close and the local queries.
 
+use std::pin::Pin;
+use std::time::Instant;
+
+#[cfg(not(unix))]
+use termigator_core::proto::local_shell::windows_local_dir;
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::{section, truthy};
+use termigator_core::proc::pty::{Pty, SinkEvent, Size};
+use termigator_core::session_state::{Event, StopKey};
+use termigator_core::text::osc7::OSC7_SHELL_SNIPPET;
+
+use crate::platform;
+
 use super::look::{bell_due, opt_bool};
 use super::router::{sink_batch_is_current, with_router};
-use super::*;
+use super::supervise::{poll_pty, resolve_closing};
+use super::{TerminalCoreRust, qobject};
 
 impl TerminalCoreRust {
     /// The owner's `Pty::close()` with the attempt accounting (Stage 2.1c §7 C/D):
     /// cancellation signalled while the process is alive, the exit reported only from the
-    /// real `wait()` inside [`Pty::close`]. Without a Supervisor the pty is just closed,
-    /// as before. A close that cannot reap leaves the attempt open (the shutdown sweep
-    /// resolves it).
+    /// real `wait()` inside [`Pty::close`]. A close that cannot reap leaves the attempt open
+    /// (the shutdown sweep resolves it).
     pub(super) fn close_pty(&mut self, pty: &mut Pty) {
         // The reader must stop waiting for this (GUI) thread before the pty closes — closing
         // a ConPTY may wait until its output is read (back-pressure, bridge).
         termigator_term_bridge::cancel_feed_ghostty_pty(self.id, self.epoch);
-        match (self.supervisor.as_deref(), self.attempt) {
-            (Some(supervisor), attempt) => {
-                self.attempt = resolve_closing(supervisor, attempt, pty);
-            }
-            (None, _) => {
-                let _ = pty.close();
-            }
-        }
+        self.attempt = resolve_closing(self.deps.supervisor("TerminalCore"), self.attempt, pty);
     }
 }
 
@@ -83,7 +92,7 @@ impl qobject::TerminalCore {
             // `Ok(None)` (still running) and an `Err` (the child cannot be asked about:
             // not a confirmed, reaped exit) report nothing to the Supervisor; the attempt
             // stays open for a real outcome (a later close's `wait()`, or the sweep).
-            poll_pty(r.supervisor.as_deref(), &mut r.attempt, pty)
+            poll_pty(Some(r.deps.supervisor("TerminalCore")), &mut r.attempt, pty)
         };
         let Some(code) = exited else {
             return;
@@ -199,10 +208,8 @@ impl qobject::TerminalCore {
             // attempt is withdrawn, so the gate lets the queue go; a later
             // `gate_released` finds no parked start (its notify went with the
             // owner entry in the registry).
-            if let Some(parked) = r.parked.take()
-                && let Some(supervisor) = r.supervisor.as_deref()
-            {
-                supervisor.withdrawn(parked.attempt);
+            if let Some(parked) = r.parked.take() {
+                r.deps.supervisor("TerminalCore").withdrawn(parked.attempt);
             }
             if let Some(mut pty) = r.pty.take() {
                 // Stage 2.1c §7 C: the tab's close is a cancellation of a *live* process

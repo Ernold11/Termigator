@@ -28,7 +28,8 @@ use termigator_core::proto::rdp;
 use termigator_core::quick_history;
 use termigator_core::terminal_background::{self, BLUR_KEY, MIN_OPACITY, OPACITY_KEY};
 
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 
 /// The style used when nothing else is chosen: Kirigami's own Breeze look.
 pub const DEFAULT_QUICK_STYLE: &str = "org.kde.desktop";
@@ -156,14 +157,14 @@ pub mod qobject {
 pub struct PreferencesControllerRust {
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 impl cxx_qt::Initialize for qobject::PreferencesController {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the controller: the same state `AppController`
         // reads and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -173,7 +174,7 @@ impl PreferencesControllerRust {
     /// happens while it is held (a violation panics on the `try_borrow_mut` guard); the look
     /// change of `apply` follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "PreferencesController");
+        let mut app = self.deps.state("PreferencesController");
         f(&mut app)
     }
 }

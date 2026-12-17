@@ -2,7 +2,17 @@
 //! lookups and the request-JSON accessors, plus the invokables that only read or change a
 //! saved entry / a home path.
 
-use super::*;
+use std::path::PathBuf;
+
+use cxx_qt_lib::QString;
+use serde_json::Value as J;
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::{section, value_str};
+use termigator_core::text::session_log::LocalTime;
+
+use crate::shell_qobj::AppState;
+
+use super::qobject;
 
 pub(super) fn local_time() -> LocalTime {
     let n = qobject::local_stamp();

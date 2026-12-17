@@ -40,7 +40,7 @@ use std::{ffi::OsString, process::ExitStatus};
 use termigator_core::{
     config::{
         doc::Value,
-        model::{PROTOCOL_SSH, connection_protocol, truthy, value_str},
+        model::{PROTOCOL_SSH, connection_protocol, truthy},
     },
     proc::pty::{Pty, PtyError, SessionSpec as PtySpec, ShellCommand},
     proc::supervisor::{AttemptId, Observed, SshClass, Supervisor},
@@ -203,34 +203,6 @@ pub(crate) fn supervised_session(
         process_env,
     )?;
     Ok((pty, attempt))
-}
-
-/// The terminal's line for an `Ungated` gate answer (Stage 2.2c): the single
-/// occurrence of the text `ControlMaster=auto` becomes `ControlMaster=no` —
-/// only when the text occurs exactly once. `None` = leave the line unchanged
-/// (zero occurrences: nothing to gate; two or more: the rewrite could target
-/// the wrong one, so the start keeps today's semantics).
-pub(crate) fn ungated_line(line: &str) -> Option<String> {
-    (line.matches("ControlMaster=auto").count() == 1)
-        .then(|| line.replacen("ControlMaster=auto", "ControlMaster=no", 1))
-}
-
-/// The overlay text of a tab waiting at the gate (Stage 2.2d, D3 — G5
-/// generalized): the holder may be any login to the same host — another
-/// terminal tab or a Files listing — so the text names the destination, not
-/// the other side. `user@` only when the entry has a user; the host from
-/// `conn` (a start without one waits for an unnamed login).
-pub(crate) fn waiting_text(conn: Option<&Value>) -> String {
-    let field = |k: &str| {
-        conn.and_then(|c| c.get(k))
-            .map(value_str)
-            .filter(|t| !t.is_empty())
-    };
-    let host = field("host").unwrap_or_default();
-    match field("user") {
-        Some(user) => format!("Waiting for another login to {user}@{host}…"),
-        None => format!("Waiting for another login to {host}…"),
-    }
 }
 
 /// One `try_wait` of `pty` with the attempt accounting (the `poll()` decision, Stage 2.1c

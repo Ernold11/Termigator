@@ -84,7 +84,7 @@ pub struct XdgDirs {
 impl XdgDirs {
     /// The real environment.
     pub fn from_env() -> XdgDirs {
-        let var = |k: &str| std::env::var(k).ok();
+        let var = crate::platform::env_var;
         XdgDirs {
             home: var("HOME")
                 .map(PathBuf::from)

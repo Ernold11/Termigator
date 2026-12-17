@@ -3,15 +3,22 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::pin::Pin;
 use std::sync::Arc;
 
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::QString;
+use serde_json::{Value as J, json};
 use termigator_core::proc::supervisor::{AttemptId, Supervised, Supervisor};
 use termigator_core::proto::ssh_master::with_control_master_no;
 use termigator_core::remote::as_user::{self, Shell, Step};
+use termigator_core::remote::listing::Argv;
 
-use super::*;
 use crate::app::gates::Released;
 use crate::gate_start::{Begun, begin_gated, settle};
+
+use super::helpers::{build, classify_ssh, command_env, credentials, qs};
+use super::qobject;
 
 /// The application is closing: no new shell starts (U3).
 const CLOSING_TEXT: &str = "The application is closing.";
@@ -76,14 +83,11 @@ impl qobject::FilesCore {
     /// never spawned, so `withdrawn` resolves it — and the env (which carries
     /// the secrets, e.g. `SSHPASS`) is wiped.
     pub(super) fn abandon_gated_user_shell(mut self: Pin<&mut Self>) {
-        let Some(parked) = self.as_mut().rust_mut().as_user_gated.take() else {
-            return;
-        };
-        if let Some(supervisor) = self.supervisor.as_ref() {
-            supervisor.withdrawn(parked.attempt);
+        if let Some(parked) = self.as_mut().rust_mut().as_user_gated.take() {
+            self.deps.supervisor("FilesCore").withdrawn(parked.attempt);
+            let mut env = parked.env;
+            termigator_core::vault::wipe_env(&mut env);
         }
-        let mut env = parked.env;
-        termigator_core::vault::wipe_env(&mut env);
     }
 
     /// The shell the panel's commands go through, when it is on. A shell that died turns the
@@ -191,19 +195,23 @@ impl qobject::FilesCore {
                 return;
             }
         };
-        let Some(supervisor) = self.supervisor.clone() else {
-            // Untracked would be worse than refused: the shell lives for minutes.
-            self.as_user_show("failed", json!({"error": CLOSING_TEXT}));
-            return;
-        };
+        // Untracked would be worse than refused: the shell lives for minutes.
+        let supervisor = self.deps.supervisor("FilesCore").clone();
         let thread = self.qt_thread();
         let deliver = move |released: Released| {
             thread
                 .queue(move |c: Pin<&mut qobject::FilesCore>| c.as_user_released(round, released))
                 .is_ok()
         };
-        let app = shell_qobj::injected_app(&self.app, "FilesCore").clone();
-        match begin_gated(&app, &supervisor, &argv, &env, deliver) {
+        let app = self.deps.handle("FilesCore").clone();
+        match begin_gated(
+            &app,
+            &supervisor,
+            classify_ssh(&argv).0,
+            &argv,
+            &env,
+            deliver,
+        ) {
             Begun::Run {
                 attempt,
                 argv: run_argv,
@@ -354,9 +362,7 @@ impl qobject::FilesCore {
         let Some(parked) = self.as_mut().rust_mut().as_user_gated.take() else {
             return;
         };
-        let Some(supervisor) = self.supervisor.clone() else {
-            return; // not reachable: a gated start needed the Supervisor
-        };
+        let supervisor = self.deps.supervisor("FilesCore").clone();
         if stale_parked(parked.round, round) {
             // Unreachable through the flow (a gen bump withdraws and clears the
             // parked start): still leave nothing behind — withdraw and wipe.

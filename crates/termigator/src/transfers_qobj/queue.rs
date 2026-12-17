@@ -6,7 +6,17 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use super::*;
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::section;
+use termigator_core::credentials::reveal_with_credential;
+use termigator_core::proc::transfer::ResumePlan;
+use termigator_core::proto::scp::{ScpTransfer, scp_argv};
+use termigator_core::proto::ssh::{self, ssh_password_env};
+use termigator_core::remote::transfers::TransferJob;
+use termigator_core::vault::{self, Revealed, Secret};
+
+use crate::files_qobj::credentials;
+use crate::inject::{AppStateHandle, borrow_handle};
 
 /// What the queue remembers of a job besides what core's [`TransferJob`] holds.
 #[derive(Clone)]
@@ -24,10 +34,7 @@ pub struct Meta {
 /// Hands a job to the queue registered as `queue` in the shared state; false when there is
 /// none (any more). The borrow ends at the `CxxQtThread` clone, before `queue()` runs.
 fn enqueue(app: &AppStateHandle, queue: &str, job: TransferJob, meta: Meta) -> bool {
-    let thread = shell_qobj::borrow_handle(app)
-        .transfer_queues
-        .get(queue)
-        .cloned();
+    let thread = borrow_handle(app).transfer_queues.get(queue).cloned();
     thread.is_some_and(|t| t.queue(move |c| c.add_job(job, meta)).is_ok())
 }
 
@@ -84,7 +91,7 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
     // there is nothing to hand the job to (nor to read the config from): the same failure
     // `enqueue` would report.
     let (launch, creds) = {
-        let state = shell_qobj::borrow_handle(app);
+        let state = borrow_handle(app);
         if !state.transfer_queues.contains_key(r.queue) {
             return Err(QueueError::Status(
                 "The transfer queue is not available.".to_owned(),

@@ -263,7 +263,7 @@ impl DetectEnv<'static> {
         let program_files = if cfg!(windows) {
             ["ProgramFiles", "ProgramFiles(x86)"]
                 .iter()
-                .filter_map(std::env::var_os)
+                .filter_map(|k| crate::platform::env_var_os(k))
                 .map(PathBuf::from)
                 .collect()
         } else {

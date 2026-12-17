@@ -1,4 +1,31 @@
-use super::*;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+
+use cxx_qt_lib::QString;
+use serde_json::{Value as J, json};
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::{
+    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_SSH, PROTOCOL_VNC, TERMINAL_EMBEDDED,
+    TERMINAL_EXTERNAL, connection_protocol, default_terminal_from_cfg, normalize_terminal_mode,
+    section, strip_space, terminal_mode_for_entry, truthy, value_str,
+};
+use termigator_core::credentials::reveal_with_credential;
+use termigator_core::hosts::build_conn_command;
+use termigator_core::hosttree::{entry_label, with_effective_environment};
+use termigator_core::panes::{Panes, RestoreSource, RestoreTab, TabId, TabRecord, restore};
+use termigator_core::proto::gateway;
+use termigator_core::proto::local_shell::{self, LocalShell};
+use termigator_core::proto::rdp::{
+    EmbeddedRdp, embed_blocker, embedded_rdp, rdp_password_env, with_default_geometry,
+};
+use termigator_core::proto::serial::serial_access_problem;
+use termigator_core::proto::ssh::{
+    build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env,
+    terminal_password_env, which, x11_display_warning,
+};
+use termigator_core::shell::quote;
+use termigator_core::vault::{self, Revealed, Secret, VaultError};
+use termigator_core::window::window_bool;
 
 /// `shutil.which` with the process's `PATH`.
 pub(super) fn path_which(cmd: &str) -> Option<String> {
@@ -104,8 +131,13 @@ fn set_last_session(cfg: &mut Value, value: Option<Value>) {
 }
 
 /// On close: the snapshot when `window.session_restore`, else no `last_session`.
-pub fn save_snapshot(cfg: &mut Value, panes: &Panes, records: &HashMap<TabId, TabRecord>) {
-    let snap = termigator_core::window::keep_session(cfg, crate::shell_qobj::restarting())
+pub fn save_snapshot(
+    cfg: &mut Value,
+    restarting: bool,
+    panes: &Panes,
+    records: &HashMap<TabId, TabRecord>,
+) {
+    let snap = termigator_core::window::keep_session(cfg, restarting)
         .then(|| panes.snapshot(&|t| records.get(&t).cloned()));
     set_last_session(cfg, snap);
 }

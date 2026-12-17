@@ -8,47 +8,27 @@
 //!
 //! The dialogs (warnings, the vault unlock) are QML's: the plans below say which one to show.
 
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
 use std::pin::Pin;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QMap, QMapPair_QString_QVariant, QString, QVariant};
-use serde_json::{Value as J, json};
-use termigator_core::config::doc::Value;
-use termigator_core::config::model::{
-    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_SSH, PROTOCOL_VNC, TERMINAL_EMBEDDED,
-    TERMINAL_EXTERNAL, connection_protocol, default_terminal_from_cfg, normalize_terminal_mode,
-    section, strip_space, terminal_mode_for_entry, truthy, value_str,
-};
-use termigator_core::credentials::reveal_with_credential;
-use termigator_core::hosttree::{entry_label, touch_recent, with_effective_environment};
+use serde_json::json;
+use termigator_core::config::model::section;
+use termigator_core::hosttree::{entry_label, touch_recent};
 use termigator_core::panes::actions::{
     self, TabMenuInput, close_pane_question, close_tab_question, close_window_question,
     duplicate_refusal, menu_json, reconnect_question, reconnect_refusal, shell_menu, tab_menu,
 };
-use termigator_core::panes::{
-    Dock, Location, Panes, RestoreSource, RestoreTab, TabId, TabRecord, hit_zone, restore,
-};
+use termigator_core::panes::{Dock, Location, Panes, hit_zone};
 use termigator_core::proc::external::spawn_external_terminal;
-use termigator_core::proto::gateway;
 use termigator_core::proto::konsole::external_terminal_argv;
-use termigator_core::proto::local_shell::{self, LocalShell};
-use termigator_core::proto::rdp::{
-    EmbeddedRdp, embed_blocker, embedded_rdp, rdp_password_env, with_default_geometry,
-};
-use termigator_core::proto::serial::serial_access_problem;
-use termigator_core::proto::ssh::{
-    build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env,
-    terminal_password_env, which, x11_display_warning,
-};
+use termigator_core::proto::local_shell;
 use termigator_core::quick_history;
-use termigator_core::shell::quote;
-use termigator_core::vault::{self, Revealed, Secret, VaultError};
-
-use crate::shell_qobj::{self, AppState, AppStateHandle};
-use termigator_core::hosts::build_conn_command;
+use termigator_core::vault;
 use termigator_core::window::window_bool;
+
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -277,14 +257,14 @@ pub struct PanesControllerRust {
     panes: Panes,
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 impl cxx_qt::Initialize for qobject::PanesController {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the controller: the same state `AppController`
         // reads and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -294,7 +274,7 @@ impl PanesControllerRust {
     /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
     /// follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "PanesController");
+        let mut app = self.deps.state("PanesController");
         f(&mut app)
     }
 }
@@ -429,7 +409,7 @@ impl qobject::PanesController {
 
     fn save_snapshot(&self, records_json: &QString) {
         let records = parse_records("save_snapshot", &records_json.to_string());
-        self.with_state(|app| save_snapshot(&mut app.cfg, &self.panes, &records));
+        self.with_state(|app| save_snapshot(&mut app.cfg, app.restart, &self.panes, &records));
     }
 
     fn restore(self: Pin<&mut Self>) -> QVariant {

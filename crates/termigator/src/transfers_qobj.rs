@@ -29,36 +29,19 @@
 //! worker only ever gets owned data extracted before the spawn.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::mpsc::TryRecvError;
 
-use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::QString;
-use termigator_core::config::doc::Value;
-use termigator_core::config::model::section;
-use termigator_core::credentials::reveal_with_credential;
-use termigator_core::proc::supervisor::{AttemptId, Observed, Supervisor};
-use termigator_core::proc::transfer::{self, Event, ResumePlan, Supervised, TransferHandle};
-use termigator_core::proto::scp::{ScpTransfer, SftpResume, scp_argv, sftp_resume_argv};
-use termigator_core::proto::ssh::{self, ssh_password_env};
-use termigator_core::proto::ssh_master::with_control_master_no;
-use termigator_core::remote::transfers::{
-    Applied, CancelStep, DEFAULT_PARALLEL, JobState, TransferJob, TransferQueue, close_question,
-    resumed, retried,
-};
-use termigator_core::vault::{self, Revealed, Secret};
+use cxx_qt::CxxQtType;
+use termigator_core::proc::supervisor::AttemptId;
+use termigator_core::proc::transfer::TransferHandle;
+use termigator_core::remote::transfers::{DEFAULT_PARALLEL, TransferQueue};
+
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 
 // The pure view helpers of the queue live in core (`state_text`, `job_json`, `title_text`,
-// `ungated_argv`); re-exported so their path does not move. (`StopRunning` / `stop_of_running`
-// are core's decision internals now — 5b-4b — nothing outside the queue needs them.)
-pub use termigator_core::remote::transfers::{job_json, title_text, ungated_argv};
-
-use crate::app::gates::Released;
-use crate::files_qobj::{classify_ssh, credentials};
-use crate::gate_start::{Begun, begin_gated, settle};
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+// `ungated_argv`). (`StopRunning` / `stop_of_running` are core's decision internals now —
+// 5b-4b — nothing outside the queue needs them.)
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -159,12 +142,9 @@ pub struct TransfersCoreRust {
     gated: HashMap<u64, AttemptId>,
     /// The one Supervisor of this app instance (a clone of the state's, injected in
     /// `initialize`, like FilesCore's): every transfer process is reported to it as an
-    /// attempt (Stage 2.1d-b/c). `None` before injection: the jobs start unsupervised,
-    /// exactly as they did before Stage 2.1d.
-    supervisor: Option<Arc<Supervisor>>,
-    /// The handed-over application state, shared with the shell (injected in `initialize`):
-    /// read for the launch section when a resume is built; never sent to a worker thread.
-    app: Option<AppStateHandle>,
+    /// attempt (Stage 2.1d-b/c); also the handed-over application state, read for the launch
+    /// section when a resume is built and never sent to a worker thread.
+    deps: Injected,
 }
 
 impl Default for TransfersCoreRust {
@@ -177,8 +157,7 @@ impl Default for TransfersCoreRust {
             meta: HashMap::new(),
             handles: HashMap::new(),
             gated: HashMap::new(),
-            supervisor: None,
-            app: None,
+            deps: Injected::default(),
         }
     }
 }
@@ -189,7 +168,7 @@ impl TransfersCoreRust {
     /// emission or reentrant invokable happens while it is held (a violation panics on the
     /// `try_borrow_mut` guard). Worker threads only ever receive owned data extracted here.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "TransfersCore");
+        let mut app = self.deps.state("TransfersCore");
         f(&mut app)
     }
 }
@@ -198,9 +177,7 @@ impl cxx_qt::Initialize for qobject::TransfersCore {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the queue: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        let app = shell_qobj::app_state_handle();
-        self.as_mut().rust_mut().supervisor = Some(Arc::clone(&app.borrow().supervisor));
-        self.as_mut().rust_mut().app = Some(app);
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 

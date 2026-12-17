@@ -29,11 +29,12 @@ pub use termigator_core::remote::sync::plan_json;
 
 use crate::app::gates::Released;
 use crate::files_qobj::{
-    SupervisedError, build, command_env, credentials, err_text, int_list, qs, report_exit,
-    run_blocking_on, spawn_attempt, stripped,
+    SupervisedError, build, classify_ssh, command_env, credentials, err_text, int_list, qs,
+    report_exit, run_blocking_on, spawn_attempt, stripped,
 };
-use crate::gate_start::{Begun, begin_gated, injected_supervisor, settle};
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::gate_start::{Begun, begin_gated, settle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 use crate::transfers_qobj::{QueueError, ScpRequest, queue_scp};
 
 #[cxx_qt::bridge]
@@ -112,11 +113,10 @@ pub struct FileSyncCoreRust {
     /// it. One at a time: the dialog runs its compare and its mkdir one after another.
     gated: Option<ParkedStart>,
     /// The one Supervisor of this app instance (a clone of the state's, injected in
-    /// `initialize`): every spawned Files process is reported to it as an attempt.
-    supervisor: Option<Arc<Supervisor>>,
-    /// The handed-over application state, shared with the shell (injected in `initialize`):
-    /// read for the launch section and credentials; never sent to a worker thread.
-    app: Option<AppStateHandle>,
+    /// `initialize`): every spawned Files process is reported to it as an attempt; also the
+    /// handed-over application state, read for the launch section and credentials and never
+    /// sent to a worker thread.
+    deps: Injected,
 }
 
 /// A FileSync start held back by the gate (Stage 2.1d-a, T2/T3): everything the
@@ -156,9 +156,7 @@ impl cxx_qt::Initialize for qobject::FileSyncCore {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the dialog: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        let app = shell_qobj::app_state_handle();
-        self.as_mut().rust_mut().supervisor = Some(Arc::clone(&app.borrow().supervisor));
-        self.as_mut().rust_mut().app = Some(app);
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -168,7 +166,7 @@ impl FileSyncCoreRust {
     /// emission or reentrant invokable happens while it is held (a violation panics on the
     /// `try_borrow_mut` guard). Worker threads only ever receive owned data extracted here.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "FileSyncCore");
+        let mut app = self.deps.state("FileSyncCore");
         f(&mut app)
     }
 
@@ -244,7 +242,7 @@ impl qobject::FileSyncCore {
         cmd.env = env;
         cmd.timeout = Some(Duration::from_secs(300));
         // The worker gets owned data plus this `Arc` clone — never a borrow of the state.
-        let supervisor = injected_supervisor(&self.supervisor, "FileSyncCore").clone();
+        let supervisor = self.deps.supervisor("FileSyncCore").clone();
         // T2: a compare may wait for the terminal's login; the answer comes back
         // through `gate_released` (a decision for a dead object never holds the
         // gate's queue — `begin_gated` withdraws it, C5).
@@ -254,8 +252,15 @@ impl qobject::FileSyncCore {
                 .queue(move |c: Pin<&mut qobject::FileSyncCore>| c.gate_released(released))
                 .is_ok()
         };
-        let app = shell_qobj::injected_app(&self.app, "FileSyncCore").clone();
-        match begin_gated(&app, &supervisor, &cmd.argv, &cmd.env, deliver) {
+        let app = self.deps.handle("FileSyncCore").clone();
+        match begin_gated(
+            &app,
+            &supervisor,
+            classify_ssh(&cmd.argv).0,
+            &cmd.argv,
+            &cmd.env,
+            deliver,
+        ) {
             Begun::Run {
                 attempt,
                 argv: run_argv,
@@ -405,7 +410,7 @@ impl qobject::FileSyncCore {
         let Some(parked) = self.as_mut().rust_mut().gated.take() else {
             return;
         };
-        let supervisor = injected_supervisor(&self.supervisor, "FileSyncCore").clone();
+        let supervisor = self.deps.supervisor("FileSyncCore").clone();
         match parked {
             ParkedStart::Compare {
                 attempt,
@@ -528,7 +533,7 @@ impl qobject::FileSyncCore {
         // thread — only then does the worker thread run `run_blocking_on` on the
         // begun attempt, which reports the spawn, the cancel and the real exit to
         // the Supervisor itself — one lifecycle for all its users.
-        let supervisor = injected_supervisor(&self.supervisor, "FileSyncCore").clone();
+        let supervisor = self.deps.supervisor("FileSyncCore").clone();
         let argv_os: Vec<OsString> = argv
             .iter()
             .map(|a| termigator_core::platform::os_string_from_vec(a.clone()))
@@ -538,8 +543,15 @@ impl qobject::FileSyncCore {
                 .queue(move |c: Pin<&mut qobject::FileSyncCore>| c.gate_released(released))
                 .is_ok()
         };
-        let app = shell_qobj::injected_app(&self.app, "FileSyncCore").clone();
-        match begin_gated(&app, &supervisor, &argv_os, &env, deliver) {
+        let app = self.deps.handle("FileSyncCore").clone();
+        match begin_gated(
+            &app,
+            &supervisor,
+            classify_ssh(&argv_os).0,
+            &argv_os,
+            &env,
+            deliver,
+        ) {
             Begun::Run {
                 attempt,
                 argv: run_argv,
@@ -610,7 +622,7 @@ impl qobject::FileSyncCore {
             return;
         };
         let (queue, label) = (self.queue.clone(), self.label.clone());
-        let app = shell_qobj::injected_app(&self.app, "FileSyncCore").clone();
+        let app = self.deps.handle("FileSyncCore").clone();
         for c in &plan.copies {
             if !c.upload
                 && let Some(dir) = c.local.parent()
@@ -653,19 +665,17 @@ impl qobject::FileSyncCore {
         // Cancellation order: the Supervisor hears about the cancel first, then the process
         // group is signalled. `exited()` comes later, from the worker, once it holds the
         // real outcome — a cancel alone is never reported as an exit.
-        if let Some((cancel, attempt)) = self.as_mut().rust_mut().cancel.take()
-            && let Some(supervisor) = self.supervisor.as_ref()
-        {
-            supervisor.cancelled(attempt);
+        if let Some((cancel, attempt)) = self.as_mut().rust_mut().cancel.take() {
+            self.deps.supervisor("FileSyncCore").cancelled(attempt);
             cancel.cancel();
         }
         // Stage 2.1d-a (T2/T3): parked starts never spawned — their attempts are
         // withdrawn, so the gate lets the queue go; a later `gate_released`
         // finds no parked start (its notify went with the owner entry).
-        if let Some(parked) = self.as_mut().rust_mut().gated.take()
-            && let Some(supervisor) = self.supervisor.as_ref()
-        {
-            supervisor.withdrawn(parked.attempt());
+        if let Some(parked) = self.as_mut().rust_mut().gated.take() {
+            self.deps
+                .supervisor("FileSyncCore")
+                .withdrawn(parked.attempt());
         }
     }
 }

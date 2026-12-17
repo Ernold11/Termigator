@@ -74,7 +74,7 @@ pub fn decode_moba_bytes(data: &[u8]) -> Result<String, DecodeError> {
 /// `LNAME`, `USERNAME`, then the passwd entry; `""` if none.
 pub fn local_user() -> String {
     for name in ["LOGNAME", "USER", "LNAME", "USERNAME"] {
-        if let Some(v) = std::env::var_os(name).and_then(|v| v.into_string().ok())
+        if let Some(v) = crate::platform::env_var_os(name).and_then(|v| v.into_string().ok())
             && !v.is_empty()
         {
             return v;

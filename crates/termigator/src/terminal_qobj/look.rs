@@ -1,8 +1,22 @@
 //! The terminal look and the bell: the appearance / option JSON (`look`) and the bell's
 //! rate limit, whose rule lives in core (`session_state::bell_due`).
 
+use std::collections::HashSet;
+use std::time::Instant;
+
+use cxx_qt_lib::{QString, QStringList, QVariant};
+use serde_json::{Value as J, json};
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::{
+    COPY_ON_SELECT, DEFAULT_SCROLLBACK_LINES, launch_embedded_int, section, strip_space, truthy,
+    value_int, value_str,
+};
+use termigator_core::konsole::{
+    XdgDirs, choose_color_scheme, default_appearance, effective_font_size, pick_terminal_font,
+};
+
 use super::helpers::launch_options;
-use super::*;
+use super::qobject;
 
 pub(super) fn opt_bool(lo: &Value, key: &str, default: bool) -> bool {
     lo.get(key).map_or(default, truthy)

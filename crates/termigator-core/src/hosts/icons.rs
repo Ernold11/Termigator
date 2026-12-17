@@ -1,7 +1,5 @@
 //! Distro badges and logos, row icon names and context-menu icons.
 
-use std::path::PathBuf;
-
 use super::*;
 
 /// Distro styles: (id, badge colour, glyph, name).
@@ -159,11 +157,7 @@ pub(super) fn distro_logo_path(id: &str) -> String {
     let Some((id, svg)) = logo else {
         return String::new();
     };
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
+    let base = crate::platform::cache_home().unwrap_or_else(std::env::temp_dir);
     let dir = base.join("termigator").join("distros");
     let file = dir.join(format!("{id}.svg"));
     let current = std::fs::read_to_string(&file).is_ok_and(|t| t == *svg);

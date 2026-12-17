@@ -35,7 +35,8 @@ use termigator_core::tools::{
 };
 use termigator_core::vault;
 
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 use termigator_core::config::doc::set_in;
 
 /// The notice probes the host quickly and without ping.
@@ -191,7 +192,7 @@ pub struct ToolsBackendRust {
     runs: Runs,
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 fn qs(s: &str) -> QString {
@@ -206,7 +207,7 @@ impl cxx_qt::Initialize for qobject::ToolsBackend {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the helper: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -216,7 +217,7 @@ impl ToolsBackendRust {
     /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
     /// follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "ToolsBackend");
+        let mut app = self.deps.state("ToolsBackend");
         f(&mut app)
     }
 }
@@ -266,8 +267,8 @@ impl qobject::ToolsBackend {
         // The struct is borrowed apart (`with_state` would hold the whole `ToolsBackendRust`),
         // since `start_saved` resolves against the config and starts on `runs`.
         let outcome = {
-            let ToolsBackendRust { runs, app } = &mut *self.as_mut().rust_mut();
-            let app = shell_qobj::borrow_app(app, "ToolsBackend");
+            let ToolsBackendRust { runs, deps } = &mut *self.as_mut().rust_mut();
+            let app = deps.state("ToolsBackend");
             runs.start_saved(&app.cfg, &name, key.as_ref(), SETTLE)
         };
         match outcome {
@@ -416,3 +417,6 @@ impl qobject::ToolsBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -221,7 +221,7 @@ pub fn unix_shells(paths: &[String]) -> Vec<LocalShell> {
 /// The shells of this machine for the menu.
 pub fn detect(which: &dyn Fn(&str) -> Option<String>) -> Vec<LocalShell> {
     if cfg!(windows) {
-        let comspec = std::env::var("COMSPEC").ok();
+        let comspec = crate::platform::env_var("COMSPEC");
         windows_shells(
             which,
             comspec.as_deref(),

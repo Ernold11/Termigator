@@ -2,7 +2,17 @@
 //! delivers every `(sessionId, epoch)` event to the owning core, queued onto the GUI thread
 //! (plan §3, §7). Copies the delivery handle under a short borrow and acts after it.
 
-use super::*;
+use std::cell::RefCell;
+use std::pin::Pin;
+use std::rc::Rc;
+
+use cxx_qt::{CxxQtThread, CxxQtType};
+use termigator_term_bridge::{PtyEvents, set_pty_events};
+
+use crate::app::sessions;
+use crate::platform;
+
+use super::qobject;
 
 type Handle = CxxQtThread<qobject::TerminalCore>;
 

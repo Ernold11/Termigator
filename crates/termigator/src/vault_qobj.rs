@@ -20,7 +20,8 @@ use termigator_core::credentials::{normalize_credentials, usage_count};
 use termigator_core::vault;
 use termigator_core::vault_config;
 
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -151,14 +152,14 @@ pub mod qobject {
 
 pub struct VaultBackendRust {
     /// The handed-over application state, shared with the shell (injected in `initialize`).
-    app: Option<AppStateHandle>,
+    deps: Injected,
     ssh_dir: QString,
 }
 
 impl Default for VaultBackendRust {
     fn default() -> Self {
         Self {
-            app: None,
+            deps: Injected::default(),
             ssh_dir: QString::from(vault_config::default_ssh_dir().to_string_lossy().as_ref()),
         }
     }
@@ -168,13 +169,13 @@ impl cxx_qt::Initialize for qobject::VaultBackend {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the backend: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
 impl VaultBackendRust {
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "VaultBackend");
+        let mut app = self.deps.state("VaultBackend");
         f(&mut app)
     }
 }
@@ -410,3 +411,6 @@ fn run_worker(name: &str, f: impl FnOnce() + Send + 'static) {
     // A spawn that fails leaves the dialog waiting; nothing better to do than not crash.
     let _ = std::thread::Builder::new().name(name.to_owned()).spawn(f);
 }
+
+#[cfg(test)]
+mod tests;

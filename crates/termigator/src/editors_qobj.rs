@@ -14,10 +14,14 @@ use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::{default_terminal_from_cfg, strip_space};
 use termigator_core::connectivity::probe_connection;
-use termigator_core::hosts::editor::{self, Kind};
+use termigator_core::hosts::{
+    self,
+    editor::{self, Kind},
+};
 use termigator_core::proto::serial::detect_serial_devices;
 
-use crate::shell_qobj::{self, AppState, AppStateHandle};
+use crate::inject::Injected;
+use crate::shell_qobj::AppState;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -105,14 +109,14 @@ pub mod qobject {
 pub struct EditorBackendRust {
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// exactly the config `AppController` reads and QML saves with `controller.persist()`.
-    app: Option<AppStateHandle>,
+    deps: Injected,
 }
 
 impl cxx_qt::Initialize for qobject::EditorBackend {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the helper: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        self.as_mut().rust_mut().app = Some(shell_qobj::app_state_handle());
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 
@@ -122,7 +126,7 @@ impl EditorBackendRust {
     /// happens while it is held (a violation panics on the `try_borrow_mut` guard); Qt work
     /// follows after it ends.
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        let mut app = shell_qobj::borrow_app(&self.app, "EditorBackend");
+        let mut app = self.deps.state("EditorBackend");
         f(&mut app)
     }
 }
@@ -239,7 +243,7 @@ impl qobject::EditorBackend {
         let Some(conn) = parse_entry("start_test", &conn_json.to_string()) else {
             return;
         };
-        let timeout = self.with_state(|app| editor::probe_timeout(&app.cfg));
+        let timeout = self.with_state(|app| hosts::probe_timeout(&app.cfg));
         let token = token.to_string();
         let thread = self.qt_thread();
         let reply = thread.clone();
@@ -270,3 +274,6 @@ impl qobject::EditorBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

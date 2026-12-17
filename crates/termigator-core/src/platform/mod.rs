@@ -1,6 +1,39 @@
 //! Platform layer: the only place in core that may touch OS-specific APIs.
 //! Domain code calls these free functions, no `cfg` outside.
 
+/// One variable of the process environment, as text; `None` when unset or not UTF-8.
+pub fn env_var(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+/// One variable of the process environment, as an OS string.
+pub fn env_var_os(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(key)
+}
+
+/// The whole process environment (the base of a child's environment).
+pub fn process_env() -> std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString> {
+    std::env::vars_os().collect()
+}
+
+/// `$HOME` as an OS string; no fallback, the callers differ there.
+pub fn home_var() -> Option<std::ffi::OsString> {
+    std::env::var_os("HOME")
+}
+
+/// `%PATHEXT%`, with the Windows default when it is unset.
+pub fn pathext() -> String {
+    std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned())
+}
+
+/// `$XDG_CACHE_HOME` when set and not empty, else `<home>/.cache`; `None` when neither is known.
+pub fn cache_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")))
+}
+
 /// Names to try for `name` on Windows: itself when it already ends in one of `pathext`
 /// (`;`-separated, like `%PATHEXT%`), else `name` plus each extension, in that order.
 /// This program, to run again (restart, the askpass helper). A bundled build starts through its

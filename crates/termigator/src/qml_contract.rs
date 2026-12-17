@@ -201,7 +201,8 @@ pub fn object_keys(value: &serde_json::Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The keys of the `json!({…})` literals in `body`: quoted strings directly followed by `:`.
+/// The keys of the `json!({…})` literals in `body`: quoted strings directly followed by `:`
+/// and standing where a member can start (the previous non-space character is `{` or `,`).
 /// Lets a contract test read the keys of a builder written inline (`fn warn`).
 pub fn literal_keys(body: &str) -> BTreeSet<String> {
     let bytes = body.as_bytes();
@@ -221,7 +222,13 @@ pub fn literal_keys(body: &str) -> BTreeSet<String> {
         while after < bytes.len() && bytes[after].is_ascii_whitespace() {
             after += 1;
         }
-        if after < bytes.len() && bytes[after] == b':' && end > start {
+        // Only a member start counts: in `c ? "y" : "x"` the `"y"` is followed by `:` too.
+        let member_start = body[..i]
+            .trim_end()
+            .as_bytes()
+            .last()
+            .is_some_and(|b| *b == b'{' || *b == b',');
+        if member_start && after < bytes.len() && bytes[after] == b':' && end > start {
             let key = &body[start..end];
             if key
                 .bytes()
@@ -237,9 +244,44 @@ pub fn literal_keys(body: &str) -> BTreeSet<String> {
     out
 }
 
+/// The string literals `"k"` that stand right after one of `needles` in `src`, e.g. the keys of
+/// `fs(form, "label")` and `form.get("inTab")` with `&["(form, \"", "form.get(\""]`.
+/// A needle may end with the opening quote (the literal starts right after it) or not (then
+/// whitespace and the opening quote may follow). An unterminated literal is skipped.
+pub fn quoted_after(src: &str, needles: &[&str]) -> BTreeSet<String> {
+    let bytes = src.as_bytes();
+    let mut out = BTreeSet::new();
+    for needle in needles.iter().filter(|n| !n.is_empty()) {
+        let mut from = 0;
+        while let Some(pos) = src[from..].find(needle) {
+            let mut i = from + pos + needle.len();
+            if !needle.ends_with('"') {
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if bytes.get(i) != Some(&b'"') {
+                    from = i.max(from + pos + 1);
+                    continue;
+                }
+                i += 1;
+            }
+            let start = i;
+            let Some(len) = src[start..].find('"') else {
+                from = start;
+                continue;
+            };
+            if len > 0 {
+                out.insert(src[start..start + len].to_owned());
+            }
+            from = start + len + 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{after_guards, if_block};
+    use super::{after_guards, if_block, literal_keys, quoted_after};
 
     const BODY: &str = r#"
     if (p.files) {
@@ -290,6 +332,35 @@ mod tests {
         assert_eq!(
             after_guards("    openTab(p.inner);\n"),
             "    openTab(p.inner);\n"
+        );
+    }
+
+    #[test]
+    fn a_conditional_value_is_not_a_key() {
+        // `"y"` is followed by `:` inside the ternary; only the member starts count.
+        let keys = literal_keys(r#"{ "a": c ? "y" : "x", "b": {"c": 1}, "d": 2 }"#);
+        assert_eq!(
+            keys.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["a", "b", "c", "d"]
+        );
+    }
+
+    #[test]
+    fn a_literal_after_a_needle_is_collected() {
+        let src = r#"fs(form, "label"); fb(form, "sound"); form.get("inTab"); other("label")"#;
+        let keys = quoted_after(src, &["(form, \"", "form.get(\""]);
+        assert_eq!(
+            keys.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["inTab", "label", "sound"]
+        );
+        // A needle without a literal behind it, and whitespace behind a needle.
+        assert!(quoted_after("fs(form, field)", &["(form, \""]).is_empty());
+        assert_eq!(
+            quoted_after("get(\n  \"x\")", &["get("])
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["x"]
         );
     }
 }

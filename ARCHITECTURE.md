@@ -336,6 +336,13 @@ Packaging scripts live in `scripts/` and `packaging/`:
   quick connect, reopen and local shell: each guard of the consuming function (`PaneOpen.qml`,
   `PanesArea.qml`, `RdpHost.qml`) reads only fields of the variant that takes it, and the code after
   the last guard only fields of the default variant. A renamed field on either side fails `cargo test`.
+  QML→Rust (stage F-c): every object QML builds and sends as `JSON.stringify` to a `*_json` invokable
+  is checked the same way: the editors' `collect()` against `prepare()["form"]` and the reads in
+  `hosts/editor.rs`, the tunnel form, the snippet `info`, the tab start `request`, the pane `records`,
+  the bulk-edit `changes` and the vault credentials; Files' `terminalUser` fields against `UserProbed`.
+  Not checked, on purpose: objects Rust sent and QML returns unchanged, and arrays or maps whose keys
+  are data. The invokables keep their JSON string argument: a `QVariant` would change numbers (a JS
+  integer arrives as a double) and `undefined` (a missing key becomes `null`) without catching a rename.
 - `crates/termigator-term-bridge/examples/stale_generation_check.rs` runs in `cargo test` (`test = true,
   harness = false`): the C++ generation guards against stale pty output.
 - Platform coverage: `local_shell_smoke` (the default shell echoes a marker through the pty, ConPTY on
@@ -516,10 +523,15 @@ point to the release page: their package managers update them. Details: `packagi
 panes/actions, close action) are plain Rust in `termigator-core`, testable without a display (decision P5a-1 of the
 refactor). `crates/termigator/src/app/` holds only state that lives on the GUI thread: the session
 registry (`sessions.rs`) and the ControlMaster gate (`cm_gate.rs`, `gates.rs`). The cxx-qt QObjects are
-adapters over these. `AppState` is in `shell_qobj.rs`; `run()` hands it over once and every QObject
-takes the shared handle once, in `initialize()`, from the hand-over cell (`APP`, a thread-local)
-and borrows it per call (`borrow_app`); apart from `run()` itself (the release pump at exit), no other
-code fetches it. Run-wide GUI state lives in
+adapters over these. `AppState` is in `shell_qobj.rs`; `run()` hands it over once (`inject::hand_over`,
+which returns the handle `run()` keeps for the release pump at exit), and every QObject takes it once, in
+`initialize()`, as one typed field `deps: Injected` (`Injected::from_root()`: the shared handle and one
+`Arc<Supervisor>` clone) and borrows it per call (`deps.state(owner)`); every accessor fails loudly with the
+owner's name when nothing was injected. `inject.rs` is the composition root and the only reader of the
+hand-over cell (`APP`, a thread-local): QML constructs the QObjects without constructor arguments, so a
+GUI-thread root is the one place injection can happen. Rejected (stage F-a): a context QObject passed to
+each QObject as a QML property (40+ files, the state would arrive after `initialize()`, and the singleton
+would still need a root) and a C++ `qmlRegisterSingletonInstance` bridge (same reach, a new bridge). Run-wide GUI state lives in
 `AppState` too (the transfer queues `queue_scp` finds by name, the lines that had to start without
 folder tracking). The session registry also stores each registration's delivery
 address (the owning core's thread handle), so retiring a session also unroutes it. Structured payloads for QML are `serde_json::Value` converted to QVariant
@@ -550,15 +562,15 @@ Behaviour chosen on purpose (also noted in module comments); do not "restore" an
 
 What the architecture still owes, roughly in order; none of it changes behaviour.
 
-- Rust/QML contracts: tab effects and pane plans are checked field by field against the QML that
-  reads them; the other panels' payloads and the QML→Rust arguments (`JSON.stringify`) are not.
+- Rust/QML contracts: checked field by field in both directions for the payloads listed in §10; a
+  payload read through an alias or a helper function is outside what the text-based check sees.
 - Size: the shell window's QObject is still over 1000 lines; the terminal, Files and transfers
   adapters are split into submodules (main file under 500 lines, each part under 600), and the four
   largest QML views into components (each under 700 lines).
-- Process-global state left in the binary (`AppState` holds the rest): the armed and verified
-  installer (`update_qobj.rs`, it must outlive the event loop), the restart flag (`shell_qobj.rs`), the
-  window-transparency flag read before QML loads (`lib.rs`), the hand-over cell `APP` and the control
-  server (thread-locals in `shell_qobj.rs`), the session router (`terminal_qobj/router.rs`), the last
+- Process-global state left in the binary (`AppState` holds the rest, including the restart flag and the
+  armed and verified installer that `run()` takes from it after the event loop): the
+  window-transparency flag read before QML loads (`lib.rs`), the hand-over cell `APP` (thread-local in
+  `inject.rs`) and the control server (thread-local in `shell_qobj.rs`), the session router (`terminal_qobj/router.rs`), the last
   bell time (`terminal_qobj/look.rs`), the terminal core token counter, the pty writer table
   (`platform.rs`) and, on Windows, the job object and the RDP counter.
 - GUI-thread exceptions from section 5 (`ssh -G` once per target, again after 60 s when it gave no

@@ -427,19 +427,6 @@ fn serial_hint_only_for_device_paths() {
 }
 
 #[test]
-fn probe_timeout_reads_launch_options() {
-    assert_eq!(probe_timeout(&cfg("{}")), DEFAULT_TIMEOUT);
-    assert_eq!(
-        probe_timeout(&cfg("launch: {probe_timeout: 9}\n")),
-        Duration::from_secs(9)
-    );
-    assert_eq!(
-        probe_timeout(&cfg("launch: {probe_timeout: 0}\n")),
-        DEFAULT_TIMEOUT
-    );
-}
-
-#[test]
 fn the_key_field_warns_about_public_and_putty_keys_but_not_about_names() {
     let dir = std::env::temp_dir().join(format!("termigator-keyproblem-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");

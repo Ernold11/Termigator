@@ -4,8 +4,19 @@ use super::*;
 use crate::files_helper_qobj::scp_plan_json;
 use crate::files_sync_qobj::plan_json;
 use crate::gate_start::begin_attempt;
+use serde_json::{Value as J, json};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use termigator_core::config::doc;
+use termigator_core::config::doc::Value;
+use termigator_core::proc::runner::Command;
+use termigator_core::remote::listing::RemoteEntry;
 use termigator_core::remote::sync::{SyncAction, SyncOp};
+
+use super::helpers::{
+    classify_ssh, delete_question_text, run_blocking_on, set_in, slot, spawn_attempt,
+    supervised_spawn,
+};
 
 fn entry(name: &str, is_dir: bool) -> RemoteEntry {
     RemoteEntry {
@@ -351,7 +362,7 @@ fn spawn_attempt_reports_the_spawn_and_the_exit_stays_with_the_caller() {
     use termigator_core::proc::supervisor::{EntryState, Supervisor};
     let sup = Supervisor::new();
     let argv = os_argv(&["/bin/sh", "-c", "echo ok"]);
-    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let attempt = begin_attempt(&sup, classify_ssh(&argv).0).expect("begins");
     let mut cmd = Command::new(argv.iter().cloned());
     cmd.env.insert("PATH".into(), "/usr/bin:/bin".into());
     let running = spawn_attempt(&sup, attempt, cmd).expect("spawn");
@@ -371,7 +382,7 @@ fn spawn_attempt_reports_a_failed_spawn() {
     use termigator_core::proc::supervisor::Supervisor;
     let sup = Supervisor::new();
     let argv = os_argv(&["/nonexistent/termigator-nope"]);
-    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let attempt = begin_attempt(&sup, classify_ssh(&argv).0).expect("begins");
     let e = spawn_attempt(&sup, attempt, Command::new(argv.iter().cloned()))
         .expect_err("missing binary");
     assert!(e.to_string().contains("cannot start"), "{e}");
@@ -390,7 +401,7 @@ fn run_blocking_on_reports_spawn_and_exit() {
     let sup = Supervisor::new();
     let rx = sup.take_receiver().expect("receiver");
     let argv = os_argv(&["/bin/sh", "-c", "echo ok"]);
-    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let attempt = begin_attempt(&sup, classify_ssh(&argv).0).expect("begins");
     let done = run_blocking_on(&sup, attempt, &argv, BTreeMap::new(), 10).expect("done");
     assert_eq!(done.rc, 0);
     let events: Vec<SupEvent> = rx.try_iter().collect();
@@ -416,7 +427,7 @@ fn run_blocking_on_reports_a_failed_spawn() {
     use termigator_core::proc::supervisor::Supervisor;
     let sup = Supervisor::new();
     let argv = os_argv(&["/nonexistent/termigator-nope"]);
-    let attempt = begin_attempt(&sup, &argv).expect("begins");
+    let attempt = begin_attempt(&sup, classify_ssh(&argv).0).expect("begins");
     let done = run_blocking_on(&sup, attempt, &argv, BTreeMap::new(), 10).expect("done");
     assert_eq!(done.rc, 127);
     assert!(
@@ -444,5 +455,35 @@ fn a_parked_shell_start_of_another_round_is_stale() {
     assert!(
         stale_parked(4, 3),
         "a release behind the current round is stale too"
+    );
+}
+
+/// The field half of the terminal-user contract (audit 2 D-4): every `u.<field>` the Files
+/// banners read from `terminalUser` is a key of the JSON `user_probe_done`
+/// (termigator-core/src/remote/files.rs) puts into `FilesEffect::UserProbed`. A renamed key
+/// would hide the "runs as another user" notice instead of failing anywhere.
+#[test]
+fn qml_terminal_user_fields_are_sent_by_user_probed() {
+    use crate::qml_contract::{fields_read, function_body, literal_keys, qml};
+
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../termigator-core/src/remote/files.rs"),
+    )
+    .expect("termigator-core/src/remote/files.rs");
+    let sent = literal_keys(function_body(&source, "fn user_probe_done("));
+
+    let read: std::collections::BTreeSet<String> =
+        ["files/FilesBanners.qml", "files/FilesSidePanel.qml"]
+            .iter()
+            .flat_map(|file| fields_read(&qml(file), "u"))
+            .collect();
+
+    assert!(!sent.is_empty() && !read.is_empty(), "no keys parsed");
+    let missing: Vec<&String> = read.difference(&sent).collect();
+    assert!(
+        missing.is_empty(),
+        "terminalUser: the Files banners read u.{missing:?}, which `user_probe_done` does not \
+         send (keys: {sent:?})"
     );
 }

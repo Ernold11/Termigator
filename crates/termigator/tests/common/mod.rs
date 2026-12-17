@@ -47,6 +47,14 @@ pub struct Launched {
     pub log_path: PathBuf,
 }
 
+/// A panic in `wait()`/`log()` must not leave termigator running as an orphan.
+impl Drop for Launched {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The lines of a smoke's stderr that are a JavaScript error in *our* QML: a handler that threw
 /// stops halfway and the check can still quit with 0, so a passing exit status alone lies.
 /// KDE's style QML (`org/kde/desktop`), binding-loop warnings and Qt's harmless chatter are not
@@ -74,7 +82,8 @@ pub fn qml_errors(log: &str) -> Vec<&str> {
                 return false;
             }
             line.contains("qrc:/qt/qml/Termigator/")
-                && (JS_ERRORS.iter().any(|error| line.contains(error))
+                && (line.contains("Unable to assign [undefined]")
+                    || JS_ERRORS.iter().any(|error| line.contains(error))
                     || (line.contains("Error:")
                         && (line.contains("Cannot ")
                             || line.contains("is not defined")
@@ -105,7 +114,6 @@ impl Launched {
                 return status;
             }
             if Instant::now() > deadline {
-                let _ = self.child.kill();
                 panic!(
                     "termigator did not quit within {secs} s in smoke-test mode, stderr:\n{}",
                     self.log()

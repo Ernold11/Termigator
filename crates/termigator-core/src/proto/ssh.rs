@@ -93,11 +93,11 @@ impl Env {
     pub fn system() -> Env {
         Env {
             // A plain name through the remembered lookup: the host list asks for every entry.
-            which: Box::new(|name| match std::env::var("PATH") {
-                Ok(_) if !name.contains('/') => {
+            which: Box::new(|name| match crate::platform::env_var("PATH") {
+                Some(_) if !name.contains('/') => {
                     crate::platform::find_in_path(name).map(|p| p.to_string_lossy().into_owned())
                 }
-                path => which(name, path.ok().as_deref()),
+                path => which(name, path.as_deref()),
             }),
             // Win32-OpenSSH has no ControlMaster.
             control_dir: if cfg!(windows) {
@@ -105,8 +105,7 @@ impl Env {
             } else {
                 ssh_control_dir()
             },
-            home: std::env::var("HOME")
-                .ok()
+            home: crate::platform::env_var("HOME")
                 .or_else(|| std::env::home_dir().map(|p| p.to_string_lossy().into_owned())),
         }
     }
@@ -121,7 +120,7 @@ pub fn which(cmd: &str, path: Option<&str>) -> Option<String> {
     let path = path.unwrap_or("/bin:/usr/bin");
     // Windows: `;`-separated PATH and PATHEXT extensions (`ssh` -> `ssh.exe`).
     let (sep, names) = if cfg!(windows) {
-        let ext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+        let ext = crate::platform::pathext();
         (';', crate::platform::pathext_names(cmd, &ext))
     } else {
         (':', vec![cmd.to_owned()])

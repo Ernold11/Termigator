@@ -291,7 +291,7 @@ fn run(
         argv = plan_argv.into_iter().map(OsString::from).collect();
     }
 
-    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    let mut env: BTreeMap<OsString, OsString> = platform::process_env();
     env.extend(job.env.into_iter().map(|(k, v)| {
         (
             OsString::from(k),

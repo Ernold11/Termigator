@@ -178,7 +178,7 @@ pub fn win_dirs() -> Option<WinDirs> {
     if !cfg!(windows) {
         return None;
     }
-    let env = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+    let env = |n: &str| crate::platform::env_var(n).filter(|v| !v.is_empty());
     let profile = PathBuf::from(env("USERPROFILE")?);
     let appdata = env("APPDATA")
         .map(PathBuf::from)

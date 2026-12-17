@@ -38,7 +38,7 @@ use termigator_core::proto::ssh_master::{self, ControlQuery};
 use crate::app::cm_gate::{Decision, GateKey};
 use crate::app::gates::{Notify, ProbeCmd, Released};
 use crate::files_qobj::classify_ssh;
-use crate::shell_qobj::{AppStateHandle, borrow_handle};
+use crate::inject::{AppStateHandle, borrow_handle};
 
 /// How long one `ssh -G` key query may take (C1). Measured 3–4 ms; the budget
 /// only bounds a pathological `~/.ssh/config` (`Match exec`), and the first
@@ -75,11 +75,10 @@ pub(crate) enum Begun {
     Failed,
 }
 
-/// Classifies `argv` and begins the Supervisor attempt for it: `None` when the
-/// Supervisor is shutting down — nothing is tracked and nothing may start
-/// (Stage 2.2c: the caller holds the Armed attempt while the gate decides).
-pub(crate) fn begin_attempt(supervisor: &Supervisor, argv: &[OsString]) -> Option<AttemptId> {
-    let (class, _) = classify_ssh(argv);
+/// Begins the Supervisor attempt for an already classified command: `None` when the
+/// Supervisor is shutting down — nothing is tracked and nothing may start (Stage 2.2c:
+/// the caller holds the Armed attempt while the gate decides).
+pub(crate) fn begin_attempt(supervisor: &Supervisor, class: SshClass) -> Option<AttemptId> {
     supervisor.begin(class)
 }
 
@@ -90,11 +89,12 @@ pub(crate) fn begin_attempt(supervisor: &Supervisor, argv: &[OsString]) -> Optio
 pub(crate) fn begin_gated(
     app: &AppStateHandle,
     supervisor: &Arc<Supervisor>,
+    class: SshClass,
     argv: &[OsString],
     env: &BTreeMap<OsString, OsString>,
     deliver: impl FnOnce(Released) -> bool + 'static,
 ) -> Begun {
-    let Some(attempt) = begin_attempt(supervisor, argv) else {
+    let Some(attempt) = begin_attempt(supervisor, class) else {
         return Begun::Failed;
     };
     match gated_start(app, supervisor, attempt, argv, env, deliver) {
@@ -161,21 +161,6 @@ pub(crate) fn settle<C>(
             None
         }
     }
-}
-
-/// The injected Supervisor of a QObject (Stage E4), by the same rule as
-/// [`crate::shell_qobj::injected_app`]: fails loudly when `initialize()` did
-/// not inject the handed-over state.
-pub(crate) fn injected_supervisor<'a>(
-    supervisor: &'a Option<Arc<Supervisor>>,
-    owner: &str,
-) -> &'a Arc<Supervisor> {
-    supervisor.as_ref().unwrap_or_else(|| {
-        panic!(
-            "{owner} has no Supervisor: initialize() must inject the handed-over state's \
-             supervisor"
-        )
-    })
 }
 
 /// The shared body: classify, resolve the key (cache first), then the gate.
@@ -313,6 +298,8 @@ mod tests {
             gates: GateRegistry::new(Budgets::default()),
             plain_shell_lines: Vec::new(),
             transfer_queues: std::collections::HashMap::new(),
+            restart: false,
+            update: Default::default(),
         }
     }
 
@@ -380,8 +367,7 @@ mod tests {
     /// query comes back.
     #[test]
     fn no_answer_is_not_asked_again_for_a_minute() {
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let query = os_argv(&["ssh", "u@slow.invalid"]);
         let argv = os_argv(&[
             "ssh",
@@ -442,8 +428,7 @@ mod tests {
     /// even after the no-answer window.
     #[test]
     fn a_real_answer_is_not_asked_again() {
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let query = os_argv(&["ssh", "u@none.invalid"]);
         let argv = os_argv(&["ssh", "-oControlMaster=auto", "u@none.invalid", "true"]);
         let env = BTreeMap::new();
@@ -483,8 +468,7 @@ mod tests {
     /// starts unchanged.
     #[test]
     fn argv_without_control_master_runs_unchanged() {
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let sup = Arc::new(Supervisor::new());
         let argv = os_argv(&["ssh", "-o", "ConnectTimeout=10", "u@h.invalid", "ls"]);
         let run = run_of(
@@ -505,7 +489,7 @@ mod tests {
     /// target after the options) cannot be keyed: it starts unchanged.
     #[test]
     fn argv_without_a_query_is_not_gated() {
-        crate::shell_qobj::hand_over(state());
+        let app = crate::inject::hand_over(state());
         // Classifies as ControlPersist by options, but `query_argv` finds no
         // target — the gate cannot key it, so it starts as built.
         let argv = os_argv(&[
@@ -515,7 +499,6 @@ mod tests {
             "-oControlPersist=60",
         ]);
         assert_eq!(classify_ssh(&argv).0, SshClass::ControlPersist);
-        let app = crate::shell_qobj::app_state_handle();
         let sup = Arc::new(Supervisor::new());
         let run = run_of(
             gated_start(
@@ -548,13 +531,17 @@ mod tests {
             "u@h",
             "ls",
         ]);
-        let attempt = begin_attempt(&sup, &argv).expect("begins");
+        let attempt = begin_attempt(&sup, classify_ssh(&argv).0).expect("begins");
         assert_eq!(
             sup.entry(attempt).map(|e| e.state()),
             Some(EntryState::Armed)
         );
         sup.shutdown();
-        assert_eq!(begin_attempt(&sup, &argv), None, "shutting down refuses");
+        assert_eq!(
+            begin_attempt(&sup, classify_ssh(&argv).0),
+            None,
+            "shutting down refuses"
+        );
     }
 
     /// The start pipeline on a target with no gate: the attempt is begun Armed
@@ -562,14 +549,20 @@ mod tests {
     #[test]
     fn begin_gated_runs_a_target_without_a_gate() {
         use termigator_core::proc::supervisor::EntryState;
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let sup = Arc::new(Supervisor::new());
         let argv = os_argv(&["ssh", "-o", "ConnectTimeout=10", "u@h.invalid", "ls"]);
         let Begun::Run {
             attempt,
             argv: run_argv,
-        } = begin_gated(&app, &sup, &argv, &BTreeMap::new(), |_| true)
+        } = begin_gated(
+            &app,
+            &sup,
+            classify_ssh(&argv).0,
+            &argv,
+            &BTreeMap::new(),
+            |_| true,
+        )
         else {
             panic!("a target without a gate must run");
         };
@@ -584,13 +577,19 @@ mod tests {
     /// A shut-down Supervisor refuses the begin: `Failed`, no attempt, no process.
     #[test]
     fn begin_gated_fails_after_the_supervisor_shutdown() {
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let sup = Arc::new(Supervisor::new());
         let argv = os_argv(&["ssh", "u@h.invalid", "ls"]);
         sup.shutdown();
         assert_eq!(
-            begin_gated(&app, &sup, &argv, &BTreeMap::new(), |_| true),
+            begin_gated(
+                &app,
+                &sup,
+                classify_ssh(&argv).0,
+                &argv,
+                &BTreeMap::new(),
+                |_| true
+            ),
             Begun::Failed
         );
     }
@@ -603,8 +602,7 @@ mod tests {
         if termigator_core::platform::find_in_path("ssh").is_none() {
             return;
         }
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let sup = Arc::new(Supervisor::new());
         let path = std::env::temp_dir().join("termigator-gate-begun-test/cm-%C");
         let argv = vec![
@@ -619,12 +617,15 @@ mod tests {
             OsString::from("true"),
         ];
         let env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
-        let Begun::Run { argv: run_argv, .. } = begin_gated(&app, &sup, &argv, &env, |_| true)
+        let Begun::Run { argv: run_argv, .. } =
+            begin_gated(&app, &sup, classify_ssh(&argv).0, &argv, &env, |_| true)
         else {
             panic!("the first acquire must run");
         };
         assert_eq!(run_argv, argv);
-        let Begun::Wait { attempt } = begin_gated(&app, &sup, &argv, &env, |_| true) else {
+        let Begun::Wait { attempt } =
+            begin_gated(&app, &sup, classify_ssh(&argv).0, &argv, &env, |_| true)
+        else {
             panic!("the second acquire must wait");
         };
         assert!(sup.entry(attempt).is_some(), "the waiter's attempt is held");
@@ -638,7 +639,7 @@ mod tests {
         use termigator_core::proc::supervisor::EntryState;
         let sup = Supervisor::new();
         let argv = os_argv(&["ssh", "u@h", "ls"]);
-        let attempt = begin_attempt(&sup, &argv).expect("begins");
+        let attempt = begin_attempt(&sup, classify_ssh(&argv).0).expect("begins");
         assert_eq!(
             settle(
                 Released::Run,
@@ -686,8 +687,7 @@ mod tests {
         if termigator_core::platform::find_in_path("ssh").is_none() {
             return;
         }
-        crate::shell_qobj::hand_over(state());
-        let app = crate::shell_qobj::app_state_handle();
+        let app = crate::inject::hand_over(state());
         let sup = Arc::new(Supervisor::new());
         let path = std::env::temp_dir().join("termigator-gate-start-test/cm-%C");
         let argv = vec![

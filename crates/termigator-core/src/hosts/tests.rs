@@ -451,13 +451,19 @@ fn bulk_changes_report_like_golden() {
 
 #[test]
 fn probe_timeout_reads_like_golden() {
+    assert_eq!(probe_timeout(&cfg("{}")), DEFAULT_TIMEOUT);
     assert_eq!(
         probe_timeout(&cfg("launch: {probe_timeout: 2}\n")),
         Duration::from_secs(2)
     );
     assert_eq!(
+        probe_timeout(&cfg("launch: {probe_timeout: 2.5}\n")),
+        Duration::from_millis(2500)
+    );
+    // Text, `true` and nonsense are not a timeout: the default.
+    assert_eq!(
         probe_timeout(&cfg("launch: {probe_timeout: '1.5'}\n")),
-        Duration::from_millis(1500)
+        DEFAULT_TIMEOUT
     );
     assert_eq!(
         probe_timeout(&cfg("launch: {probe_timeout: 0}\n")),
@@ -473,7 +479,11 @@ fn probe_timeout_reads_like_golden() {
     );
     assert_eq!(
         probe_timeout(&cfg("launch: {probe_timeout: true}\n")),
-        Duration::from_secs(1)
+        DEFAULT_TIMEOUT
+    );
+    assert_eq!(
+        probe_timeout(&cfg("launch: {probe_timeout: false}\n")),
+        DEFAULT_TIMEOUT
     );
 }
 

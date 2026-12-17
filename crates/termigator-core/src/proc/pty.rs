@@ -272,7 +272,7 @@ impl Pty {
     }
 
     /// Starts a production session; `process_env` is the environment to inherit (injected so
-    /// tests do not depend on the real one, callers pass `std::env::vars_os()`).
+    /// tests do not depend on the real one, callers pass the process environment).
     pub fn spawn_session(
         spec: &SessionSpec,
         process_env: impl IntoIterator<Item = (OsString, OsString)>,

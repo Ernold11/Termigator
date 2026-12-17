@@ -11,40 +11,18 @@
 //! ever sees their lossy display form, so everything that acts on a name goes back
 //! through the row.
 
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::time::Instant;
 
-use std::time::{Duration, Instant, SystemTime};
-
-use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
-use serde_json::{Value as J, json};
-use termigator_core::config::doc::Value;
-use termigator_core::config::model::{section, strip_space};
-use termigator_core::credentials::apply_credential;
-use termigator_core::proc::runner::{self, CancelHandle, Command, DEFAULT_MAX_OUTPUT};
-use termigator_core::proc::supervisor::{AttemptId, Supervisor};
-use termigator_core::proto::ssh::{Env, ssh_password_env};
-use termigator_core::proto::ssh_master::with_control_master_no;
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use termigator_core::proc::runner::CancelHandle;
+use termigator_core::proc::supervisor::AttemptId;
+use termigator_core::remote::files::FilesService;
 pub(crate) use termigator_core::remote::files::err_text;
-use termigator_core::remote::files::{
-    FilesCtx, FilesEffect, FilesService, RowContent, RunPurpose, SideStat, TransferJob,
-};
-use termigator_core::remote::listing::{
-    Argv, RemoteEntry, RemoteOps, display_name, edit_cache_path, host_key, human_size, mode_bits,
-    remote_join,
-};
-use termigator_core::remote::panel::{self, Row, file_fingerprint, local_drop_paths, parse_drag};
-use termigator_core::shell::split;
 
-use crate::gate_start::{Begun, begin_gated, injected_supervisor, settle};
-use crate::shell_qobj::{self, AppState, AppStateHandle};
-use crate::transfers_qobj::{QueueError, ScpRequest, queue_scp, reveal_conn};
-
-use crate::app::gates::Released;
+use crate::inject::Injected;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -443,11 +421,9 @@ pub struct FilesCoreRust {
     clock: Instant,
     /// The handed-over application state, shared with the shell (injected in `initialize`):
     /// read for the launch section and credentials, written for the panel's remembered
-    /// settings; never sent to a worker thread.
-    app: Option<AppStateHandle>,
-    /// The one Supervisor of this app instance (a clone of the state's, injected in
-    /// `initialize`): every spawned Files process is reported to it as an attempt.
-    supervisor: Option<Arc<Supervisor>>,
+    /// settings; never sent to a worker thread. Also carries the one Supervisor of this app
+    /// instance, to which every spawned Files process is reported as an attempt.
+    deps: Injected,
 }
 
 impl Default for FilesCoreRust {
@@ -478,8 +454,7 @@ impl Default for FilesCoreRust {
             pending: HashMap::new(),
             gated: HashMap::new(),
             clock: Instant::now(),
-            app: None,
-            supervisor: None,
+            deps: Injected::default(),
         }
     }
 }
@@ -488,9 +463,7 @@ impl cxx_qt::Initialize for qobject::FilesCore {
     fn initialize(mut self: Pin<&mut Self>) {
         // Injected once, when QML constructs the panel: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
-        let app = shell_qobj::app_state_handle();
-        self.as_mut().rust_mut().supervisor = Some(Arc::clone(&app.borrow().supervisor));
-        self.as_mut().rust_mut().app = Some(app);
+        self.as_mut().rust_mut().deps = Injected::from_root();
     }
 }
 

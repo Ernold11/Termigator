@@ -3,7 +3,17 @@ use super::look::look_json;
 use super::router::{router_handle, sink_batch_is_current, with_router};
 use super::start::{needs_plain_shell, remember_plain_shell};
 use super::*;
+use serde_json::json;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use termigator_core::config::doc::Value;
+use termigator_core::config::model::COPY_ON_SELECT;
+use termigator_core::konsole::XdgDirs;
+use termigator_core::proc::supervisor::Supervisor;
+use termigator_core::session_state::Effect;
 
 /// A reentrant `with_router` inside `f` must panic with the diagnostic, not silently
 /// misattribute events (plan §3 enforcement).
@@ -307,6 +317,8 @@ fn plain_state() -> AppState {
         gates: crate::app::gates::GateRegistry::new(crate::app::cm_gate::Budgets::default()),
         plain_shell_lines: Vec::new(),
         transfer_queues: std::collections::HashMap::new(),
+        restart: false,
+        update: Default::default(),
     }
 }
 
@@ -325,3 +337,49 @@ fn retry_plain_is_remembered_per_state() {
 }
 
 mod proc;
+
+/// The field half of the start-request contract (audit 2 D-4): every key of the `request`
+/// object `TabSession.begin()` stringifies into `TerminalCore.start` is read by the start — in
+/// the adapter (`start.rs`) or in core's `tab_start` / `session_spec` (proc/tab_start.rs).
+/// A renamed key would start the tab with a default title / size instead of failing anywhere.
+#[test]
+fn qml_start_request_keys_are_read_by_the_start() {
+    use crate::qml_contract::{function_body, literal_keys, qml, quoted_after};
+
+    let source = qml("terminal/TabSession.qml");
+    let sent = literal_keys(function_body(&source, "function begin()"));
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let adapter = std::fs::read_to_string(dir.join("src/terminal_qobj/start.rs"))
+        .expect("src/terminal_qobj/start.rs");
+    let core = std::fs::read_to_string(dir.join("../termigator-core/src/proc/tab_start.rs"))
+        .expect("../termigator-core/src/proc/tab_start.rs");
+    // `req\n    .get("conn")` is split across lines; without whitespace the reader is
+    // `req.get("conn")` / `dim(req, "cols", 80)` (the keys have no spaces of their own).
+    let tight = |body: &str| -> String { body.chars().filter(|c| !c.is_whitespace()).collect() };
+    let mut read = quoted_after(
+        &tight(function_body(
+            &adapter,
+            "pub(super) fn launch(mut self: Pin<&mut Self>, p: ParkedStart)",
+        )),
+        &["req.get(\"", "str_of(&req,\""],
+    );
+    read.extend(quoted_after(
+        &tight(function_body(&core, "pub fn tab_start(")),
+        &["req.get(\"", "dim(req,\""],
+    ));
+    read.extend(quoted_after(
+        &tight(function_body(&core, "pub fn session_spec(")),
+        &["req.get(\""],
+    ));
+
+    assert!(!sent.is_empty() && !read.is_empty(), "no keys parsed");
+    let missing: Vec<&String> = sent.difference(&read).collect();
+    let extra: Vec<&String> = read.difference(&sent).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "start request: TabSession.begin() sends {missing:?}, which the start does not read, \
+         and the start reads {extra:?}, which the request does not send — rename one side \
+         (sent: {sent:?}, read: {read:?})"
+    );
+}
