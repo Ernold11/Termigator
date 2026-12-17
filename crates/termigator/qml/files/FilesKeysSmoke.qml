@@ -99,7 +99,8 @@ Item {
             if (names() !== "sub,a.txt,b.txt")
                 return false;
             shell.requestActivate();
-            if (!focusOn("sub"))
+            // Keys sent before the window is active go nowhere.
+            if (!shell.active || !focusOn("sub"))
                 return false;
             // Home / End / Down / Up, Shift extends the selection.
             press(Qt.Key_End);

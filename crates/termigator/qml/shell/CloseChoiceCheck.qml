@@ -156,6 +156,8 @@ Item {
         () => {
             shell.openPreferences();
             dlg = shell.preferencesDialog;
+            // Pages not shown are disabled (TabPages).
+            dlg.pageList.currentIndex = dlg.pageList.model.findIndex(p => p.title === "Application");
         },
         () => {
             const combo = findByName("close_action", dlg.contentItem);
