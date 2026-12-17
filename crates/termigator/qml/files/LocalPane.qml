@@ -316,7 +316,7 @@ ColumnLayout {
         if (!host || paths.length === 0)
             return;
         const question = paths.length === 1 ? qsTr("Delete \"%1\" from this computer? A folder goes with everything in it.").arg(nameOf(paths[0])) : qsTr("Delete %1 items from this computer? Folders go with everything in them.").arg(paths.length);
-        host.confirm(question, () => {
+        host.confirm(question, qsTr("Delete"), () => {
             fail(helper.localDelete(JSON.stringify(paths)));
             selection = [];
             refresh();

@@ -86,3 +86,27 @@ fn shell_window_runs_offscreen() {
     );
     assert!(!socket.exists(), "control socket left behind");
 }
+
+/// The app is English only; Qt's and KDE's libraries load their own translations, so a Polish
+/// system showed "Tak / Nie" under an English question.
+#[cfg(target_os = "linux")]
+#[test]
+fn standard_texts_stay_english_on_a_polish_system() {
+    let mut run = common::launch_env(
+        "english",
+        "{}\n",
+        &["--smoke-check=shell/EnglishCheck.qml"],
+        &[
+            ("LANG", "pl_PL.UTF-8"),
+            ("LC_ALL", "pl_PL.UTF-8"),
+            ("LANGUAGE", "pl"),
+        ],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}, stderr:\n{log}");
+    assert!(
+        log.contains("texts Yes, Cancel, Restore Defaults, Ctrl+Shift+Left"),
+        "{log}"
+    );
+}

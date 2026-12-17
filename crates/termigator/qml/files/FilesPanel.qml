@@ -82,10 +82,10 @@ FocusScope {
 
     function inform(text) { return dialogs.inform(text); }
 
-    // QMessageBox.question Yes / No: `yes()` runs after Yes.
-    function confirm(text, yes) {
+    // A question: the `yesText` button runs `yes()`, the other one is Cancel.
+    function confirm(text, yesText, yes) {
         askBox.mode = "yesno";
-        askBox.buttonTexts = {};
+        askBox.yesText = yesText;
         askBox.onAnswer = answer => {
             if (answer === "yes")
                 yes();
@@ -101,6 +101,7 @@ FocusScope {
             return;
         }
         askBox.mode = "yesnocancel";
+        askBox.yesText = "";
         askBox.buttonTexts = {
             [MessageDialog.Yes]: qsTr("Overwrite"),
             [MessageDialog.No]: qsTr("Skip")
@@ -214,7 +215,7 @@ FocusScope {
         }
         // The server copy of an edited file changed since it was opened.
         function onEditConflict(question, local) {
-            filesRoot.confirm(question, () => filesRoot.files.editOverwrite(local));
+            filesRoot.confirm(question, qsTr("Upload"), () => filesRoot.files.editOverwrite(local));
         }
     }
 
@@ -267,7 +268,7 @@ FocusScope {
         if (!files.hasTarget || files.busy || rows.length === 0)
             return;
         const json = rowsJson(rows);
-        confirm(files.deleteQuestion(json), () => files.deleteRows(json));
+        confirm(files.deleteQuestion(json), qsTr("Delete"), () => files.deleteRows(json));
     }
 
     function deleteSelected() {

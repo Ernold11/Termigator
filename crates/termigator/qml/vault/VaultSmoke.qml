@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Window
 import Termigator.Terminal.Probe
 
@@ -449,7 +450,8 @@ Item {
         () => {
             const q = host.messageWindow;
             expect(q !== null && q.question && q.text === "Saved passwords will be decrypted and stored in plain text in session.yaml again.\nContinue?", "remove question");
-            // No keeps the vault; Yes goes on.
+            expect(q.buttons.standardButton(QQC2.DialogButtonBox.Yes).text === "Remove Password" && q.buttons.standardButton(QQC2.DialogButtonBox.No).text === "Cancel", "remove buttons");
+            // Cancel keeps the vault; Remove Password goes on.
             q.reject();
         },
         () => {

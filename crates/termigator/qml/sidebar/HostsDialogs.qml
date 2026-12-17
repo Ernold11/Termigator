@@ -52,15 +52,17 @@ Item {
         messageBoxObj.onYes = null;
         messageBoxObj.title = title || "Termigator";
         messageBoxObj.buttons = MessageDialog.Ok;
+        messageBoxObj.yesText = "";
         messageBoxObj.icon = icon || "information";
         messageBoxObj.text = text;
         messageBoxObj.open();
     }
 
-    function ask(text, onYes) {
+    function ask(text, yesText, onYes) {
         messageBoxObj.onYes = onYes;
         messageBoxObj.title = "Termigator";
         messageBoxObj.buttons = MessageDialog.Yes | MessageDialog.No;
+        messageBoxObj.yesText = yesText;
         messageBoxObj.icon = "auto";
         messageBoxObj.text = text;
         messageBoxObj.open();

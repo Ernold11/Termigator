@@ -17,6 +17,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QResource>
+#include <QtCore/QTranslator>
 #include <QtQuickControls2/QQuickStyle>
 #include <QtCore/QStandardPaths>
 #include <QtGui/QFont>
@@ -145,6 +146,51 @@ private:
 };
 
 } // namespace
+
+namespace {
+
+// See useEnglishTexts. The newest translator is asked first, and a library loaded later (a QML
+// module) brings its own: installing one sends LanguageChange, which puts this one back on top.
+class EnglishTexts : public QTranslator
+{
+public:
+    using QTranslator::QTranslator;
+
+    bool isEmpty() const override { return false; }
+
+    QString translate(const char *, const char *sourceText, const char *, int) const override
+    {
+        return QString::fromUtf8(sourceText);
+    }
+
+    void toFront()
+    {
+        m_moving = true;
+        QCoreApplication::removeTranslator(this);
+        QCoreApplication::installTranslator(this);
+        m_moving = false;
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::LanguageChange && watched == qApp && !m_moving)
+            toFront();
+        return QTranslator::eventFilter(watched, event);
+    }
+
+private:
+    bool m_moving = false;
+};
+
+} // namespace
+
+void useEnglishTexts()
+{
+    auto *texts = new EnglishTexts(qApp);
+    qApp->installEventFilter(texts);
+    texts->toFront();
+}
 
 void installAltTapMenu()
 {

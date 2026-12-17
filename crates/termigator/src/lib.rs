@@ -242,6 +242,7 @@ pub fn run() -> ExitCode {
         return ExitCode::FAILURE;
     };
     trace("QApplication created");
+    shell_qobj::qobject::use_english_texts();
     app_ref
         .as_mut()
         .set_application_name(&QString::from("Termigator"));

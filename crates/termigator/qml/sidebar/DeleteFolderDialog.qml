@@ -40,6 +40,7 @@ QQC2.Dialog {
     modal: true
     title: qsTr("Delete folder")
     standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+    Component.onCompleted: standardButton(QQC2.Dialog.Ok).text = qsTr("Delete Folder")
     width: Math.min(Math.max(implicitWidth, 420), parent ? parent.width - 40 : 420)
 
     onOpened: parentChoice.forceActiveFocus()

@@ -313,6 +313,11 @@ ColumnLayout {
         id: cancelAllBox
 
         buttons: MessageDialog.Yes | MessageDialog.No
+        // Not "Cancel" for the button that cancels nothing.
+        buttonTexts: ({
+                [MessageDialog.Yes]: qsTr("Cancel Transfers"),
+                [MessageDialog.No]: qsTr("Keep Them")
+            })
         onButtonClicked: button => {
             if (button === MessageDialog.Yes)
                 view.cancelSelected(true);

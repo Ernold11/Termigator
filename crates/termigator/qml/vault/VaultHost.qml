@@ -32,12 +32,14 @@ Item {
     property var waiting: ({})
     property bool sealing: false
 
-    function openMessage(title, text, parentWindow, question, yes) {
+    function openMessage(title, text, parentWindow, texts, yes) {
         const dlg = messageComponent.createObject(shell, {
             "host": host,
             "title": title,
             "text": text,
-            "question": question,
+            "question": texts !== null,
+            "yesText": texts ? texts[0] : "",
+            "noText": texts ? texts[1] || qsTr("Cancel") : "",
             "transientParent": parentWindow || shell
         });
         if (yes)
@@ -49,12 +51,12 @@ Item {
 
     // QMessageBox.warning / information.
     function message(title, text, parentWindow) {
-        openMessage(title, text, parentWindow, false, null);
+        openMessage(title, text, parentWindow, null, null);
     }
 
-    // QMessageBox.question with Yes / No: yes() runs on Yes.
-    function ask(title, text, parentWindow, yes) {
-        openMessage(title, text, parentWindow, true, yes);
+    // A question: yes() runs on the `yesText` button; the other one says `noText` (default Cancel).
+    function ask(title, text, parentWindow, yesText, yes, noText) {
+        openMessage(title, text, parentWindow, [yesText, noText], yes);
     }
 
     function start(begin, done) {

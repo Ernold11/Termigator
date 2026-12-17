@@ -100,8 +100,8 @@ FocusScope {
         return dialogs.inform(text, title, icon);
     }
 
-    function ask(text, onYes) {
-        return dialogs.ask(text, onYes);
+    function ask(text, yesText, onYes) {
+        return dialogs.ask(text, yesText, onYes);
     }
 
     // ---- flows -----------------------------------------------
@@ -176,7 +176,7 @@ FocusScope {
 
     function removeEntry(i) {
         const at = currentRow;
-        ask(qsTr("Remove “%1” from Hosts?\n\nOnly this entry is removed.").arg(i.label), () => {
+        ask(qsTr("Remove “%1” from Hosts?\n\nOnly this entry is removed.").arg(i.label), qsTr("Remove"), () => {
             finish(hostModel.removeEntry(i.kind, i.index));
             keepRow(at);
         });
@@ -239,7 +239,7 @@ FocusScope {
         };
         const c = hostModel.folderContents(path);
         if (!c.question) {
-            ask(qsTr("Delete the empty folder “%1”?").arg(path), () => done(hostModel.deleteGroup(path)));
+            ask(qsTr("Delete the empty folder “%1”?").arg(path), qsTr("Delete Folder"), () => done(hostModel.deleteGroup(path)));
             return;
         }
         deleteFolderDialog.ask(path, c.question, c.parent, hostModel.folderMoveTargets(path), (mode, dest) => done(mode === "delete" ? hostModel.deleteGroup(path) : hostModel.deleteFolderInto(path, dest)));
@@ -289,7 +289,7 @@ FocusScope {
 
     function bulkDelete(indices) {
         const at = currentRow;
-        ask(qsTr("Remove %1 entries from config?").arg(indices.length), () => {
+        ask(qsTr("Remove %1 entries from config?").arg(indices.length), qsTr("Remove"), () => {
             finish(hostModel.bulkDelete(indices));
             keepRow(at);
         });

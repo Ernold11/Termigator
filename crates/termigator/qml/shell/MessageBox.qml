@@ -24,6 +24,8 @@ QtObject {
     // System dialog only: own texts for standard buttons ({ [MessageDialog.Ok]: "…" }; the roles,
     // order and Esc stay theirs) and the button Enter presses (0: QMessageBox's choice).
     property var buttonTexts: ({})
+    // A Yes / No question: what Yes does ("Close Tab"), as its text; No then says Cancel.
+    property string yesText
     property int defaultButton: 0
     // "auto" (a question for Yes / No, else information), "none", "information", "warning",
     // "critical" or "question".
@@ -62,7 +64,10 @@ QtObject {
             "text": box.text,
             "informativeText": box.informativeText,
             "buttons": box.buttons,
-            "buttonTexts": box.buttonTexts,
+            "buttonTexts": box.yesText === "" ? box.buttonTexts : ({
+                [MessageDialog.Yes]: box.yesText,
+                [MessageDialog.No]: qsTr("Cancel")
+            }),
             "defaultButton": box.defaultButton,
             "icon": box.iconName(),
             "richText": box.richText,

@@ -141,7 +141,7 @@ Item {
             return;
         }
         const preview = lines.slice(0, 8).join("\n") + (lines.length > 8 ? "\n…" : "");
-        shell.panes.ask(qsTr("Send the snippet “%1” to %2 session(s)?\n\n%3\n\n%4").arg(sn.name).arg(targets.length).arg(preview).arg(terminals.targetListing(targets)), send);
+        shell.panes.ask(qsTr("Send the snippet “%1” to %2 session(s)?\n\n%3\n\n%4").arg(sn.name).arg(targets.length).arg(preview).arg(terminals.targetListing(targets)), qsTr("Send"), send);
     }
 
     function sendSnippet(targets, sn, answers) {

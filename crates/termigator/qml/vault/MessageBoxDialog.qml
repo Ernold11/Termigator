@@ -11,6 +11,8 @@ VaultDialog {
 
     property string text
     property bool question: false
+    property string yesText: qsTr("Yes") // what Yes does
+    property string noText: qsTr("Cancel")
 
     modality: Qt.ApplicationModal
     minWidth: 360
@@ -19,7 +21,13 @@ VaultDialog {
         if (!visible && host.messageWindow === dlg)
             host.messageWindow = null;
     }
-    Component.onCompleted: buttons.forceActiveFocus()
+    Component.onCompleted: {
+        if (question) {
+            buttons.standardButton(QQC2.DialogButtonBox.Yes).text = yesText;
+            buttons.standardButton(QQC2.DialogButtonBox.No).text = noText;
+        }
+        buttons.forceActiveFocus();
+    }
 
     QQC2.Label {
         Layout.fillWidth: true

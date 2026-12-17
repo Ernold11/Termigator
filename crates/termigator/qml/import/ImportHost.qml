@@ -49,7 +49,7 @@ Item {
             pickerSet.moba.open();
             return;
         }
-        vault.ask(qsTr("Import MobaXterm sessions"), qsTr("Found %1 session(s) in %2.\nImport them?\n\n(Choose No to pick an exported .ini / .mxtsessions file instead.)").arg(found.count).arg(found.where), shell, () => finish(importBackend.importMoba("")));
+        vault.ask(qsTr("Import MobaXterm sessions"), qsTr("Found %1 session(s) in %2.\nImport them?\n\n(Choose File… picks an exported .ini / .mxtsessions file instead.)").arg(found.count).arg(found.where), shell, qsTr("Import"), () => finish(importBackend.importMoba("")), qsTr("Choose File…"));
         vault.messageWindow.rejected.connect(() => pickerSet.moba.open());
     }
 
@@ -60,7 +60,7 @@ Item {
             pickerSet.superputty.open();
             return;
         }
-        vault.ask(qsTr("Import SuperPuTTY sessions"), qsTr("Import the sessions of %1?\n\n(Choose No to pick another sessions .xml file.)").arg(path), shell, () => finish(importBackend.importPutty(path)));
+        vault.ask(qsTr("Import SuperPuTTY sessions"), qsTr("Import the sessions of %1?\n\n(Choose File… picks another sessions .xml file.)").arg(path), shell, qsTr("Import"), () => finish(importBackend.importPutty(path)), qsTr("Choose File…"));
         vault.messageWindow.rejected.connect(() => pickerSet.superputty.open());
     }
 
@@ -71,7 +71,7 @@ Item {
             pickerSet.putty.open();
             return;
         }
-        vault.ask(qsTr("Import PuTTY sessions"), qsTr("Found %1 SSH session(s) in %2.\nImport them?\n\n(Choose No to pick a .reg / .xml file instead.)").arg(n).arg(importBackend.puttySessionsDir()), shell, () => finish(importBackend.importPutty("")));
+        vault.ask(qsTr("Import PuTTY sessions"), qsTr("Found %1 SSH session(s) in %2.\nImport them?\n\n(Choose File… picks a .reg / .xml file instead.)").arg(n).arg(importBackend.puttySessionsDir()), shell, qsTr("Import"), () => finish(importBackend.importPutty("")), qsTr("Choose File…"));
         vault.messageWindow.rejected.connect(() => pickerSet.putty.open());
     }
 
@@ -111,7 +111,7 @@ Item {
             pickerSet.backup.open();
             return;
         }
-        vault.ask(qsTr("Back up settings and connections"), qsTr("%1 saved password(s) are stored in plain text and would be in the zip as they are.\nSet a master password first (Tools → Master password…) to have them encrypted.\n\nCreate the backup anyway?").arg(plain), shell, () => {
+        vault.ask(qsTr("Back up settings and connections"), qsTr("%1 saved password(s) are stored in plain text and would be in the zip as they are.\nSet a master password first (Tools → Master password…) to have them encrypted.\n\nCreate the backup anyway?").arg(plain), shell, qsTr("Back Up"), () => {
             pickerSet.backup.currentFile = fileUrl(importBackend.defaultBackupPath());
             pickerSet.backup.open();
         });
@@ -139,7 +139,7 @@ Item {
     }
 
     function askRestore(path) {
-        vault.ask(qsTr("Restore settings and connections"), qsTr("Replace the current settings and connections with the ones in\n%1?\n\nThe current files are kept as *.before-restore in the config folder. Termigator restarts to load them.").arg(path), shell, () => restoreFrom(path));
+        vault.ask(qsTr("Restore settings and connections"), qsTr("Replace the current settings and connections with the ones in\n%1?\n\nThe current files are kept as *.before-restore in the config folder. Termigator restarts to load them.").arg(path), shell, qsTr("Restore"), () => restoreFrom(path));
     }
 
     function restoreFrom(path) {

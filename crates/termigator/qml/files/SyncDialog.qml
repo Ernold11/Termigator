@@ -66,6 +66,7 @@ QQC2.Dialog {
         id: confirmBox
 
         buttons: MessageDialog.Yes | MessageDialog.No
+        yesText: qsTr("Copy")
         onButtonClicked: button => {
             if (button === MessageDialog.Yes)
                 dlg.synchronize(true);

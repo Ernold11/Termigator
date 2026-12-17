@@ -868,7 +868,7 @@ fn edit_save_conflict_is_asked_and_can_be_overwritten() {
         vec![
             FilesEffect::Say("Not uploaded yet: a.txt changed on the server.".to_owned()),
             FilesEffect::EditConflict {
-                question: "a.txt changed on the server since you opened it. Upload your save over it?\n\nNo keeps the server copy; your next save asks again.".to_owned(),
+                question: "a.txt changed on the server since you opened it. Upload your save over it?\n\nCancel keeps the server copy; your next save asks again.".to_owned(),
                 local: local_str.clone(),
             },
         ],

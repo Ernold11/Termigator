@@ -61,7 +61,7 @@ Item {
         if (!q && !sure && tab.embedded)
             q = area.controller.closeTabQuestion(tab.live);
         if (q)
-            area.ask(q, () => finishClose(tab, keepPane));
+            area.ask(q, qsTr("Close Tab"), () => finishClose(tab, keepPane));
         else
             finishClose(tab, keepPane);
     }
@@ -99,7 +99,7 @@ Item {
         if (live > 0 && !sure) {
             const q = area.controller.closePaneQuestion(live);
             if (q !== "") {
-                area.ask(q, () => closePane(true));
+                area.ask(q, qsTr("Close Pane"), () => closePane(true));
                 return;
             }
         }
@@ -208,7 +208,7 @@ Item {
         if (!sure) {
             const q = area.controller.reconnectQuestion(tab.live);
             if (q !== "") {
-                area.ask(q, () => reconnectTab(tab, true));
+                area.ask(q, qsTr("Reconnect"), () => reconnectTab(tab, true));
                 return null;
             }
         }

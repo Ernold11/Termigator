@@ -121,7 +121,7 @@ VaultDialog {
         };
         const n = host.backend.credentialUsage(items[row]._orig);
         if (n)
-            host.ask(qsTr("Delete credential"), qsTr("%1 entr%2 this credential. They keep the user name but lose the shared password. Delete it?").arg(n).arg(n === 1 ? "y uses" : "ies use"), dlg, drop);
+            host.ask(qsTr("Delete credential"), qsTr("%1 entr%2 this credential. They keep the user name but lose the shared password. Delete it?").arg(n).arg(n === 1 ? "y uses" : "ies use"), dlg, qsTr("Delete"), drop);
         else
             drop();
     }

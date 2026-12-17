@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 
 // Offscreen check (tests/import_smoke.rs): the File → Import / Export actions are live; the
 // ssh_config, Remmina, PuTTY (Yes on the question) and MobaXterm imports merge, save and say what
@@ -61,6 +62,7 @@ Item {
             host.importPutty();
             const q = shell.vaultHost.messageWindow;
             expect(q !== null && q.question && q.text.indexOf("Found 1 SSH session(s) in " + dir + "/home/.putty/sessions.") === 0, "putty question");
+            expect(q.buttons.standardButton(QQC2.DialogButtonBox.Yes).text === "Import" && q.buttons.standardButton(QQC2.DialogButtonBox.No).text === "Choose File…", "putty buttons");
             q.accept();
         },
         () => {
@@ -90,7 +92,7 @@ Item {
         // the backup's FileDialog (KFileWidget) spins a nested loop that destroyed the window mid-handler.
         () => {
             const vault = shell.vaultHost;
-            vault.ask("t", "q", shell, () => check.yesSeen = {
+            vault.ask("t", "q", shell, "Go", () => check.yesSeen = {
                     "visible": q.visible
                 });
             const q = vault.messageWindow;

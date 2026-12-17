@@ -26,6 +26,10 @@ versions follow [Semantic Versioning](https://semver.org/).
   password, key and gateway, instead of an unsaved session. Another user or port still opens one.
 - **Saved hosts sharing a name are told apart in quick connect.** Each has its own row with its folder
   ("web — Production", "web — Staging"); before, one row stood for all of them and opened the first.
+- **Buttons in one language, named after what they do.** On a system that is not in English, Qt's own
+  buttons came translated ("Tak / Nie") under English questions; they are English now, like the rest of
+  the app. Questions say "Close Tab", "Delete", "Reconnect" or "Import" instead of Yes, and Cancel
+  instead of No. Dates and numbers keep the system's format.
 - **A new crocodile.** The connection test shows it with a question mark while probing, then with a tick
   or a cross; questions (closing a tab, deleting a tunnel…) have it instead of the theme's icon. The app
   icon and the logo are drawn in the same style.

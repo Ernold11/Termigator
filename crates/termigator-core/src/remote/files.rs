@@ -1507,7 +1507,7 @@ impl FilesService {
                     let name =
                         display_name(up.remote.rsplit(|b| *b == b'/').next().unwrap_or_default());
                     let question = format!(
-                        "{name} changed on the server since you opened it. Upload your save over it?\n\nNo keeps the server copy; your next save asks again."
+                        "{name} changed on the server since you opened it. Upload your save over it?\n\nCancel keeps the server copy; your next save asks again."
                     );
                     let local = up.local.to_string_lossy().into_owned();
                     self.edit_conflicts.insert(up.local.clone(), up);

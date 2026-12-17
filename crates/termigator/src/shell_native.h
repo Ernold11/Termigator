@@ -44,6 +44,12 @@ void startupError(const QString &text, const QString &folder);
 // A box saying so before this process quits, rather than a second instance.
 void instanceNotResponding();
 
+// The app has no translations, but Qt's and KDE's libraries load theirs for the system language:
+// "Tak / Nie" under an English question. Their texts stay English too (dates and numbers keep the
+// system's format). Not LANGUAGE=en: the shells in the tabs would inherit it. Call once after the
+// QApplication exists.
+void useEnglishTexts();
+
 // Windows convention: Alt pressed and released alone (no Ctrl, so not AltGr; no key, click or
 // focus change in between) calls `altTapped()` on the window that got it, if it has one (the main
 // window shows its menu bar). Call once after the QApplication exists.

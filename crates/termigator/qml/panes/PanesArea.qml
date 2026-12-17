@@ -106,8 +106,10 @@ FocusScope {
         messageBox.open();
     }
 
-    function ask(text, yes) {
+    // `yesText`: the button that runs yes().
+    function ask(text, yesText, yes) {
         questionBox.text = text;
+        questionBox.yesText = yesText;
         questionBox.yes = yes;
         questionBox.open();
     }

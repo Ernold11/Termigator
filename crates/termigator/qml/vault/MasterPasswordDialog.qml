@@ -57,7 +57,7 @@ VaultDialog {
     }
 
     function removeMaster() {
-        host.ask(qsTr("Remove master password"), qsTr("Saved passwords will be decrypted and stored in plain text in session.yaml again.\nContinue?"), dlg, () => {
+        host.ask(qsTr("Remove master password"), qsTr("Saved passwords will be decrypted and stored in plain text in session.yaml again.\nContinue?"), dlg, qsTr("Remove Password"), () => {
             host.backend.forgetKey();
             host.ensureUnlocked(qsTr("Enter the current master password."), () => {
                 busy = true;

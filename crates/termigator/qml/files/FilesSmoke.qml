@@ -722,7 +722,7 @@ Item {
                 tr.clearFinished();
             }
         },
-        // The "editor" changes the server copy, then saves again: asked, No keeps the server's.
+        // The "editor" changes the server copy, then saves again: asked, Cancel keeps the server's.
         {
             "name": "edit conflict asked",
             "fn": () => {

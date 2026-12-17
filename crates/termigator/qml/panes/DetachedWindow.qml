@@ -129,6 +129,7 @@ QQC2.ApplicationWindow {
 
         title: "Termigator"
         buttons: MessageDialog.Yes | MessageDialog.No
+        yesText: qsTr("Close Window")
         onButtonClicked: (button, role) => {
             if (button === MessageDialog.Yes)
                 win.area.closeWindowTabs(win.windowId);

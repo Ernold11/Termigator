@@ -355,7 +355,7 @@ Item {
         },
         back,
         () => {
-            // An empty folder: Yes / No; No keeps it.
+            // An empty folder: Delete Folder / Cancel; Cancel keeps it.
             focusOn("sub");
             press(Qt.Key_Delete);
         },
