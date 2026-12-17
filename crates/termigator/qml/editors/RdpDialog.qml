@@ -10,10 +10,15 @@ EditorDialog {
 
     // EditorBackend.prepare("rdp", …)
     required property var ctx
+    readonly property bool windows: Qt.platform.os === "windows"
+    // Windows opens RDP with mstsc, which takes no extra arguments; an entry with saved ones
+    // still shows the Advanced tab so they can be cleared.
+    property bool showAdvanced: true
     property bool ready: false
 
     function load() {
         const f = ctx.form;
+        showAdvanced = !windows || String(f.extra || "") !== "";
         label.text = f.label;
         host.text = f.host;
         userEdit.text = f.user;
@@ -107,11 +112,12 @@ EditorDialog {
             text: qsTr("Gateway")
         }
         QQC2.TabButton {
+            visible: dlg.showAdvanced
             text: qsTr("Advanced")
         }
     }
 
-    StackLayout {
+    TabPages {
         Layout.fillWidth: true
         Layout.fillHeight: true
         currentIndex: tabs.currentIndex
@@ -218,7 +224,7 @@ EditorDialog {
                 id: inTab
 
                 // Windows only: elsewhere RDP always opens in the FreeRDP client's own window.
-                visible: Qt.platform.os === "windows"
+                visible: dlg.windows
                 text: qsTr("Open in a tab")
                 tip: qsTr("Off: the session opens in its own Remote Desktop Connection window (mstsc). Full screen, all monitors and shared drives always do.")
             }
@@ -256,7 +262,7 @@ EditorDialog {
 
                 Kirigami.FormData.label: qsTr("Shared folders:")
                 lines: 4
-                placeholderText: qsTr("One local folder per line, shared as a drive, e.g.\n~/Downloads")
+                placeholderText: dlg.windows ? qsTr("One local folder per line, shared as a drive, e.g.\nC:\\Users\\me\\Downloads") : qsTr("One local folder per line, shared as a drive, e.g.\n~/Downloads")
             }
         }
 
@@ -281,13 +287,23 @@ EditorDialog {
         }
 
         Kirigami.FormLayout {
+            visible: dlg.showAdvanced
+
             EdField {
                 id: extra
 
                 Kirigami.FormData.label: qsTr("Extra arguments:")
                 // The certificate flag differs by version — FreeRDP 3: /cert:ignore, 2.x: /cert-ignore.
-                placeholderText: qsTr("e.g. +clipboard /sound /cert:ignore (FreeRDP 2: /cert-ignore)")
-                tip: qsTr("Extra xfreerdp arguments, space-separated.")
+                placeholderText: dlg.windows ? "" : qsTr("e.g. +clipboard /sound /cert:ignore (FreeRDP 2: /cert-ignore)")
+                tip: dlg.windows ? "" : qsTr("Extra xfreerdp arguments, space-separated.")
+            }
+            QQC2.Label {
+                visible: dlg.windows && dlg.showAdvanced
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
+                text: qsTr("Windows opens RDP with mstsc, which takes no extra arguments. Clear this field to connect.")
             }
         }
     }

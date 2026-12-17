@@ -336,7 +336,11 @@ PrefWindow {
             }
             QQC2.Label {
                 Layout.fillWidth: true
-                visible: dlg.draft.ui_theme !== dlg.startTheme && ((dlg.draft.ui_theme === "auto" && Qt.platform.os !== "windows") || prefs.runningStyle() !== "org.kde.desktop")
+                readonly property bool otherStyle: prefs.runningStyle() !== "org.kde.desktop"
+                // Its line stays reserved where it can show, so the window keeps its height.
+                visible: otherStyle || Qt.platform.os !== "windows"
+                opacity: dlg.draft.ui_theme !== dlg.startTheme && (otherStyle || dlg.draft.ui_theme === "auto") ? 1 : 0
+                Accessible.ignored: opacity === 0
                 wrapMode: Text.Wrap
                 text: qsTr("Takes full effect after Termigator is restarted.")
                 font: Kirigami.Theme.smallFont

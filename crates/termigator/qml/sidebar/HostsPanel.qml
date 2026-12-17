@@ -324,7 +324,7 @@ FocusScope {
     function copyFromSelection() {
         const i = info(currentRow);
         if (!i)
-            inform(qsTr("Select a connection in the left list."));
+            inform(qsTr("Select a connection in the Hosts panel first."));
         else if (i.kind !== "connection")
             inform(qsTr("Copy command applies to SSH/RDP connections only (not favorites)."));
         else
@@ -334,7 +334,7 @@ FocusScope {
     function testFromSelection() {
         const i = info(currentRow);
         if (!i || i.kind !== "connection")
-            inform(qsTr("Select an SSH / RDP / VNC connection in the left list."));
+            inform(qsTr("Select an SSH / RDP / VNC connection in the Hosts panel first."));
         else
             testConnection(i.index);
     }
@@ -342,7 +342,7 @@ FocusScope {
     function nettoolFromSelection(key) {
         const i = info(currentRow);
         if (!i || i.kind !== "connection" || i.protocol === "serial")
-            inform(qsTr("Select a host (SSH / RDP / VNC / Telnet) in the left list."), qsTr("Network tools"));
+            inform(qsTr("Select a host (SSH / RDP / VNC / Telnet) in the Hosts panel first."), qsTr("Network tools"));
         else
             runNettool(key, i.index);
     }
@@ -437,9 +437,21 @@ FocusScope {
         });
         a.handle("edit.copy_conn_command", () => copyFromSelection());
         a.handle("tools.test_connection", () => testFromSelection());
+        for (const id of ["edit.copy_conn_command", "tools.test_connection"]) {
+            const act = a.actions[id];
+            act.enabled = Qt.binding(() => {
+                const i = panel.info(panel.currentRow);
+                return act.handler !== null && i !== null && i.kind === "connection";
+            });
+        }
         for (const t of tools) {
-            a.handle("tools.net." + t[0], () => nettoolFromSelection(t[0]));
-            live("tools.net." + t[0], "openInner");
+            const id = "tools.net." + t[0];
+            a.handle(id, () => nettoolFromSelection(t[0]));
+            const act = a.actions[id];
+            act.enabled = Qt.binding(() => {
+                const i = panel.info(panel.currentRow);
+                return act.handler !== null && panel.shell.openInner !== null && i !== null && i.kind === "connection" && i.protocol !== "serial";
+            });
         }
     }
 

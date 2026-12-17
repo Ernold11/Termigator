@@ -4,6 +4,7 @@ import QtQuick
 //   quit     first start: open, the update check waits; the application quits without an answer
 //   skip     the next start: open again; updates unticked, then closed
 //   menu     done: opens only from the menu; the ssh config ticked, the look and habits clicked, Finish
+//   hint     first start: choosing the colors does not change the window's height
 //   finish   first start: Finish with nothing changed
 //   offer    a config from before window.setup_done: the banner, closed with its ×
 Item {
@@ -60,6 +61,16 @@ Item {
                 expect(shell.importHost.lastMessage.startsWith("Imported 2 host(s)"), "message " + shell.importHost.lastMessage);
                 expect(shell.vaultHost.messageWindow.visible, "the result is not shown");
             },
+            // The restart hint comes and goes with the colors; the window keeps its height.
+            hint: () => {
+                win.startTheme = "light";
+                click("ui_theme-light");
+                return () => {
+                    const before = win.height;
+                    click("ui_theme-auto");
+                    return () => expect(win.height === before, "Automatic changed the height from " + before + " to " + win.height);
+                };
+            },
             finish: () => {
                 win.finish();
                 expect(!win.visible && shell.importHost.lastMessage === "", "imported without a tick");
@@ -73,15 +84,24 @@ Item {
             }
         })
 
+    // What a run returned: its next step, once the window is laid out again.
+    property var next: null
+
     Timer {
+        id: timer
+
         interval: 800
         running: true
         onTriggered: {
             try {
-                check.runs[check.run]();
+                check.next = (check.next || check.runs[check.run])();
             } catch (e) {
                 console.error("termigator setup smoke: FAILED in " + check.run + ": " + e.message);
                 Qt.exit(1);
+                return;
+            }
+            if (check.next) {
+                timer.restart();
                 return;
             }
             console.log("termigator setup smoke: done");

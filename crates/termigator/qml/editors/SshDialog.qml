@@ -11,6 +11,8 @@ EditorDialog {
 
     // EditorBackend.prepare("ssh", …): {title, form, groups, credentials, …}
     required property var ctx
+    readonly property bool windows: Qt.platform.os === "windows"
+    property bool moshAtOpen: false
     property bool ready: false
     readonly property alias tabBar: tabs
     // The main window (VaultHost for the jump host key); `var`, as a QWindow has no vaultHost.
@@ -18,6 +20,7 @@ EditorDialog {
 
     function load() {
         const f = ctx.form;
+        moshAtOpen = f.useMosh === true;
         label.text = f.label;
         host.text = f.host;
         userEdit.text = f.user;
@@ -136,7 +139,7 @@ EditorDialog {
         }
     }
 
-    StackLayout {
+    TabPages {
         Layout.fillWidth: true
         Layout.fillHeight: true
         currentIndex: tabs.currentIndex
@@ -285,6 +288,7 @@ EditorDialog {
                 EdCheck {
                     id: useMosh
 
+                    visible: !dlg.windows || dlg.moshAtOpen
                     text: qsTr("Use mosh (mobile shell) instead of ssh")
                     tip: qsTr("Survives roaming and flaky links. Requires mosh on both ends;\nno saved-password support, and -L/-R/-D forwardings do not stay alive.")
                 }
@@ -359,7 +363,7 @@ EditorDialog {
                             "value": "y"
                         }
                     ]
-                    tip: qsTr("Forward X11 for graphical apps over SSH (needs a local X server / XWayland).\nTrusted skips the X SECURITY extension — some apps need it, but the server then\nhas full access to your display.")
+                    tip: dlg.windows ? qsTr("Forward X11 for graphical apps over SSH (needs a running X server, e.g. VcXsrv).\nTrusted skips the X SECURITY extension — some apps need it, but the server then\nhas full access to your display.") : qsTr("Forward X11 for graphical apps over SSH (needs a local X server / XWayland).\nTrusted skips the X SECURITY extension — some apps need it, but the server then\nhas full access to your display.")
                 }
                 EdArea {
                     id: localFwd

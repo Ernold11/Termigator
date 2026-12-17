@@ -652,6 +652,26 @@ Item {
             panel.finish(panel.hosts.setSortMode("za"));
             expect(topFolders() === "zz,infra,aa", "Z–A " + topFolders());
         },
+        // Menu-bar actions that act on the current row: greyed out without a connection.
+        () => {
+            const acts = shell.shellActions.actions;
+            const ids = ["edit.copy_conn_command", "tools.test_connection"].concat(panel.tools.map(t => "tools.net." + t[0]));
+            const all = on => ids.every(id => acts[id].enabled === on);
+            panel.hosts.setFilter("");
+            panel.setCurrent(-1, true);
+            expect(all(false), "actions enabled without a row");
+            panel.hosts.setFilter("desk");
+            expect(panel.currentRow === -1 && all(false), "filter kept the row " + panel.currentRow);
+            panel.setCurrent(rowOf("desk"), true);
+            expect(panel.info(panel.currentRow).kind === "connection", "desk is not a connection");
+            expect(all(true), "connection did not enable the actions");
+            panel.hosts.setFilter("");
+            expect(panel.currentRow === -1 && all(false), "filter kept the connection action enabled");
+            panel.setCurrent(rowOf("zz"), true);
+            expect(panel.info(panel.currentRow).kind === "group" && all(false), "folder enabled actions");
+            panel.setCurrent(rowOf("top"), true);
+            expect(panel.info(panel.currentRow).kind === "favorite" && all(false), "favorite enabled actions");
+        },
         () => {
             const started = shell.contentArea.grabToImage(result => {
                 if (!result.saveToFile(shell.controller.smokeTestShot))

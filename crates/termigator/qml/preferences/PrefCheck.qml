@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
 
@@ -14,8 +15,18 @@ QQC2.CheckBox {
     readonly property var draft: prefsWindow ? prefsWindow.draft : ({})
 
     objectName: key
+    // A long label wraps inside the form instead of widening it past the page.
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    Layout.preferredWidth: Kirigami.Units.gridUnit * 8
     checked: draft[key] === true
     onToggled: prefsWindow.edit(key, checked)
+    // The KDE style wraps by itself, the others do not.
+    Component.onCompleted: {
+        const label = contentItem as Text;
+        if (label)
+            label.wrapMode = Text.Wrap;
+    }
     QQC2.ToolTip.text: tip
     QQC2.ToolTip.visible: tip !== "" && hovered
     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay

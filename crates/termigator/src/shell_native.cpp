@@ -474,6 +474,28 @@ public:
         }
         QProxyStyle::drawPrimitive(element, option, painter, widget);
     }
+
+    // windows11 starts a spin box's text at its very edge: a QSpinBox's line edit brings its own
+    // margin, the QML spin box has none.
+    QRect subControlRect(ComplexControl control, const QStyleOptionComplex *option, SubControl part,
+                         const QWidget *widget) const override
+    {
+        const QRect rect = QProxyStyle::subControlRect(control, option, part, widget);
+        if (control != CC_SpinBox || part != SC_SpinBoxEditField || widget)
+            return rect;
+        return option->direction == Qt::RightToLeft ? rect.adjusted(0, 0, -SpinTextMargin, 0)
+                                                    : rect.adjusted(SpinTextMargin, 0, 0, 0);
+    }
+
+    QSize sizeFromContents(ContentsType type, const QStyleOption *option, const QSize &size,
+                           const QWidget *widget) const override
+    {
+        const QSize whole = QProxyStyle::sizeFromContents(type, option, size, widget);
+        return type == CT_SpinBox && !widget ? whole + QSize(SpinTextMargin, 0) : whole;
+    }
+
+private:
+    static constexpr int SpinTextMargin = 6;
 };
 #endif
 

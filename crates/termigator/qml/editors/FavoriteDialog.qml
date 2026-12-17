@@ -46,7 +46,7 @@ EditorDialog {
             id: command
 
             Kirigami.FormData.label: qsTr("Command:")
-            placeholderText: dlg.ctx.isNew ? qsTr("e.g. bash") : ""
+            placeholderText: dlg.ctx.isNew ? (Qt.platform.os === "windows" ? qsTr("e.g. PowerShell") : qsTr("e.g. bash")) : ""
         }
         EdCombo {
             id: group

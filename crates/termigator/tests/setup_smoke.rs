@@ -67,6 +67,11 @@ fn opens_until_answered_then_only_from_the_menu() {
 }
 
 #[test]
+fn choosing_colors_keeps_the_window_height() {
+    run("hint", None);
+}
+
+#[test]
 fn finish_with_the_defaults_stores_only_the_answer() {
     let (config, session) = run("finish", None);
     assert!(config.contains("setup_done: true"), "{config}");

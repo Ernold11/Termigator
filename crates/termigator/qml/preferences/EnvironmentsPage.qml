@@ -12,6 +12,8 @@ Item {
 
     // The settings window these controls live in, typed so qmllint checks draft / edit() / ok().
     readonly property PrefWindow prefsWindow: Window.window as PrefWindow
+    // The form the other pages twin theirs to; this page's check form joins it (see below).
+    readonly property Kirigami.FormLayout sharedForm: prefsWindow ? prefsWindow.sharedForm : null
     property var draft: prefsWindow ? prefsWindow.draft : ({})
     readonly property var environments: draft.environments || []
     property int colorIndex: -1
@@ -120,23 +122,15 @@ Item {
             color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
         }
 
-        PrefCheck {
-            key: "environment_frame"
-            text: qsTr("Frame the whole terminal in the label color")
-            tip: qsTr("Off by default: the color then shows only on the tab. With this on, a connection with a label also gets a border around its terminal panel.")
-        }
-
-        PrefCheck {
-            key: "environment_badge"
-            text: qsTr("Show the label's name in the host list")
-            tip: qsTr("On by default: a folder or entry with its own label shows the label's name next to it, so it can be read without telling colors apart. What inherits it from a folder shows only the colored bar, as it does when this is off.")
-        }
-
         ListView {
             id: rows
 
             Layout.fillWidth: true
+            // As high as its rows; it scrolls once they need more than the page has.
             Layout.fillHeight: true
+            Layout.preferredHeight: contentHeight
+            Layout.maximumHeight: contentHeight
+            Layout.minimumHeight: Math.min(contentHeight, Kirigami.Units.gridUnit * 6)
             clip: true
             model: rowModel
             spacing: Kirigami.Units.smallSpacing
@@ -162,6 +156,9 @@ Item {
 
                 QQC2.Button {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 7
+                    // org.kde.desktop leaves a custom contentItem's padding at 0, so the circle
+                    // and the text would sit on the frame; other styles have their own margins.
+                    padding: Kirigami.Units.smallSpacing
                     Accessible.name: qsTr("Color of %1").arg(model.name || model.id)
                     onClicked: page.pickColor(index, model.color)
                     contentItem: RowLayout {
@@ -199,6 +196,36 @@ Item {
             text: qsTr("Add label")
             icon.name: "list-add"
             onClicked: page.addEnvironment()
+        }
+
+        // The two checks join the other pages' field line: their form twins the dialog's shared
+        // form (PrefWindow). Title, description, the label rows and "Add label" stay full width.
+        Kirigami.FormLayout {
+            id: checkForm
+
+            wideMode: true
+            Layout.fillWidth: true
+            twinFormLayouts: page.sharedForm ? [page.sharedForm] : []
+
+            Kirigami.Separator {
+                Kirigami.FormData.isSection: true
+                Kirigami.FormData.label: qsTr("Display")
+            }
+            PrefCheck {
+                key: "environment_frame"
+                text: qsTr("Frame the whole terminal in the label color")
+                tip: qsTr("Off by default: the color then shows only on the tab. With this on, a connection with a label also gets a border around its terminal panel.")
+            }
+
+            PrefCheck {
+                key: "environment_badge"
+                text: qsTr("Show the label's name in the host list")
+                tip: qsTr("On by default: a folder or entry with its own label shows the label's name next to it, so it can be read without telling colors apart. What inherits it from a folder shows only the colored bar, as it does when this is off.")
+            }
+        }
+
+        Item {
+            Layout.fillHeight: true
         }
     }
 

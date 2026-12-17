@@ -93,6 +93,7 @@ const QML_FILES: &[&str] = &[
     "qml/editors/EditorDialog.qml",
     "qml/editors/EdField.qml",
     "qml/editors/EdCheck.qml",
+    "qml/editors/TabPages.qml",
     "qml/editors/EdArea.qml",
     "qml/editors/EdCombo.qml",
     "qml/editors/DataCombo.qml",

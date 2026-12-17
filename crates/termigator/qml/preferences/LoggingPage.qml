@@ -4,6 +4,10 @@ import org.kde.kirigami as Kirigami
 PrefPage {
     title: qsTr("Logging")
 
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Session logs")
+    }
     PrefCheck {
         key: "session_log_auto"
         text: qsTr("Log every remote session automatically")
@@ -15,6 +19,10 @@ PrefPage {
     }
     PrefHint {
         text: qsTr("Placeholders: {label} {host} {user} {date} {time}")
+    }
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Format")
     }
     PrefCheck {
         key: "session_log_strip_ansi"

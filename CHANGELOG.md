@@ -57,6 +57,14 @@ versions follow [Semantic Versioning](https://semver.org/).
   smallest possible size.
 - **Windows: a detached tab keeps its text.** The terminal came up empty in the new window, and stayed
   empty when attached again.
+- **The SSH and RDP editors keep their size when you switch tabs.** A window opened for the first time
+  changed its size with every tab.
+- **Settings: long texts wrap** instead of being cut off at the right edge, also with a large font.
+- **The settings window keeps one size on every page**, its fields start on one line on all of them and are grouped in named sections, and the label colors sit inside their buttons.
+- **Copy connection command, Test connection and the network tools are greyed out until a host is
+  selected** in the list.
+- **Windows: no more Linux-only hints in the editors.** Mosh and the FreeRDP arguments are shown only for
+  an entry that already uses them; the examples are Windows ones.
 - **Edit → Search hosts works from the Files tab** and with the side panel hidden: it shows Hosts first.
 
 ## [0.10.0] - 2026-12-12

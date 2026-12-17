@@ -189,11 +189,12 @@ Item {
                 fail("no jump key field");
                 return;
             }
+            // A tab that is not shown is disabled as a whole.
+            dlg.tabBar.currentIndex = 1;
             same(jk.text, key, "jump key shown");
             expect(jk.enabled, "jump key field disabled with a jump host");
             expect(jk.locked, "passphrase not recognised");
             // The Forwarding tab keeps its labels beside the fields (wide mode) at the default size.
-            dlg.tabBar.currentIndex = 1;
         },
         // A step later: the passphrase message has finished opening.
         () => {

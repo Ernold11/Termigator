@@ -215,6 +215,39 @@ Item {
         });
     }
 
+    property bool tabsDone: false
+
+    function findTabs(item) {
+        if (item.currentIndex !== undefined && item.count !== undefined && item.position !== undefined && item.contentChildren !== undefined)
+            return item;
+        for (const c of item.children) {
+            const hit = findTabs(c);
+            if (hit)
+                return hit;
+        }
+        return null;
+    }
+
+    function tabbed(win) {
+        return (name === "Ssh" || name === "Rdp") && findTabs(win.contentItem) !== null;
+    }
+
+    // The editor keeps one size while its tabs are switched: the size that fits the largest tab.
+    function visitTabs(win, i, open) {
+        const bar = findTabs(win.contentItem);
+        if (i > 0 && (win.width !== open.w || win.height !== open.h || win.minimumWidth !== open.m))
+            fail("tab " + (i - 1) + " changed the window: " + open.w + "x" + open.h + " (min width " + open.m + ") -> " + win.width + "x" + win.height + " (min width " + win.minimumWidth + ")");
+        if (i >= bar.count) {
+            bar.currentIndex = 0;
+            tabsDone = true;
+            settle.restart();
+            return;
+        }
+        bar.currentIndex = i;
+        tabTimer.callback = () => visitTabs(win, i + 1, open);
+        tabTimer.restart();
+    }
+
     function bodyOf(win) {
         return collect(win.contentItem, {
             body: null,
@@ -240,6 +273,7 @@ Item {
         popup = job.popup === true;
         console.error("termigator layout: checking " + name);
         phase = 0;
+        tabsDone = false;
         current = job.open();
         if (!current) {
             fail("did not open");
@@ -263,6 +297,12 @@ Item {
                 const into = kids && kids.length === 1 ? (kids[0].column !== undefined ? kids[0].column : kids[0]) : current.contentItem;
                 grown = Qt.createQmlObject(longMessage, into, "grown");
                 settle.restart();
+            } else if (phase === 0 && tabbed(win) && !tabsDone) {
+                visitTabs(win, 0, {
+                    w: win.width,
+                    h: win.height,
+                    m: win.minimumWidth
+                });
             } else if (phase === 0) {
                 phase = 1;
                 win.height = win.minimumHeight;
@@ -297,6 +337,15 @@ Item {
         interval: 2000
         onTriggered: if (callback)
             callback()
+    }
+
+    Timer {
+        id: tabTimer
+
+        property var callback: null
+
+        interval: 400
+        onTriggered: callback()
     }
 
     Timer {

@@ -8,6 +8,7 @@ QQC2.Label {
     // A wrapping label's implicit width is its unwrapped text, which would widen the form (the
     // FormLayout also counts hidden hints): a fixed preferred width, it wraps and stretches instead.
     Layout.preferredWidth: Kirigami.Units.gridUnit * 16
+    Layout.minimumWidth: 0
     Layout.fillWidth: true
     Layout.maximumWidth: Kirigami.Units.gridUnit * 30
     wrapMode: Text.Wrap

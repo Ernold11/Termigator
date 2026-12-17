@@ -7,6 +7,10 @@ import Termigator
 PrefPage {
     title: qsTr("Connections")
 
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Timeouts")
+    }
     PrefCheck {
         id: keepalive
 

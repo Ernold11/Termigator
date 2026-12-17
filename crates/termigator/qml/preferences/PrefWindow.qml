@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import org.kde.kirigami as Kirigami
 import Termigator
 
 // What the settings pages and controls use of their window; PreferencesDialog derives from it.
@@ -11,6 +12,9 @@ Window {
     // Apply is enabled by any edit, even one that is changed back.
     property bool dirty: false
     property PreferencesController controller: null
+    // The form the pages twin theirs to, so the fields start at the same x on every page
+    // (PreferencesDialog points it at the Appearance page's form).
+    property Kirigami.FormLayout sharedForm: null
 
     // Enter in a field: the dialog applies (when dirty) and closes.
     signal okRequested

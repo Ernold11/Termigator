@@ -173,6 +173,9 @@ PrefPage {
         }
         QQC2.Button {
             visible: accentRow.current !== ""
+            // org.kde.desktop leaves a custom contentItem's padding at 0, so the swatch would
+            // cover the frame; other styles have their own margins.
+            padding: Kirigami.Units.smallSpacing
             onClicked: accentRow.choose()
             Accessible.name: qsTr("Choose the accent color")
             QQC2.ToolTip.visible: hovered

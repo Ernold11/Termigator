@@ -11,19 +11,26 @@ QQC2.ScrollView {
 
     property string title
     default property alias content: form.data
+    // The form every page twins its form to (PreferencesDialog hands each page the Appearance
+    // page's one): the label and field columns then line up across all pages.
+    property Kirigami.FormLayout sharedForm
+    // The page's form, for the dialog to hand to every other page as their twin.
+    readonly property alias form: form
     // What the page needs to show without scrolling (PreferencesDialog sizes itself to it).
     readonly property real neededWidth: column.implicitWidth + Kirigami.Units.largeSpacing
     readonly property real neededHeight: column.implicitHeight
 
     clip: true
-    contentWidth: availableWidth
+    // The scroll bar lies over the form's side margin: taking width would move this page's fields
+    // off the line they share with the other pages.
+    contentWidth: width
     QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
 
     ColumnLayout {
         id: column
 
         x: Kirigami.Units.largeSpacing
-        width: page.availableWidth - Kirigami.Units.largeSpacing
+        width: page.width - Kirigami.Units.largeSpacing
         spacing: Kirigami.Units.largeSpacing
 
         QQC2.Label {
@@ -38,6 +45,8 @@ QQC2.ScrollView {
 
             wideMode: true
             Layout.fillWidth: true
+            // FormLayout adds this form back to the shared one's twins by itself.
+            twinFormLayouts: page.sharedForm && page.sharedForm !== form ? [page.sharedForm] : []
         }
     }
 }

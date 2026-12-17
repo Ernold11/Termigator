@@ -1,5 +1,7 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Window
+import org.kde.kirigami as Kirigami
 import Termigator.Terminal.Probe
 
 // Offscreen check of the settings dialog (tests/preferences_smoke.rs): opens it through the
@@ -13,6 +15,13 @@ Item {
     property int applied: 0
     property int changed: 0
     property var dlg: null
+    // The window's size at opening: switching pages must not change it.
+    property real openWidth: 0
+    property real openHeight: 0
+    // What each page needed while hidden: showing it must not change that.
+    property var openNeeds: []
+    // The fields' x (window coordinates) per page, for the one-field-line check.
+    property var fieldXs: []
 
     Component.onCompleted: {
         shell.openPreferences();
@@ -77,10 +86,33 @@ Item {
         return out;
     }
 
+    // The first Kirigami.FormLayout below `item` (a page's form).
+    function findForm(item) {
+        if (item instanceof Kirigami.FormLayout)
+            return item;
+        for (const child of item.children) {
+            const hit = findForm(child);
+            if (hit)
+                return hit;
+        }
+        return null;
+    }
+
+    function isField(item) {
+        return item instanceof QQC2.CheckBox || item instanceof QQC2.ComboBox
+            || item instanceof QQC2.SpinBox || item instanceof QQC2.TextField;
+    }
+
+    // The form's visible fields, and the rows that start with one ("Unlimited" beside
+    // Scrollback is not in the column).
+    function fieldsOf(form) {
+        return Array.from(form.children).filter(c => c.visible && (isField(c) || Array.from(c.children).some(f => f.visible && isField(f))));
+    }
+
     // Two steps per page: show it (the layout settles), then check that the form fits the page.
     function geometrySteps() {
         const list = [];
-        for (let i = 0; i < 6; ++i) {
+        for (let i = 0; i < 7; ++i) {
             list.push(() => {
                 dlg.width = dlg.minimumWidth;
                 dlg.pageList.currentIndex = i;
@@ -96,6 +128,58 @@ Item {
         return list;
     }
 
+    // Every page from the size the window opened at, without resizing from the test: all pages
+    // are laid out at once, so the window keeps the tallest page's height when pages switch.
+    function constantSizeSteps() {
+        const list = [];
+        for (let i = 0; i < 7; ++i) {
+            list.push(() => {
+                dlg.pageList.currentIndex = i;
+            });
+            list.push(() => {
+                expect(dlg.pageStack.currentIndex === i, "page " + i + " not shown");
+                const need = dlg.pageStack.itemAt(i).neededHeight;
+                expect(need === openNeeds[i], "page " + i + " needs " + need + " shown, " + openNeeds[i] + " hidden");
+                expect(dlg.width === openWidth && dlg.height === openHeight,
+                    "window changed size on page " + i + ": opened " + openWidth + "x" + openHeight
+                    + ", is " + dlg.width + "x" + dlg.height);
+            });
+        }
+        list.push(() => {
+            dlg.pageList.currentIndex = 0;
+        });
+        return list;
+    }
+
+    // Two steps per page: show it, remember the x (in window coordinates) of every field in
+    // its field column; then all pages' fields must start on one line (±1 px).
+    function fieldLineSteps() {
+        const list = [];
+        for (let i = 0; i < 7; ++i) {
+            list.push(() => {
+                dlg.pageList.currentIndex = i;
+            });
+            list.push(() => {
+                const fields = fieldsOf(findForm(dlg.pageStack.children[i]));
+                expect(fields.length > 0, "page " + i + " shows no fields");
+                fieldXs[i] = fields.map(f => ({
+                            "key": f.objectName || String(f),
+                            "x": f.mapToItem(dlg.contentItem, 0, 0).x
+                        }));
+            });
+        }
+        list.push(() => {
+            dlg.pageList.currentIndex = 0;
+            const base = fieldXs[0][0];
+            for (let p = 0; p < fieldXs.length; ++p)
+                for (const f of fieldXs[p])
+                    expect(Math.abs(f.x - base.x) <= 1, "field \"" + f.key + "\" on page " + p
+                        + " starts at x " + f.x + ", the fields on page 0 at x " + base.x
+                        + " (\"" + base.key + "\")");
+        });
+        return list;
+    }
+
     readonly property var steps: [
         // Settings → Configure Termigator… opens it; nothing is changed yet.
         () => {
@@ -106,8 +190,14 @@ Item {
         },
         () => {
             expect(dlg.visible, "dialog not shown");
+            openWidth = dlg.width;
+            openHeight = dlg.height;
+            for (let i = 0; i < dlg.pageStack.count; ++i)
+                openNeeds.push(dlg.pageStack.itemAt(i).neededHeight);
             // The page it opens on fits the window (no text under the buttons, no scrolling).
             const first = dlg.pageStack.children[0];
+            const tallest = Math.max(...Array.from(dlg.pageStack.children).map(p => p.neededHeight || 0));
+            expect(dlg.height === dlg.minimumHeight || first.height <= tallest + 1, "the window opened too tall: pages need " + Math.round(tallest) + ", have " + Math.round(first.height));
             expect(dlg.screenTooSmall || first.neededHeight <= first.height + 1, "the first page does not fit: needs " + Math.round(first.neededHeight) + ", has " + Math.round(first.height));
             const titles = [];
             for (let i = 0; i < dlg.pageList.count; ++i) {
@@ -126,14 +216,48 @@ Item {
             expect(find("color_scheme").model.indexOf("Solarized") > 0, "built-in schemes: " + find("color_scheme").model);
             expect(find("font_family").editText === "" && find("color_scheme").editText === "", "free-text combos not empty");
             expect(find("vnc_client").editable && find("vnc_client").editText === "", "VNC viewer: an editable list, automatic");
-            // The "default"/hint text of a field stays readable (the style's own colour was too faint on light).
-            const hint = find("rdp_client");
-            expect(hint && contrast(hint.placeholderTextColor, Qt.color(dlg.color)) >= 4, "placeholder contrast " + (hint ? contrast(hint.placeholderTextColor, Qt.color(dlg.color)) : "no field"));
             expect(find("default_terminal").currentIndex === 0 && find("default_terminal").currentText === "Embedded in Termigator", "open sessions");
             expect(find("quick_style").count > 0 && find("quick_style").currentValue === "org.kde.desktop", "style combo " + find("quick_style").currentValue);
             expect(!find("style_restart_hint").visible, "restart hint before a style change");
             expect(find("bracketed_paste").checked && find("copy_on_select").checked === (Qt.platform.os === "windows") && find("paste_on_middle_click").checked, "check boxes");
-            expect(find("ssh_keepalive_seconds").enabled, "keepalive seconds");
+        },
+        ...constantSizeSteps(),
+        ...fieldLineSteps(),
+        // Settings → Labels: the color circle and the hex text sit inside their button, with a
+        // margin on every side (org.kde.desktop gives a custom contentItem no padding).
+        () => {
+            dlg.pageList.currentIndex = 5;
+        },
+        () => {
+            const env = dlg.pageStack.itemAt(5);
+            expect(env.rowList.count > 0, "no label rows");
+            const margin = Kirigami.Units.smallSpacing;
+            for (let r = 0; r < env.rowList.count; ++r) {
+                const btn = env.rowList.itemAtIndex(r).children[1];
+                expect(btn && btn.contentItem, "no color button in row " + r);
+                for (const part of btn.contentItem.children) {
+                    const p = part.mapToItem(btn, 0, 0);
+                    expect(p.x >= margin - 0.5 && p.y >= margin - 0.5
+                        && p.x + part.width <= btn.width - margin + 0.5
+                        && p.y + part.height <= btn.height - margin + 0.5,
+                        "color button part outside: row " + r + " x=" + Math.round(p.x)
+                        + " y=" + Math.round(p.y) + " w=" + Math.round(part.width)
+                        + " h=" + Math.round(part.height) + " btn=" + Math.round(btn.width) + "x" + Math.round(btn.height));
+                }
+            }
+            dlg.pageList.currentIndex = 0;
+        },
+        // Connections, shown: a hidden page is disabled (TabPages), so a field there reads
+        // disabled even while its own binding would enable it. Both belong to this page.
+        () => {
+            dlg.pageList.currentIndex = 4;
+        },
+        () => {
+            // The "default"/hint text of a field stays readable (the style's own colour was too faint on light).
+            const hint = find("rdp_client");
+            expect(hint && contrast(hint.placeholderTextColor, Qt.color(dlg.color)) >= 4, "placeholder contrast " + (hint ? contrast(hint.placeholderTextColor, Qt.color(dlg.color)) : "no field"));
+            expect(find("ssh_keepalive").checked && find("ssh_keepalive_seconds").enabled, "keepalive seconds");
+            dlg.pageList.currentIndex = 0;
         },
         // Long model entries must not widen the form beyond the page, at the minimum window width.
         () => {
@@ -161,8 +285,10 @@ Item {
             expect(applied === 1 && changed === 1, "applied " + applied + " configChanged " + changed);
         },
         // Environments: typing renames a row without rebuilding it, a new row takes its own
-        // colour, and Apply stores both.
+        // colour, and Apply stores both. The page is shown for the typing (keys go to the
+        // shown page only; hidden pages are disabled).
         () => {
+            dlg.pageList.currentIndex = 5;
             const env = dlg.pageStack.itemAt(5);
             env.addEnvironment();
         },

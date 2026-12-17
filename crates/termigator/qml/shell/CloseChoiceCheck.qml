@@ -152,7 +152,7 @@ Item {
             expect(!shell.visible && !shell.closeChoiceBox.visible && !quitting, "tray without asking: visible " + shell.visible + ", asked " + shell.closeChoiceBox.visible);
             shell.restoreWindow();
         },
-        // 8. Settings → Close behavior back to "Always ask"; works without a restart.
+        // 8. Settings → Application → Close button back to "Always ask"; works without a restart.
         () => {
             shell.openPreferences();
             dlg = shell.preferencesDialog;

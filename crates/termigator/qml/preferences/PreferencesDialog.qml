@@ -56,41 +56,61 @@ PrefWindow {
     }
 
 
-    // Grow to the shown page's height so it fits without scrolling, within the screen; only the
-    // shown page has a laid-out form (StackLayout leaves the others unpolished), so this runs on
-    // opening and on every page change. The window never shrinks here; the page scrolls if the
-    // screen is lower still. The width needs nothing: the forms fit the minimum width (smoke).
+    // Grow to the tallest page's height so every page fits without scrolling, within the screen;
+    // all pages are laid out (TabPages), so this is the same at the opening and never changes
+    // when pages switch. The window never shrinks here; a page scrolls if the screen is lower
+    // still. The width needs nothing: the forms fit the minimum width (smoke).
+    readonly property real tallest: {
+        let need = 0;
+        for (const p of pageStack.children)
+            if (p.neededHeight !== undefined)
+                need = Math.max(need, p.neededHeight);
+        return need;
+    }
+    onTallestChanged: fitTimer.restart()
+    // Before its first frame the pages are not laid out: their texts wrap at no width and ask for
+    // thousands of pixels, and the window would keep that height.
+    property bool laidOut: false
+
     function fitPage() {
-        const p = dlg.pageStack.children[dlg.pageStack.currentIndex];
-        if (!p || p.neededHeight === undefined)
+        if (!visible || !laidOut)
             return;
         // The window around the page: the margins, the button row and the gap above it.
         const chrome = 2 * Kirigami.Units.largeSpacing + buttonBox.implicitHeight + mainColumn.spacing;
-        const want = Math.ceil(p.neededHeight + chrome);
-        const screenH = Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight - 80 : want;
+        const want = Math.ceil(tallest + chrome);
         if (height < want)
-            height = Math.min(want, Math.max(screenH, minimumHeight));
+            height = Math.min(want, Math.max(screenRoom, minimumHeight));
         screenTooSmall = height < want;
     }
     // The screen is lower than the shown page: it scrolls (smoke).
     property bool screenTooSmall: false
 
+    // The screen's height for a window with its frame.
+    readonly property real screenRoom: Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight - 80 : Infinity
+
     function open() {
+        // Close to the final height before it is placed: fitPage grows it downwards, and from the
+        // minimum height that put the buttons below a 1080p screen. A little less than the pages
+        // need, as it never shrinks.
+        height = Math.max(height, Math.min(Kirigami.Units.gridUnit * 46, screenRoom));
         show();
         raise();
         requestActivate();
     }
 
     controller: prefs
+    // The Appearance page's form: every page twins its form to it, so the label and field
+    // columns line up on all pages (EnvironmentsPage reads it through PrefWindow).
+    sharedForm: appearancePage.form
     title: qsTr("Configure Termigator")
     onOkRequested: {
         if (dirty)
             apply();
         close();
     }
-    width: 720
+    width: Kirigami.Units.gridUnit * 42
     height: 480
-    minimumWidth: 720
+    minimumWidth: Kirigami.Units.gridUnit * 42
     minimumHeight: 480
     flags: Qt.Dialog
     modality: Qt.ApplicationModal
@@ -209,26 +229,16 @@ PrefWindow {
                 Layout.fillHeight: true
             }
 
-            StackLayout {
+            // All pages laid out one on top of the other (hidden: opacity 0, disabled), so the
+            // window opens at the tallest page's height and keeps it when pages switch. A
+            // StackLayout leaves hidden pages unpolished, so the window only fitted the shown
+            // page and grew on the first visit to a taller one.
+            TabPages {
                 id: pageStack
 
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: pageListView.currentIndex
-                // After the layout settles (the page's form is laid out once shown).
-                onCurrentIndexChanged: fitTimer.restart()
-
-                // The shown page grows after it is laid out (notes wrap to the final width, a restart
-                // hint shows up after a style change): grow with it to keep it all in view.
-                Connections {
-                    target: pageStack.children[pageStack.currentIndex] ?? null
-                    ignoreUnknownSignals: true // pages that are not a PrefPage have no neededHeight
-
-                    function onNeededHeightChanged() {
-                        if (dlg.visible)
-                            fitTimer.restart();
-                    }
-                }
 
                 AppearancePage {
                     id: appearancePage
@@ -241,12 +251,22 @@ PrefWindow {
                     runningAlpha: dlg.runningAlpha
                     dialog: dlg
                 }
-                TerminalPage {}
-                ClipboardPage {}
-                LoggingPage {}
-                ConnectionsPage {}
+                TerminalPage {
+                    sharedForm: dlg.sharedForm
+                }
+                ClipboardPage {
+                    sharedForm: dlg.sharedForm
+                }
+                LoggingPage {
+                    sharedForm: dlg.sharedForm
+                }
+                ConnectionsPage {
+                    sharedForm: dlg.sharedForm
+                }
                 EnvironmentsPage {}
-                ApplicationPage {}
+                ApplicationPage {
+                    sharedForm: dlg.sharedForm
+                }
             }
         }
 
@@ -289,6 +309,16 @@ PrefWindow {
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.RejectRole
                 onClicked: dlg.close()
             }
+        }
+    }
+
+    Connections {
+        target: dlg
+        enabled: !dlg.laidOut
+
+        function onFrameSwapped() {
+            dlg.laidOut = true;
+            fitTimer.restart();
         }
     }
 

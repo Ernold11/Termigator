@@ -7,9 +7,33 @@ import org.kde.kirigami as Kirigami
 PrefPage {
     title: qsTr("Application")
 
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Startup")
+    }
     PrefCheck {
-        key: "tray_icon"
-        text: qsTr("Show an icon in the system tray (a click shows / hides the window)")
+        key: "session_restore"
+        text: qsTr("Reopen the last session's tabs and splits on start")
+        tip: qsTr("Passwords are never stored for this — saved / encrypted entries are reused.")
+    }
+    // window.single_instance: read by each new start (src/lib.rs), so it applies from the next
+    // start without restarting this one.
+    PrefCheck {
+        key: "single_instance"
+        text: qsTr("Allow only one application instance")
+        tip: qsTr("Starting Termigator again brings this window forward — also from the system tray or\nminimized — instead of opening a second one. Sessions, transfers and tunnels keep running.")
+    }
+    PrefHint {
+        text: qsTr("Applies from the next start, no restart needed. Termigator windows already open stay open.")
+    }
+    PrefCheck {
+        key: "check_updates"
+        text: qsTr("Check for new versions on GitHub (at startup and every few hours)")
+        tip: qsTr("Asks GitHub for the latest release; a newer one shows a banner with a link. Nothing is downloaded.")
+    }
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Hosts and tabs")
     }
     PrefCheck {
         key: "show_recent"
@@ -21,6 +45,8 @@ PrefPage {
     }
     // No form label: the spin box and its text sit in the check boxes' column, like they do.
     RowLayout {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
         spacing: Kirigami.Units.smallSpacing
 
         PrefSpin {
@@ -36,6 +62,9 @@ PrefPage {
             id: historyLabel
 
             objectName: "quick_history_label"
+            Layout.fillWidth: true
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+            wrapMode: Text.Wrap
             text: qsTr("Quick connect history (targets remembered)")
         }
     }
@@ -45,6 +74,23 @@ PrefPage {
         tip: qsTr("File → New tab shows saved hosts and recent targets to pick from; Enter on the\nempty field opens the local shell. Off: New tab opens the local shell right away.")
     }
     PrefCheck {
+        key: "notify_on_disconnect"
+        text: qsTr("Notify when a session ends on its own")
+        tip: qsTr("A window with the host's reachability and a Reconnect button. Off by default: the\ndead tab itself shows “Session stopped” (R restart, Enter close, S save output).")
+    }
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Window")
+    }
+    PrefCheck {
+        key: "always_on_top"
+        text: qsTr("Keep the window always on top")
+    }
+    PrefCheck {
+        key: "tray_icon"
+        text: qsTr("Show an icon in the system tray (a click shows / hides the window)")
+    }
+    PrefCheck {
         key: "confirm_close"
         text: qsTr("Confirm closing the window while sessions are running")
     }
@@ -52,42 +98,8 @@ PrefPage {
         key: "confirm_close_tab"
         text: qsTr("Confirm closing a tab with a running session")
     }
-    PrefCheck {
-        key: "notify_on_disconnect"
-        text: qsTr("Notify when a session ends on its own")
-        tip: qsTr("A window with the host's reachability and a Reconnect button. Off by default: the\ndead tab itself shows “Session stopped” (R restart, Enter close, S save output).")
-    }
-    PrefCheck {
-        key: "check_updates"
-        text: qsTr("Check for new versions on GitHub (at startup and every few hours)")
-        tip: qsTr("Asks GitHub for the latest release; a newer one shows a banner with a link. Nothing is downloaded.")
-    }
-    // window.single_instance: read by each new start (src/lib.rs), so it applies from the next
-    // start without restarting this one.
-    PrefCheck {
-        key: "single_instance"
-        text: qsTr("Allow only one application instance")
-        tip: qsTr("Starting Termigator again brings this window forward — also from the system tray or\nminimized — instead of opening a second one. Sessions, transfers and tunnels keep running.")
-    }
-    PrefHint {
-        text: qsTr("Applies from the next start, no restart needed. Termigator windows already open stay open.")
-    }
-    PrefCheck {
-        key: "always_on_top"
-        text: qsTr("Keep the window always on top")
-    }
-    PrefCheck {
-        key: "session_restore"
-        text: qsTr("Reopen the last session's tabs and splits on start")
-        tip: qsTr("Passwords are never stored for this — saved / encrypted entries are reused.")
-    }
-
     // window.close_action (termigator_core::close_action); also what "Don't ask again" in the
     // close dialog sets, so "Always ask" brings that dialog back.
-    Kirigami.Separator {
-        Kirigami.FormData.isSection: true
-        Kirigami.FormData.label: qsTr("Close behavior")
-    }
     PrefCombo {
         id: closeActionCombo
 
@@ -110,6 +122,7 @@ PrefPage {
         Kirigami.FormData.label: qsTr("Close button:")
     }
     PrefHint {
-        text: closeActionCombo.enabled ? qsTr("In the tray, sessions, transfers and tunnels keep running. File → Quit and the tray's Exit always end them. Choose “Always ask” to bring back the question you told not to ask again.") : qsTr("Without the tray icon the close button always exits.")
+        // Not the box's `enabled`: that is false while the page is hidden, and the window is sized then.
+        text: closeActionCombo.draft["tray_icon"] === true ? qsTr("In the tray, sessions, transfers and tunnels keep running. File → Quit and the tray's Exit always end them. Choose “Always ask” to bring back the question you told not to ask again.") : qsTr("Without the tray icon the close button always exits.")
     }
 }

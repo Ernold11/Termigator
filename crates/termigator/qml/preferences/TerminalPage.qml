@@ -14,6 +14,10 @@ PrefPage {
 
     title: qsTr("Terminal")
 
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Behavior")
+    }
     RowLayout {
         Kirigami.FormData.label: qsTr("Scrollback:")
         Kirigami.FormData.buddyFor: history
@@ -52,9 +56,13 @@ PrefPage {
         text: qsTr("Play a sound on the terminal bell")
         tip: page.windows ? qsTr("The system's bell sound (Sound settings → Default Beep). At most a few times a second.") : qsTr("The system's bell sound (KDE: Notifications → Plasma Workspace → Beep). At most a few times a second.")
     }
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Files panel")
+    }
     PrefCheck {
         key: "track_remote_folder"
-        text: qsTr("Track the folder of SSH sessions (for the Files panel)")
+        text: qsTr("Track the folder of SSH sessions")
         tip: qsTr("Starts the remote shell through a small bootstrap that reports its folder (bash, zsh, fish, sh; cmd on a Windows host), so the Files panel follows cd. A host that cannot start it gets its plain shell. Nothing is typed into the terminal. Not used for entries with their own remote command. The MOTD and the Last login line are printed by the bootstrap.")
     }
     PrefCombo {
