@@ -39,15 +39,17 @@ pub fn rename_entry(cfg: &mut Value, entry: EntryRef, name: &str) -> Result<Entr
     }
     let conns = list(cfg, "connections");
     // Gateways are looked up by label: the entries reaching this one keep reaching it.
-    let gateway_users: Vec<usize> = if entry.kind == EntryKind::Connection {
-        let me = &conns[entry.index];
+    // A host without a label is nobody's gateway.
+    let label = strip_space(&text(&cur, "label")).to_owned();
+    let is_gateway = entry.kind == EntryKind::Connection
+        && !label.is_empty()
+        && find_gateway(&conns, cur.get("label"))
+            .is_some_and(|g| std::ptr::eq(g, &conns[entry.index]));
+    let gateway_users: Vec<usize> = if is_gateway {
         conns
             .iter()
             .enumerate()
-            .filter(|(_, c)| {
-                find_gateway(&conns, c.get("ssh_gateway").filter(|g| truthy(g)))
-                    .is_some_and(|g| std::ptr::eq(g, me))
-            })
+            .filter(|(_, c)| strip_space(&text(c, "ssh_gateway")) == label)
             .map(|(i, _)| i)
             .collect()
     } else {

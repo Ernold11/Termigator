@@ -93,6 +93,20 @@ fn rename_of_a_gateway_keeps_the_entries_that_use_it() {
 }
 
 #[test]
+fn rename_of_a_host_without_a_label_makes_it_nobodys_gateway() {
+    let mut c = cfg(r#"
+connections:
+  - {host: a.lan}
+  - {label: solo, host: s1.lan}
+  - {label: desk, protocol: rdp, host: d1.lan}
+"#);
+    rename_entry(&mut c, conn(0), "alpha").expect("renamed");
+    let after = items(&c, "connections");
+    assert_eq!(s(&after[0], "label"), "alpha");
+    assert!(after.iter().all(|e| e.get("ssh_gateway").is_none()));
+}
+
+#[test]
 fn copy_of_an_entry_gets_a_free_name_in_the_destination() {
     let mut c = sample();
     let mut st = TreeState::default();

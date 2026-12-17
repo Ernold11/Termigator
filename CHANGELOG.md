@@ -5,6 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Renaming a host that has no name of its own** (only possible in a hand-written `config.yaml` or a nameless
+  MobaXterm session) no longer makes it the SSH gateway of every entry without one. Since 0.3.0.
+- **Renaming a host is fast with thousands of hosts**; with 10 000 it froze the window for seconds.
+
 ## [0.11.0] - 2026-12-17
 
 ### Added
