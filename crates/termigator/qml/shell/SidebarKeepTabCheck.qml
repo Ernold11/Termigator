@@ -72,6 +72,8 @@ Item {
             shell.requestActivate();
             rightClick(0);
         }, () => {
+            if (!shell.sideTabMenu.opened)
+                return false;
             toggleKeep(false);
             openSaved("beta.invalid");
             expect(bar.currentIndex === 0, "host list: left Hosts");
@@ -97,6 +99,8 @@ Item {
             shell.requestActivate();
             rightClick(1);
         }, () => {
+            if (!shell.sideTabMenu.opened)
+                return false;
             expect(bar.currentIndex === 0, "a right click switched the tab");
             toggleKeep(true);
             openSaved("beta.invalid");
@@ -114,8 +118,10 @@ Item {
                 Qt.exit(0);
                 return;
             }
-            steps[check.step]();
-            check.step += 1;
+            // false: not ready (the menu still opening on a slow machine), tried again; the launcher
+            // ends a check that never gets there.
+            if (steps[check.step]() !== false)
+                check.step += 1;
         }
     }
 }
