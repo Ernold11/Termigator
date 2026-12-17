@@ -14,7 +14,8 @@ fn quick_connect_history_by_keyboard_and_mouse() {
     let log = common::run_check(
         "quick-connect",
         "window:\n  width: 900\nquick_history:\n- u@new\n- 'root:pw@leak'\n- u@old\n- web prod\n\
-         - u@new\nconnections:\n- {label: web prod, host: w.example, user: u}\n",
+         - u@new\nconnections:\n- {label: web prod, host: w.example, user: u}\n\
+         - {label: dup-0, host: z.example}\n- {label: dup, host: a.example, group: A}\n- {label: dup, host: b.example, group: B}\n",
         "shell/QuickConnectSmoke.qml",
     );
     assert!(log.contains("termigator quick: ok"), "stderr:\n{log}");

@@ -38,7 +38,7 @@ pub fn without_secrets(v: &Value) -> Value {
 
 /// What makes two entries the same connection: protocol, host (case-folded), port (unset = the
 /// protocol's default) and user; a serial line by its device.
-fn target(c: &Value) -> Option<(&'static str, String, i64, String)> {
+pub(crate) fn entry_target(c: &Value) -> Option<(&'static str, String, i64, String)> {
     let proto = connection_protocol(c);
     if proto == PROTOCOL_SERIAL {
         let device = strip_space(&text(c, "device")).to_owned();
@@ -63,12 +63,13 @@ fn target(c: &Value) -> Option<(&'static str, String, i64, String)> {
 /// (case-folded) or the same target (protocol, host, port, user; serial: device).
 pub fn matching_connection(cfg: &Value, entry: &Value) -> Option<usize> {
     let label = casefold(&entry_label(entry));
-    let want = target(entry);
+    let want = entry_target(entry);
     let Some(Value::Seq(list)) = cfg.get("connections") else {
         return None;
     };
     list.iter().position(|c| {
-        is_dict(c) && (casefold(&entry_label(c)) == label || (want.is_some() && target(c) == want))
+        is_dict(c)
+            && (casefold(&entry_label(c)) == label || (want.is_some() && entry_target(c) == want))
     })
 }
 

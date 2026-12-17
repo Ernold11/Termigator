@@ -109,6 +109,24 @@ Item {
         () => {
             expect(rows() === "web prod", "filter we: " + rows());
             expect(!field.list.footerItem.visible, "Clear history shown while filtering");
+            // A name two entries share connects to neither: the list offers both.
+            field.text = "";
+            press(Qt.Key_D, 0, "d");
+            press(Qt.Key_U, 0, "u");
+            press(Qt.Key_P, 0, "p");
+        },
+        () => {
+            expect(field.popup.visible && field.list.currentIndex === -1, "typing picked row " + field.list.currentIndex);
+            press(Qt.Key_Return);
+        },
+        () => {
+            expect(check.picked.length === 2, "a shared name connected to " + check.picked);
+            expect(field.popup.visible && rows() === "dup-0,dup — A,dup — B" && field.list.currentIndex === 1, "shared name: " + rows() + " at " + field.list.currentIndex);
+            press(Qt.Key_Down);
+            press(Qt.Key_Return);
+        },
+        () => {
+            expect(check.picked[2] === "dup — B", "shared name picked " + check.picked);
             field.text = "";
             clickItem(field);
         },

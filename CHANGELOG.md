@@ -14,6 +14,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Quick connect to the `user@host[:port]` of a saved SSH host opens that host**, with its label,
+  password, key and gateway, instead of an unsaved session. Another user or port still opens one.
+- **Saved hosts sharing a name are told apart in quick connect.** Each has its own row with its folder
+  ("web — Production", "web — Staging"); before, one row stood for all of them and opened the first.
 - **A new crocodile.** The connection test shows it with a question mark while probing, then with a tick
   or a cross; questions (closing a tab, deleting a tunnel…) have it instead of the theme's icon. The app
   icon and the logo are drawn in the same style, and the one in an empty pane is a little larger.

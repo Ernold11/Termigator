@@ -23,9 +23,10 @@ use termigator_core::proto::ssh::{
     build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env,
     terminal_password_env, which, x11_display_warning,
 };
+use termigator_core::quick_connect::{QuickMatch, quick_match};
 use termigator_core::shell::quote;
 use termigator_core::vault::{self, Revealed, Secret, VaultError};
-use termigator_core::window::{quick_entry, window_bool};
+use termigator_core::window::window_bool;
 
 /// `shutil.which` with the process's `PATH`.
 pub(super) fn path_which(cmd: &str) -> Option<String> {
@@ -523,12 +524,19 @@ pub enum Quick {
     },
 }
 
-/// Quick connect: a saved entry's name opens that entry, anything else is
-/// `user@host[:port]` for an unsaved SSH session.
+/// Quick connect: a saved entry's name, or the `user@host[:port]` of a saved SSH entry, opens that
+/// entry ([`quick_match`]); any other `user@host[:port]` an unsaved SSH session.
 pub fn quick_plan(cfg: &Value, text: &str) -> Quick {
     let target = strip_space(text);
-    if let Some(entry) = quick_entry(cfg, target) {
-        return Quick::Entry(entry);
+    match quick_match(cfg, target) {
+        QuickMatch::Entry(entry) => return Quick::Entry(entry),
+        QuickMatch::Several(names) => {
+            return Quick::Error(format!(
+                "Several saved entries are named {target}. Use one of: {}.",
+                names.join("; ")
+            ));
+        }
+        QuickMatch::None => {}
     }
     let t = match parse_quick_ssh_target(target) {
         Ok(t) if !t.user.is_empty() && !t.host.is_empty() => t,

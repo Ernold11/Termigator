@@ -124,32 +124,6 @@ fn window_placement_position_only_when_asked() {
 }
 
 #[test]
-fn quick_completer_has_history_then_labels_once() {
-    let c = cfg(
-        "quick_history: [root@a, 7, db]\nconnections:\n- {label: db}\n- {user: u, host: h}\n- x\n",
-    );
-    assert_eq!(quick_completions(&c), ["root@a", "db", "u@h"]);
-}
-
-#[test]
-fn quick_rows_have_the_label_of_the_tab_they_open() {
-    let c = cfg(
-        "group_environments: {Prod: production}\nconnections:\n- {label: web, host: w, group: Prod}\n- {label: db, host: d, group: Prod, environment: staging}\n- {label: plain, host: p}\n",
-    );
-    let label = |id: &str| (environments::name(&c, id), environments::color(&c, id));
-    assert!(!label("production").1.is_empty());
-    assert_eq!(quick_label(&c, " WEB "), label("production")); // its folder's
-    assert_eq!(quick_label(&c, "db"), label("staging")); // its own
-    for none in ["plain", "u@unsaved", ""] {
-        assert_eq!(
-            quick_label(&c, none),
-            (String::new(), String::new()),
-            "{none}"
-        );
-    }
-}
-
-#[test]
 fn dialog_sizes_round_trip_outside_window_dialogs() {
     let mut c = cfg("window: {dialogs: {SnippetsDialog: abc}}\n");
     assert_eq!(dialog_size(&c, "SnippetsDialog"), None);

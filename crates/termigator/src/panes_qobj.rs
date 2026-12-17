@@ -14,7 +14,7 @@ use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QMap, QMapPair_QString_QVariant, QString, QVariant};
 use serde_json::json;
 use termigator_core::config::model::section;
-use termigator_core::hosttree::{entry_label, touch_recent};
+use termigator_core::hosttree::touch_recent;
 use termigator_core::panes::actions::{
     self, TabMenuInput, close_pane_question, close_tab_question, close_window_question,
     duplicate_refusal, menu_json, reconnect_question, reconnect_refusal, shell_menu, tab_menu,
@@ -23,6 +23,7 @@ use termigator_core::panes::{Dock, Location, Panes, hit_zone};
 use termigator_core::proc::external::spawn_external_terminal;
 use termigator_core::proto::konsole::external_terminal_argv;
 use termigator_core::proto::local_shell;
+use termigator_core::quick_connect::quick_name;
 use termigator_core::quick_history;
 use termigator_core::vault;
 use termigator_core::window::window_bool;
@@ -531,7 +532,10 @@ impl qobject::PanesController {
         let out = self.with_state(|app| {
             let q = quick_plan(&app.cfg, &target);
             match &q {
-                Quick::Entry(e) => quick_history::remember(&mut app.cfg, &entry_label(e)),
+                Quick::Entry(e) => {
+                    let name = quick_name(&app.cfg, e);
+                    quick_history::remember(&mut app.cfg, &name);
+                }
                 Quick::Open { .. } => quick_history::remember(&mut app.cfg, &target),
                 Quick::Error(_) => {}
             }

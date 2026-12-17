@@ -48,6 +48,14 @@ Kirigami.ActionTextField {
     }
 
     function connect() {
+        // A name several entries share: pick one of them, each listed with its folder.
+        const shared = controller.quickSharedNames(text);
+        const first = matches.findIndex(r => r.text === shared[0]);
+        if (first >= 0) {
+            showList();
+            historyList.currentIndex = first;
+            return;
+        }
         historyPopup.close();
         const err = handler(text);
         if (err)

@@ -1,0 +1,101 @@
+use super::*;
+
+use crate::config::doc;
+use crate::config::save::merge_defaults;
+
+fn cfg(yaml: &str) -> Value {
+    merge_defaults(&doc::load(yaml).expect("test yaml"))
+}
+
+#[test]
+fn quick_completer_has_history_then_labels_once() {
+    let c = cfg(
+        "quick_history: [root@a, 7, db]\nconnections:\n- {label: db}\n- {user: u, host: h}\n- x\n",
+    );
+    assert_eq!(quick_completions(&c), ["root@a", "db", "u@h"]);
+}
+
+#[test]
+fn quick_rows_have_the_label_of_the_tab_they_open() {
+    let c = cfg(
+        "group_environments: {Prod: production}\nconnections:\n- {label: web, host: w, group: Prod}\n- {label: db, host: d, group: Prod, environment: staging}\n- {label: plain, host: p}\n",
+    );
+    let label = |id: &str| (environments::name(&c, id), environments::color(&c, id));
+    assert!(!label("production").1.is_empty());
+    assert_eq!(quick_label(&c, " WEB "), label("production")); // its folder's
+    assert_eq!(quick_label(&c, "db"), label("staging")); // its own
+    for none in ["plain", "u@unsaved", ""] {
+        assert_eq!(
+            quick_label(&c, none),
+            (String::new(), String::new()),
+            "{none}"
+        );
+    }
+}
+
+#[test]
+fn a_typed_target_finds_the_saved_ssh_entry() {
+    let c = cfg(
+        "credentials: [{name: ops, user: admin}]\nconnections:\n- {label: desk, protocol: rdp, host: 10.0.0.5, user: root, port: 22}\n- {label: web, host: 10.0.0.5, user: root}\n- {label: again, host: 10.0.0.5, user: root}\n- {label: db, host: DB.example, user: root, port: 2222}\n- {label: shared, host: s.example, user: old, credential: ops}\n",
+    );
+    let found = |text: &str| match quick_match(&c, text) {
+        QuickMatch::Entry(e) => Some(entry_label(&e)),
+        _ => None,
+    };
+    for (text, label) in [
+        ("root@10.0.0.5", "web"),
+        ("root@10.0.0.5:22", "web"),
+        ("root@db.EXAMPLE:2222", "db"),
+        ("admin@s.example", "shared"),
+    ] {
+        assert_eq!(found(text).as_deref(), Some(label), "{text}");
+    }
+    for text in [
+        "root@db.example",
+        "Root@10.0.0.5",
+        "old@s.example",
+        "10.0.0.5",
+    ] {
+        assert_eq!(found(text), None, "{text}");
+    }
+}
+
+/// Entries sharing a name: a row each, which opens its own entry; the bare name opens none.
+#[test]
+fn entries_sharing_a_name_are_told_apart() {
+    let c = cfg(
+        "group_environments: {Prod: production, Test: staging}\nquick_history: [web, web — Test, db]\nconnections:\n- {label: web, host: p, user: u, group: Prod}\n- {label: Web, host: t, user: u, group: Test}\n- {label: web, protocol: rdp, host: t, group: Test}\n- {label: web, host: n}\n- {label: db, host: d}\n- {label: db, host: d}\n",
+    );
+    let names = [
+        "web — Prod",
+        "Web — Test, ssh u@t:22",
+        "web — Test, rdp t:3389",
+        "web — ssh n:22",
+    ];
+    let rows = quick_completions(&c);
+    assert_eq!(rows[0], "db"); // two identical entries: one name, the first opens
+    assert_eq!(rows[1..], names);
+    let conns = seq(&c, "connections");
+    for (name, entry) in names.iter().zip(conns) {
+        let QuickMatch::Entry(found) = quick_match(&c, &name.to_uppercase()) else {
+            panic!("{name}")
+        };
+        assert_eq!(found.get("host"), entry.get("host"), "{name}");
+        assert_eq!(found.get("protocol"), entry.get("protocol"), "{name}");
+        assert_eq!(quick_name(&c, &found), *name);
+    }
+    assert!(matches!(quick_match(&c, "db"), QuickMatch::Entry(_)));
+    assert_eq!(
+        quick_match(&c, "WEB"),
+        QuickMatch::Several(names.map(str::to_owned).to_vec())
+    );
+    assert_eq!(
+        quick_match(&c, "web — test"),
+        QuickMatch::Several(names[1..3].iter().map(|n| (*n).to_owned()).collect())
+    );
+    assert_eq!(
+        quick_label(&c, "web — Prod").1,
+        environments::color(&c, "production")
+    );
+    assert_eq!(quick_label(&c, "web").1, "");
+}

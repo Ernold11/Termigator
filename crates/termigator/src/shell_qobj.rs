@@ -33,6 +33,7 @@ use termigator_core::proc::external::follow_window;
 use termigator_core::proc::supervisor::{SupEvent, Supervisor};
 use termigator_core::proto::ssh::which;
 use termigator_core::proto::ssh_master;
+use termigator_core::quick_connect::{QuickMatch, quick_completions, quick_label, quick_match};
 use termigator_core::quick_history;
 use termigator_core::single_instance::{ControlServer, control_socket_path};
 use termigator_core::update_check;
@@ -41,9 +42,8 @@ use termigator_core::vault_config::{Seal, seal_pending};
 use termigator_core::window::{
     THEME_ICON_NAME, TrayIcon, about_html, about_update_html, actions_json_value, choose_tray_icon,
     close_choice_details, close_question, conflicts_json, dialog_size, first_run_message,
-    follow_interval_ms, follow_target, follow_wanted, qt_at_least, quick_completions, quick_label,
-    save_window_state, set_dialog_size, set_window_placement, shortcuts_json_value, window_bool,
-    window_int,
+    follow_interval_ms, follow_target, follow_wanted, qt_at_least, save_window_state,
+    set_dialog_size, set_window_placement, shortcuts_json_value, window_bool, window_int,
 };
 
 use crate::app::cm_gate::{Budgets, GateKey, ProbeOutcome, ProbeToken};
@@ -312,6 +312,11 @@ pub mod qobject {
         /// `{name, color}` of the label the tab opened for quick-connect row `text` gets.
         #[qinvokable]
         fn quick_label(self: &AppController, text: &QString) -> QVariant;
+
+        /// The longer names of the different saved entries sharing the name `text` (connecting to
+        /// it is an error); empty when it stands for at most one.
+        #[qinvokable]
+        fn quick_shared_names(self: &AppController, text: &QString) -> QStringList;
 
         /// The quick-connect history, newest first (`termigator_core::quick_history`).
         #[qinvokable]
@@ -953,6 +958,13 @@ impl qobject::AppController {
     fn quick_label(&self, text: &QString) -> QVariant {
         let (name, color) = self.with_state(|app| quick_label(&app.cfg, &text.to_string()));
         crate::qml_variant::from_json(&json!({ "name": name, "color": color }))
+    }
+
+    fn quick_shared_names(&self, text: &QString) -> QStringList {
+        match self.with_state(|app| quick_match(&app.cfg, &text.to_string())) {
+            QuickMatch::Several(names) => string_list(&names),
+            _ => QStringList::default(),
+        }
     }
 
     fn quick_history(&self) -> QStringList {
