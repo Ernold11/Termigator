@@ -291,6 +291,41 @@ Item {
             "name": "multiline pasted",
             "fn": () => has(held.one, "ML_TWO")
         },
+        // Shift+Insert, then a mouse click on Paste: pasted once (the button box already accepts
+        // the dialog; a second accept() pasted it twice on Windows).
+        {
+            "name": "click paste asked",
+            "fn": () => {
+                const v = view(held.one);
+                host.copyText("CK_ONE\nCK_TWO");
+                v.term.forceActiveFocus();
+                key(Qt.Key_Insert, Qt.ShiftModifier);
+            }
+        },
+        {
+            "name": "click paste",
+            "fn": () => {
+                const v = view(held.one);
+                if (!v.pasteDialog.visible || !v.pasteDialog.opened)
+                    return false;
+                held.clickPastes = 0;
+                held.countPastes = () => held.clickPastes++;
+                v.pasteDialog.accepted.connect(held.countPastes);
+                const yes = v.pasteDialog.footer.standardButton(QQC2.DialogButtonBox.Yes);
+                const p = yes.mapToItem(null, yes.width / 2, yes.height / 2);
+                Probe.click(shell, p.x, p.y, Qt.LeftButton, 1, Qt.NoModifier);
+            }
+        },
+        {
+            "name": "click pasted once",
+            "fn": () => {
+                const v = view(held.one);
+                if (v.pasteDialog.visible || !has(held.one, "CK_TWO"))
+                    return false;
+                v.pasteDialog.accepted.disconnect(held.countPastes);
+                expect(held.clickPastes === 1, "the Paste click pasted " + held.clickPastes + " times");
+            }
+        },
         // The context menu, in its order.
         {
             "name": "menu",

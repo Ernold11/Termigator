@@ -539,8 +539,8 @@ FocusScope {
                 standardButton(QQC2.DialogButtonBox.Yes).text = qsTr("Paste");
                 standardButton(QQC2.DialogButtonBox.No).text = qsTr("Cancel");
             }
-            onAccepted: pasteDialog.accept()
-            onRejected: pasteDialog.reject()
+            // No onAccepted / onRejected here: a Dialog's footer box already accepts or rejects it
+            // (calling accept() again pasted a clicked Paste twice).
             // Quick buttons click on Space only; Enter answers with the focused one, like a QMessageBox.
             Keys.onReturnPressed: pasteFooter.answer()
             Keys.onEnterPressed: pasteFooter.answer()
