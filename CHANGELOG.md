@@ -5,6 +5,26 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-18
+
+### Fixed
+
+- **The first-run window no longer reads other programs' sessions by itself.** It used to read PuTTY,
+  SuperPuTTY and MobaXterm sessions as soon as it opened, just to count them; on managed (company) Windows
+  computers security software could report that as "possible theft of remote session data". Now nothing is
+  read until you tick a program and press Finish.
+- **On Windows, Termigator asks before reading PuTTY, SuperPuTTY or MobaXterm sessions** (in the first-run
+  window and in File → Import), and says that security software may report it. Passwords are never imported.
+- **Clicking Paste in the "Paste multiline text" question pasted the text twice.** Enter pasted it once.
+- **Searching a host list with thousands of entries is much faster.** With 1800 hosts on Windows, each key
+  after the first takes about 15 ms instead of 180 ms. The first key is about twice as fast.
+- **The connection test of the host list shows icons** instead of ✔ ✘ characters that some fonts lack.
+
+### Added
+
+- **An orange warning crocodile** for warnings, for the question before reading other programs' sessions, and
+  for a connection test where the port is open but the server sent no SSH or VNC greeting.
+
 ## [0.11.1] - 2026-12-17
 
 ### Fixed
