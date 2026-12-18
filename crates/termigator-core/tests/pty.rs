@@ -237,12 +237,23 @@ fn child_starts_clean() {
     assert_eq!(stat[2], pid.to_string(), "process group");
     assert_eq!(stat[3], pid.to_string(), "session");
     assert_ne!(stat[4], "0", "controlling terminal");
-    let mut fds: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    fds.sort_unstable();
-    assert_eq!(fds, ["0", "1", "2"]);
+    // The kernel closes the close-on-exec descriptors a moment after the new cmdline shows:
+    // a busy machine can still list one, so wait (up to 1 s) for only 0, 1, 2.
+    let fds = || {
+        let mut fds: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        fds.sort_unstable();
+        fds
+    };
+    for _ in 0..100 {
+        if fds() == ["0", "1", "2"] {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fds(), ["0", "1", "2"]);
     let reset = RESET.iter().fold(0u64, |m, s| m | 1 << (*s as i32 - 1));
     assert_eq!(sig_mask(pid, "SigIgn:") & reset, 0, "ignored signals");
     assert_eq!(sig_mask(pid, "SigBlk:"), 0, "blocked signals");
