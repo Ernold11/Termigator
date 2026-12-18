@@ -24,6 +24,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - **An orange warning crocodile** for warnings, for the question before reading other programs' sessions, and
   for a connection test where the port is open but the server sent no SSH or VNC greeting.
+- **The AppImage carries AppStream metadata** (description, screenshots, links) and a desktop file that older
+  validators accept, for software centres and the AppImage catalog.
 
 ## [0.11.1] - 2026-12-17
 

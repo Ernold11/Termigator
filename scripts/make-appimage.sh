@@ -165,6 +165,9 @@ fi
 cp "$REPO/assets/icons/termigator-256.png" "$APPDIR/termigator.png"
 cp "$APPDIR/termigator.png" "$APPDIR/.DirIcon"
 sed -e '/^#!/d' -e 's/^TryExec=.*//' "$REPO/termigator.desktop" >"$APPDIR/termigator.desktop"
+# AppStream: the file is named after the component id; its launchable needs the desktop file under usr/share/applications
+install -Dm644 "$REPO/packaging/io.github.ernold11.termigator.appdata.xml" -t "$APPDIR/usr/share/metainfo"
+install -Dm644 "$APPDIR/termigator.desktop" -t "$APPDIR/usr/share/applications"
 
 cat >"$APPDIR/AppRun" <<'EOF'
 #!/bin/sh

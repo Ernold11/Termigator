@@ -1,7 +1,7 @@
 #!/usr/bin/env xdg-open
 [Desktop Entry]
 Type=Application
-Version=1.5
+Version=1.0
 Name=Termigator
 GenericName=SSH launcher
 Comment=SSH bookmarks and favorite commands — embedded terminal (QTermWidget) or external Konsole
