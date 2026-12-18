@@ -3,16 +3,33 @@
 use super::*;
 use crate::config::environments;
 
+/// Launch errors by entry index, kept while one search runs (see [`HostList::rebuild`]).
+pub(super) type LaunchErrors = std::collections::HashMap<usize, Option<String>>;
+
 /// The command builders and the serial summary for [`hosttree::build`].
 struct SidebarHooks<'a> {
     cfg: &'a Value,
+    /// A search asks every entry for its launch error at each key (the slow part of a search):
+    /// the answers of the earlier keys, when the config is still the same.
+    memo: Option<&'a std::cell::RefCell<LaunchErrors>>,
 }
 
 impl Hooks for SidebarHooks<'_> {
-    fn build_error(&self, conn: &Value) -> Option<String> {
-        check_conn_command(self.cfg, conn)
-            .err()
-            .filter(|e| !e.is_empty())
+    fn build_error(&self, index: usize, conn: &Value) -> Option<String> {
+        let build = || {
+            check_conn_command(self.cfg, conn)
+                .err()
+                .filter(|e| !e.is_empty())
+        };
+        let Some(memo) = self.memo else {
+            return build();
+        };
+        if let Some(err) = memo.borrow().get(&index) {
+            return err.clone();
+        }
+        let err = build();
+        memo.borrow_mut().insert(index, err.clone());
+        err
     }
 
     fn serial_summary(&self, conn: &Value) -> String {
@@ -172,8 +189,9 @@ pub(super) fn build_views(
     state: &TreeState,
     filter: &str,
     filter_collapsed: &BTreeSet<String>,
+    memo: Option<&std::cell::RefCell<LaunchErrors>>,
 ) -> (Vec<RowView>, String, String) {
-    let tree = hosttree::build(cfg, state, filter, &SidebarHooks { cfg });
+    let tree = hosttree::build(cfg, state, filter, &SidebarHooks { cfg, memo });
     let rows = if strip_space(filter).is_empty() {
         tree.rows
     } else {
@@ -197,7 +215,7 @@ pub fn reveal_entry(cfg: &Value, state: &mut TreeState, filter: &str, entry: Ent
     let filtering = !strip_space(filter).is_empty();
     // Without a search the rows do not depend on the builders' errors.
     let tree = if filtering {
-        hosttree::build(cfg, &all, filter, &SidebarHooks { cfg })
+        hosttree::build(cfg, &all, filter, &SidebarHooks { cfg, memo: None })
     } else {
         hosttree::build(cfg, &all, filter, &())
     };

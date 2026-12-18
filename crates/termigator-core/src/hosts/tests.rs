@@ -137,7 +137,7 @@ fn rows_carry_icons_tooltips_and_errors() {
              - {label: desk, protocol: vnc, host: 10.0.0.8, ssh_gateway: gone}\n\
              favorites:\n- {label: top, command: htop, terminal: external}\n",
     );
-    let (views, status, hint) = build_views(&c, &TreeState::default(), "", &BTreeSet::new());
+    let (views, status, hint) = build_views(&c, &TreeState::default(), "", &BTreeSet::new(), None);
     assert_eq!(status, "3 entries");
     assert_eq!(hint, "");
     let web = &views[0];
@@ -154,13 +154,13 @@ fn rows_carry_icons_tooltips_and_errors() {
         desk.tooltip
     );
     // A search builds the rows differently (the error is part of what matches): same tooltip.
-    let (found, _, _) = build_views(&c, &TreeState::default(), "desk", &BTreeSet::new());
+    let (found, _, _) = build_views(&c, &TreeState::default(), "desk", &BTreeSet::new(), None);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].tooltip, desk.tooltip);
     // The logo file is written once and then remembered.
     assert_eq!(
         views[0].distro,
-        build_views(&c, &TreeState::default(), "web", &BTreeSet::new()).0[0].distro
+        build_views(&c, &TreeState::default(), "web", &BTreeSet::new(), None).0[0].distro
     );
     let fav = &views[2];
     assert_eq!(fav.row.badge, "ext");
@@ -173,8 +173,8 @@ fn rows_tell_an_own_label_from_an_inherited_one() {
     let c = cfg("group_environments: {prod: production}\n\
              connections:\n- {label: a, host: h, user: u, group: prod/web}\n\
              - {label: b, host: h, user: u, group: prod/web, environment: staging}\n");
-    let (views, ..) = build_views(&c, &TreeState::default(), "a", &BTreeSet::new());
-    let (views_b, ..) = build_views(&c, &TreeState::default(), "b", &BTreeSet::new());
+    let (views, ..) = build_views(&c, &TreeState::default(), "a", &BTreeSet::new(), None);
+    let (views_b, ..) = build_views(&c, &TreeState::default(), "b", &BTreeSet::new(), None);
     let got = |vs: &[RowView], label: &str| {
         vs.iter()
             .find(|v| v.row.label == label)
@@ -193,7 +193,7 @@ fn rows_tell_an_own_label_from_an_inherited_one() {
         expanded_groups: ["prod".to_owned()].into(),
         recent_expanded: true,
     };
-    let (views, ..) = build_views(&recent, &open, "", &BTreeSet::new());
+    let (views, ..) = build_views(&recent, &open, "", &BTreeSet::new(), None);
     let a: Vec<_> = views
         .iter()
         .filter(|v| v.row.label == "a")
@@ -211,7 +211,7 @@ fn search_collapse_is_transient() {
         "connections:\n- {label: a, host: h, user: u, group: lab}\n- {label: b, host: h2, user: u}\n",
     );
     let collapsed: BTreeSet<String> = ["lab".to_owned()].into();
-    let (views, ..) = build_views(&c, &TreeState::default(), "h", &collapsed);
+    let (views, ..) = build_views(&c, &TreeState::default(), "h", &collapsed, None);
     let kinds: Vec<_> = views.iter().map(|v| (v.row.kind, v.row.expanded)).collect();
     assert_eq!(
         kinds,
@@ -611,7 +611,7 @@ fn large_host_list_searches_path_once_per_program() {
     let searches = crate::platform::path_searches();
     let started = std::time::Instant::now();
     for filter in ["", "1", ""] {
-        let (rows, _, _) = build_views(&c, &all, filter, &none);
+        let (rows, _, _) = build_views(&c, &all, filter, &none, None);
         assert!(rows.len() > 1900, "{filter:?}: {} rows", rows.len());
     }
     let took = started.elapsed();
@@ -645,6 +645,50 @@ fn rebuild_again_keeps_the_delegates() {
     list.install(views);
     assert_eq!(list.row_count(), 2);
     assert!(list.rebuild(&mut c).views.is_none());
+}
+
+/// A search remembers the launch errors for its next keys, and forgets them when the config
+/// changes (the error may be gone) or the search box is emptied.
+#[test]
+fn a_search_remembers_launch_errors_until_the_config_changes() {
+    let mut list = HostList::default();
+    let mut c = cfg(
+        "connections:\n- {label: desk, protocol: vnc, host: h, ssh_gateway: gone}\n- {label: web, host: h, user: u}\n",
+    );
+    let errors = |list: &HostList| list.launch_errors.as_ref().map(|(_, e)| e.clone());
+    list.rebuild(&mut c);
+    assert_eq!(errors(&list), None, "no search, nothing kept");
+    list.set_filter("e");
+    list.rebuild(&mut c);
+    let kept = errors(&list).expect("kept for the next key");
+    assert!(
+        kept[&0].as_deref().is_some_and(|e| e.contains("'gone'")),
+        "{kept:?}"
+    );
+    assert_eq!(kept[&1], None);
+    // Planted: a remembered answer is used as it is.
+    if let Some((_, e)) = list.launch_errors.as_mut() {
+        e.insert(0, Some("remembered".into()));
+    }
+    list.set_filter("de");
+    let views = list.rebuild(&mut c).views.expect("rows");
+    assert!(
+        views[0].tooltip.contains("remembered"),
+        "{}",
+        views[0].tooltip
+    );
+    // The gateway is saved now: the config changed, so the error is asked again (and is gone).
+    let mut more = cfg(
+        "connections:\n- {label: desk, protocol: vnc, host: h, ssh_gateway: gone}\n- {label: web, host: h, user: u}\n- {label: gone, host: g, user: u}\n",
+    );
+    std::mem::swap(&mut c, &mut more);
+    list.set_filter("d");
+    list.rebuild(&mut c);
+    assert_eq!(errors(&list).expect("kept")[&0], None);
+    // Emptied: dropped.
+    list.set_filter("");
+    list.rebuild(&mut c);
+    assert_eq!(errors(&list), None);
 }
 
 /// A cut is pasted once; a refused paste keeps the clipboard, a clean one empties it.

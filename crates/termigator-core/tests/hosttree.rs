@@ -55,7 +55,7 @@ fn state(case: &J) -> TreeState {
 struct GoldenHooks;
 
 impl Hooks for GoldenHooks {
-    fn build_error(&self, conn: &Value) -> Option<String> {
+    fn build_error(&self, _index: usize, conn: &Value) -> Option<String> {
         let label = match conn.get("label") {
             Some(Value::Str(s)) => s.clone(),
             _ => String::new(),
@@ -839,9 +839,9 @@ fn folder_environment_is_inherited_and_follows_the_folder() {
 struct CountingHooks(std::cell::Cell<usize>);
 
 impl Hooks for CountingHooks {
-    fn build_error(&self, conn: &Value) -> Option<String> {
+    fn build_error(&self, i: usize, conn: &Value) -> Option<String> {
         self.0.set(self.0.get() + 1);
-        GoldenHooks.build_error(conn)
+        GoldenHooks.build_error(i, conn)
     }
 }
 

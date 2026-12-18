@@ -187,8 +187,9 @@ impl TreeState {
 
 /// What depends on other modules.
 pub trait Hooks {
-    /// The error of building the entry's launch command (`_build_conn_command(c)[1]`).
-    fn build_error(&self, _conn: &Value) -> Option<String> {
+    /// The error of building the entry's launch command (`_build_conn_command(c)[1]`);
+    /// `index` = the entry's place in `connections`.
+    fn build_error(&self, _index: usize, _conn: &Value) -> Option<String> {
         None
     }
 
@@ -953,7 +954,7 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     let environments = FolderEnvironments::new(cfg);
     for (i, c) in conns.iter().enumerate().filter(|(_, c)| is_dict(c)) {
         let err = if searching {
-            hooks.build_error(c)
+            hooks.build_error(i, c)
         } else {
             None
         };
@@ -1012,7 +1013,7 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
             if state.recent_expanded {
                 for i in recent {
                     let c = &conns[i];
-                    let err = hooks.build_error(c);
+                    let err = hooks.build_error(i, c);
                     rows.push(Row {
                         depth: 1,
                         in_recent: true,
@@ -1077,7 +1078,7 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
             .filter(|r| r.kind == RowKind::Connection && !r.in_recent)
         {
             let c = &conns[r.index];
-            if let Some(err) = hooks.build_error(c) {
+            if let Some(err) = hooks.build_error(r.index, c) {
                 *r = Row {
                     depth: r.depth,
                     folder: std::mem::take(&mut r.folder),

@@ -88,6 +88,10 @@ pub struct HostList {
     clip: Clip,
     /// The token of the next `test_connection` probe.
     probe_seq: i32,
+    /// The launch errors a search found, with the config they came from: the next key of the
+    /// same search reuses them. Dropped when the search box is emptied (a new search sees a
+    /// client installed meanwhile) or the config changes.
+    launch_errors: Option<(Value, rows::LaunchErrors)>,
 }
 
 /// The adapter's role mapping needs the row's kind name (`"connection"`, …).
@@ -183,8 +187,23 @@ impl HostList {
             self.state = hosttree::remembered_tree_state(cfg);
         }
         hosttree::store_tree_state(cfg, &self.state);
-        let (views, status, hint) =
-            rows::build_views(cfg, &self.state, &self.filter, &self.filter_collapsed);
+        let searching = !strip_space(&self.filter).is_empty();
+        let kept = self
+            .launch_errors
+            .take()
+            .filter(|(seen, _)| searching && seen == &*cfg)
+            .map(|(_, errors)| errors);
+        let memo = std::cell::RefCell::new(kept.unwrap_or_default());
+        let (views, status, hint) = rows::build_views(
+            cfg,
+            &self.state,
+            &self.filter,
+            &self.filter_collapsed,
+            searching.then_some(&memo),
+        );
+        if searching {
+            self.launch_errors = Some((cfg.clone(), memo.into_inner()));
+        }
         let same = self.views == views;
         Rebuilt {
             views: (!same).then_some(views),
