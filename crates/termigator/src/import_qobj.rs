@@ -94,8 +94,8 @@ pub mod qobject {
         #[qinvokable]
         fn import_remmina(self: &ImportBackend, paths_json: &QString) -> QString;
 
-        /// The sessions found on this computer, for Settings → Set Up Termigator:
-        /// `[{id, label, where, count}]`, only programs with at least one.
+        /// The programs whose sessions Settings → Set Up Termigator offers: `[{id, label, where}]`.
+        /// Reads nothing; `import_local` reads only the ticked ones.
         #[qinvokable]
         fn local_sources(self: &ImportBackend) -> QString;
 
@@ -320,9 +320,7 @@ impl qobject::ImportBackend {
     fn local_sources(&self) -> QString {
         let found: Vec<_> = local_sources()
             .into_iter()
-            .map(|(id, label, place, count)| {
-                json!({"id": id, "label": label, "where": place, "count": count})
-            })
+            .map(|(id, label, place)| json!({"id": id, "label": label, "where": place}))
             .collect();
         QString::from(json!(found).to_string().as_str())
     }
@@ -418,49 +416,33 @@ fn remmina_sources(picked: &[PathBuf], home: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// The sessions of other programs on this computer: (id, program, place, how many), none empty.
-fn local_sources() -> Vec<(&'static str, &'static str, String, usize)> {
-    let (home, user) = (home(), local_user());
-    let ssh = default_ssh_config_path(&home);
-    let ssh_count = if ssh.is_file() {
-        parse_ssh_config(&ssh, &home, &user).connections.len()
-    } else {
-        0
-    };
-    let mut out = vec![(
-        "ssh_config",
-        "OpenSSH",
-        ssh.display().to_string(),
-        ssh_count,
-    )];
-    if let Some((place, text)) = local_moba() {
-        let count = parse_moba_export(&text, &user).0.len();
-        out.push(("moba", "MobaXterm", place, count));
-    }
+/// The programs whose sessions the setup window offers: (id, program, where they keep them).
+/// Nothing is opened or looked up here: reading other programs' session files unasked trips
+/// endpoint security ("possible theft of remote session data"), so only a ticked source is read.
+fn local_sources() -> Vec<(&'static str, &'static str, String)> {
+    let ssh = default_ssh_config_path(&home()).display().to_string();
     if cfg!(windows) {
-        let count = parse_putty_reg(&local_putty_reg(), &user).len();
-        let place = format!("HKEY_CURRENT_USER\\{PUTTY_REG}");
-        out.push(("putty", "PuTTY", place, count));
-    } else if let Some(dir) = default_sessions_dir() {
-        let count = parse_putty_sessions_dir(&dir, &user).len();
-        out.push(("putty", "PuTTY", dir.display().to_string(), count));
+        vec![
+            ("ssh_config", "OpenSSH", ssh),
+            ("putty", "PuTTY", format!("HKEY_CURRENT_USER\\{PUTTY_REG}")),
+            (
+                "superputty",
+                "SuperPuTTY",
+                "Documents\\SuperPuTTY\\Sessions.xml".to_owned(),
+            ),
+            (
+                "moba",
+                "MobaXterm",
+                "MobaXterm.ini or its registry key".to_owned(),
+            ),
+        ]
+    } else {
+        vec![
+            ("ssh_config", "OpenSSH", ssh),
+            ("putty", "PuTTY", "~/.putty/sessions".to_owned()),
+            ("remmina", "Remmina", "~/.local/share/remmina".to_owned()),
+        ]
     }
-    if let Some(path) = local_superputty() {
-        let count = parse_putty_export(&path, &user).len();
-        out.push((
-            "superputty",
-            "SuperPuTTY",
-            path.display().to_string(),
-            count,
-        ));
-    }
-    let dirs = remmina_sources(&[], &home);
-    if let Some(first) = dirs.first() {
-        let count = parse_remmina_profiles(&dirs, &[], &home).connections.len();
-        out.push(("remmina", "Remmina", first.display().to_string(), count));
-    }
-    out.retain(|s| s.3 > 0);
-    out
 }
 
 /// Imports the source `id` of [`local_sources`].

@@ -18,7 +18,7 @@ PrefWindow {
     // The main window (ShellWindow.qml).
     required property var shell
     readonly property bool firstRun: shell.controller.setupState() === "first"
-    // [{id, label, where, count}] (ImportBackend.localSources).
+    // [{id, label, where}] (ImportBackend.localSources): nothing is read before Finish.
     readonly property var sources: JSON.parse(shell.importHost.backend.localSources())
     // The ids to import. Not ticked by default: hundreds of added hosts have no undo.
     property var picked: []
@@ -176,12 +176,12 @@ PrefWindow {
             window: dlg
 
             Section {
-                text: dlg.sources.length > 0 ? qsTr("Bring in your sessions") : qsTr("Welcome to Termigator")
+                text: qsTr("Bring in your sessions")
             }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: dlg.sources.length > 0 ? qsTr("Found on this computer. Tick what to add to Hosts; hosts you already have are skipped, passwords are not imported.") : qsTr("Add a connection with the + button above the host list, or bring sessions in from a file with File → Import.")
+                text: qsTr("Tick the programs whose sessions to add to Hosts. Only what you tick is read, on Finish; hosts you already have are skipped, passwords are not imported.")
             }
             Repeater {
                 model: dlg.sources
@@ -198,7 +198,7 @@ PrefWindow {
                         id: sourceBox
 
                         objectName: "source-" + source.modelData.id
-                        text: qsTr("%1 (%2)").arg(source.modelData.label).arg(source.modelData.count)
+                        text: source.modelData.label
                         checked: dlg.picked.includes(source.modelData.id)
                         onToggled: dlg.pick(source.modelData.id, checked)
                         Accessible.description: source.modelData.where

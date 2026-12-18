@@ -36,8 +36,8 @@ Item {
             quit: () => {
                 expect(win && win.visible && win.firstRun, "not open on the first start");
                 expect(!shell.updateTimer.running, "the update check did not wait");
-                // Windows may add what is in this machine's registry (PuTTY, MobaXterm).
-                expect(win.sources.some(s => s.id === "ssh_config" && s.count === 2), "sources " + JSON.stringify(win.sources));
+                // Only names and places: nothing is read before Finish.
+                expect(win.sources.some(s => s.id === "ssh_config") && win.sources.every(s => s.count === undefined), "sources " + JSON.stringify(win.sources));
                 expect(win.picked.length === 0, "an import is ticked by default");
             },
             skip: () => {
