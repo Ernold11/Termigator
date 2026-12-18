@@ -15,11 +15,13 @@ fn a_port_without_a_greeting_warns() {
     let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = silent.local_addr().expect("addr").port();
     // Accepts and closes at once: open, but no SSH banner. Lives until the test process ends.
-    thread::spawn(move || {
-        for conn in silent.incoming() {
-            drop(conn);
-        }
-    });
+    thread::Builder::new()
+        .spawn(move || {
+            for conn in silent.incoming() {
+                drop(conn);
+            }
+        })
+        .expect("listener thread");
     let config = format!(
         "window:\n  width: 900\nlaunch:\n  probe_timeout: 2\nconnections:\n- {{label: silent, host: 127.0.0.1, port: {port}, user: u}}\n"
     );
