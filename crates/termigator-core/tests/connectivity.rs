@@ -198,6 +198,7 @@ fn probe_reachable_with_ssh_banner() {
         rep.summary
             .starts_with(&format!("127.0.0.1:{port} is reachable ("))
     );
+    assert!(!rep.doubtful());
 }
 
 #[test]
@@ -209,6 +210,10 @@ fn probe_open_port_without_ssh_greeting_is_inconclusive() {
     let last = rep.steps.last().expect("step");
     assert_eq!((last.name.as_str(), last.ok), ("SSH banner", None));
     assert!(last.detail.contains("sent no SSH greeting"));
+    assert!(
+        rep.doubtful(),
+        "an open port without the greeting is a warning, not a pass"
+    );
 }
 
 #[test]

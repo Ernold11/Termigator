@@ -21,6 +21,8 @@ Window {
     property string headline: ""
     // The whole test: true passed, false failed, null still running.
     property var outcome: null
+    // Reachable, but the port did not greet like the protocol (ProbeReport::doubtful).
+    property bool doubtful: false
     property string note: ""
     property var steps: []
 
@@ -28,6 +30,7 @@ Window {
         running = true;
         steps = [];
         outcome = null;
+        doubtful = false;
         note = "";
         headline = qsTr("Probing… (no login is attempted)");
         token = String(Math.random());
@@ -63,6 +66,7 @@ Window {
             const report = JSON.parse(reportJson);
             dlg.running = false;
             dlg.outcome = report.ok;
+            dlg.doubtful = report.warn === true;
             dlg.headline = report.summary;
             dlg.note = report.via_note;
             dlg.steps = report.steps;
@@ -80,9 +84,9 @@ Window {
         RowLayout {
             Layout.fillWidth: true
 
-            // The status crocodile: a question while probing, then passed / failed.
+            // The status crocodile: a question while probing, then passed / doubtful / failed.
             Image {
-                source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (dlg.outcome === true ? "ok" : dlg.outcome === false ? "failed" : "question") + ".png"
+                source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (dlg.outcome === true ? (dlg.doubtful ? "warning" : "ok") : dlg.outcome === false ? "failed" : "question") + ".png"
                 sourceSize.width: 192
                 sourceSize.height: 192
                 Layout.preferredWidth: 64

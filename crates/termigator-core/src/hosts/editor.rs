@@ -72,6 +72,7 @@ pub fn entry_from_json(j: &J) -> Option<Value> {
 pub fn report_json(r: &ProbeReport) -> J {
     json!({
         "ok": r.ok,
+        "warn": r.doubtful(),
         "summary": r.summary,
         "via_note": r.via_note,
         "endpoint": r.endpoint(),

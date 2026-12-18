@@ -80,7 +80,7 @@ Item {
                 win.pick("putty", true);
                 win.finish();
                 const box = shell.vaultHost.messageWindow;
-                expect(box && box.visible && box.title === "Import sessions" && box.text.includes("PuTTY"), "no question before reading");
+                expect(box && box.visible && box.title === "Import sessions" && box.text.includes("saved by PuTTY") && box.croc === "warning", "no question before reading");
                 expect(shell.importHost.lastMessage === "", "imported before the answer");
                 box.reject();
                 expect(shell.importHost.lastMessage === "", "imported after Skip Import");

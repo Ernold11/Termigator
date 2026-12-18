@@ -118,7 +118,7 @@ PrefWindow {
         // Windows: the stores endpoint security watches are read only after one more question.
         const watched = sources.filter(s => ids.includes(s.id) && ["putty", "superputty", "moba"].includes(s.id));
         if (Qt.platform.os === "windows" && watched.length > 0)
-            shell.vaultHost.ask(qsTr("Import sessions"), shell.importHost.readNote(watched.map(s => s.label).join(", ")), shell, qsTr("Import"), run, qsTr("Skip Import"));
+            shell.vaultHost.ask(qsTr("Import sessions"), shell.importHost.readNote(watched.map(s => s.label).join(", ")), shell, qsTr("Import"), run, qsTr("Skip Import"), "warning");
         else if (ids.length > 0)
             run();
     }

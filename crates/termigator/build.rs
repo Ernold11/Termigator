@@ -236,6 +236,10 @@ fn main() {
                         .file(
                             QResourceFile::new("../../assets/status/croc-question.png")
                                 .alias("qml/assets/status/croc-question.png"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/status/croc-warning.png")
+                                .alias("qml/assets/status/croc-warning.png"),
                         ),
                     // The window icon of an installed build without the hicolor theme icon
                     // (Windows): setAppIcon reads qml/assets/icons from here.

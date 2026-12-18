@@ -265,8 +265,9 @@ void NativeMessageBox::open()
     auto *box = new QMessageBox;
     m_box = box;
     box->setIcon(iconFor(m_icon));
-    // The status crocodile instead of the theme's question / error icon, at least as big as the theme's.
+    // The status crocodile instead of the theme's question / warning / error icon, at least as big as the theme's.
     const QString croc = m_icon == QLatin1String("question") ? QStringLiteral("question")
+        : m_icon == QLatin1String("warning")                 ? QStringLiteral("warning")
         : m_icon == QLatin1String("critical")                ? QStringLiteral("failed")
                                                              : QString();
     QPixmap pm(QStringLiteral(":/qt/qml/Termigator/qml/assets/status/croc-%1.png").arg(croc));

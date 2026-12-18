@@ -32,7 +32,7 @@ Item {
     property var waiting: ({})
     property bool sealing: false
 
-    function openMessage(title, text, parentWindow, texts, yes) {
+    function openMessage(title, text, parentWindow, texts, yes, croc) {
         const dlg = messageComponent.createObject(shell, {
             "host": host,
             "title": title,
@@ -40,6 +40,7 @@ Item {
             "question": texts !== null,
             "yesText": texts ? texts[0] : "",
             "noText": texts ? texts[1] || qsTr("Cancel") : "",
+            "croc": croc || "",
             "transientParent": parentWindow || shell
         });
         if (yes)
@@ -55,8 +56,9 @@ Item {
     }
 
     // A question: yes() runs on the `yesText` button; the other one says `noText` (default Cancel).
-    function ask(title, text, parentWindow, yesText, yes, noText) {
-        openMessage(title, text, parentWindow, [yesText, noText], yes);
+    // `croc`: a status crocodile beside it ("warning"), else none.
+    function ask(title, text, parentWindow, yesText, yes, noText, croc) {
+        openMessage(title, text, parentWindow, [yesText, noText], yes, croc);
     }
 
     function start(begin, done) {

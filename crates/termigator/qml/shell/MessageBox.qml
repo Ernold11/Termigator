@@ -49,10 +49,10 @@ QtObject {
         return (buttons & (MessageDialog.Yes | MessageDialog.No)) ? "question" : "information";
     }
 
-    // The status crocodile for a question or an error, else "" (the in-scene dialog then has no icon).
+    // The status crocodile for a question, a warning or an error, else "" (the in-scene dialog then has no icon).
     function crocSource() {
         const n = iconName();
-        const croc = n === "question" ? "question" : n === "critical" ? "failed" : "";
+        const croc = n === "question" ? "question" : n === "warning" ? "warning" : n === "critical" ? "failed" : "";
         return croc ? "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + croc + ".png" : "";
     }
 

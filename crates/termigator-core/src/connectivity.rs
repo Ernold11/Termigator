@@ -48,6 +48,9 @@ fn default_port(proto: &str) -> i64 {
     }
 }
 
+/// The ping step's name; its `None` (ICMP filtered) is ordinary, unlike other inconclusive steps.
+const PING: &str = "Ping (ICMP)";
+
 /// One check in the chain. `ok == None` is inconclusive (e.g. ICMP filtered) — informational.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeStep {
@@ -86,6 +89,12 @@ pub struct ProbeReport {
 }
 
 impl ProbeReport {
+    /// Reachable, but a check after the connect was inconclusive (the port gave no SSH / VNC
+    /// greeting): shown as a warning rather than a pass. A filtered ping is not one.
+    pub fn doubtful(&self) -> bool {
+        self.ok && self.steps.iter().any(|s| s.ok.is_none() && s.name != PING)
+    }
+
     /// `host:port`, with `[host]:port` for IPv6.
     pub fn endpoint(&self) -> String {
         if self.host.contains(':') {
@@ -463,7 +472,7 @@ pub fn probe_connection(conn: &Value, timeout: Duration, with_ping: bool) -> Pro
         let (ok, rtt, detail) = icmp_ping(&host, timeout);
         report
             .steps
-            .push(ProbeStep::new("Ping (ICMP)", ok.then_some(true), detail).timed(rtt));
+            .push(ProbeStep::new(PING, ok.then_some(true), detail).timed(rtt));
     }
 
     let want_banner = proto == PROTOCOL_SSH || proto == PROTOCOL_VNC;

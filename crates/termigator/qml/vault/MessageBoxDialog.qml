@@ -13,6 +13,8 @@ VaultDialog {
     property bool question: false
     property string yesText: qsTr("Yes") // what Yes does
     property string noText: qsTr("Cancel")
+    // A status crocodile beside the text (assets/status/croc-<name>.png, e.g. "warning"); "" = none.
+    property string croc
 
     modality: Qt.ApplicationModal
     minWidth: 360
@@ -29,10 +31,23 @@ VaultDialog {
         buttons.forceActiveFocus();
     }
 
-    QQC2.Label {
+    RowLayout {
         Layout.fillWidth: true
-        Layout.maximumWidth: 640
-        text: dlg.text
-        wrapMode: Text.Wrap
+        spacing: 16
+
+        Image {
+            visible: dlg.croc !== ""
+            source: dlg.croc === "" ? "" : "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + dlg.croc + ".png"
+            sourceSize: Qt.size(96, 96)
+            Layout.preferredWidth: 96
+            Layout.preferredHeight: 96
+            Layout.alignment: Qt.AlignTop
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            Layout.maximumWidth: 640
+            text: dlg.text
+            wrapMode: Text.Wrap
+        }
     }
 }

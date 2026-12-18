@@ -95,9 +95,9 @@ QQC2.Dialog {
             Layout.fillWidth: true
             spacing: 12
 
-            // The status crocodile: a question while probing, then passed / failed.
+            // The status crocodile: a question while probing, then passed / doubtful / failed.
             Image {
-                source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (!dlg.report ? "question" : dlg.report.ok ? "ok" : "failed") + ".png"
+                source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (!dlg.report ? "question" : dlg.report.warn ? "warning" : dlg.report.ok ? "ok" : "failed") + ".png"
                 sourceSize.width: 192
                 sourceSize.height: 192
                 Layout.preferredWidth: 64
