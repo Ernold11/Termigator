@@ -86,6 +86,7 @@ Window {
 
             // The status crocodile: a question while probing, then passed / doubtful / failed.
             Image {
+                objectName: "statusCroc"
                 source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (dlg.outcome === true ? (dlg.doubtful ? "warning" : "ok") : dlg.outcome === false ? "failed" : "question") + ".png"
                 sourceSize.width: 192
                 sourceSize.height: 192

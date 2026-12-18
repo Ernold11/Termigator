@@ -97,6 +97,7 @@ QQC2.Dialog {
 
             // The status crocodile: a question while probing, then passed / doubtful / failed.
             Image {
+                objectName: "statusCroc"
                 source: "qrc:/qt/qml/Termigator/qml/assets/status/croc-" + (!dlg.report ? "question" : dlg.report.warn ? "warning" : dlg.report.ok ? "ok" : "failed") + ".png"
                 sourceSize.width: 192
                 sourceSize.height: 192

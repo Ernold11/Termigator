@@ -127,6 +127,7 @@ const QML_FILES: &[&str] = &[
     "qml/sidebar/HostsKeysSmoke.qml",
     "qml/sidebar/RecentSmoke.qml",
     "qml/sidebar/FoldersSmoke.qml",
+    "qml/sidebar/WarningSmoke.qml",
     "qml/tools/ToolDialog.qml",
     "qml/tools/ToolsHost.qml",
     "qml/tools/TunnelsDialog.qml",
