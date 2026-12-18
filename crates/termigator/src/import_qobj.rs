@@ -220,9 +220,11 @@ impl ImportBackendRust {
 
 impl qobject::ImportBackend {
     fn import_moba(&self, path: &QString) -> QString {
-        if path.is_empty()
-            && let Some((_, text)) = local_moba()
-        {
+        if path.is_empty() {
+            let Some((_, text)) = local_moba() else {
+                return Outcome::info("No MobaXterm sessions found on this computer.".to_owned())
+                    .json();
+            };
             return self
                 .with_state(|app| moba_text(&mut app.cfg, &text, &local_user()))
                 .json();

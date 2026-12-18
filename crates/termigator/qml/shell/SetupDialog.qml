@@ -113,8 +113,14 @@ PrefWindow {
             prefs.apply(JSON.stringify(draft));
         answer(true);
         close();
-        if (picked.length > 0)
-            shell.importHost.finish(shell.importHost.backend.importLocal(JSON.stringify(picked)));
+        const ids = picked;
+        const run = () => shell.importHost.finish(shell.importHost.backend.importLocal(JSON.stringify(ids)));
+        // Windows: the stores endpoint security watches are read only after one more question.
+        const watched = sources.filter(s => ids.includes(s.id) && ["putty", "superputty", "moba"].includes(s.id));
+        if (Qt.platform.os === "windows" && watched.length > 0)
+            shell.vaultHost.ask(qsTr("Import sessions"), shell.importHost.readNote(watched.map(s => s.label).join(", ")), shell, qsTr("Import"), run, qsTr("Skip Import"));
+        else if (ids.length > 0)
+            run();
     }
 
     // Skip, Esc and the close button keep the update choice as shown on the first run only: it is

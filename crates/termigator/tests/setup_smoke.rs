@@ -86,3 +86,10 @@ fn an_older_config_is_offered_the_setup_once() {
     let (config, _) = run("offer", Some("window: {confirm_close: false}\n"));
     assert!(config.contains("setup_done: true"), "{config}");
 }
+
+#[test]
+fn reading_other_programs_asks_first() {
+    // The check itself fails when anything is imported before the answer or after Skip Import.
+    let (config, _) = run("ask", None);
+    assert!(config.contains("setup_done: true"), "{config}");
+}

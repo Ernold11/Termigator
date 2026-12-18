@@ -7,6 +7,7 @@ import QtQuick
 //   hint     first start: choosing the colors does not change the window's height
 //   finish   first start: Finish with nothing changed
 //   offer    a config from before window.setup_done: the banner, closed with its ×
+//   ask      first start, Windows: PuTTY ticked, Finish asks before reading; Skip Import reads nothing
 Item {
     id: check
 
@@ -70,6 +71,19 @@ Item {
                     click("ui_theme-auto");
                     return () => expect(win.height === before, "Automatic changed the height from " + before + " to " + win.height);
                 };
+            },
+            ask: () => {
+                if (Qt.platform.os !== "windows") {
+                    win.finish(); // no question elsewhere
+                    return;
+                }
+                win.pick("putty", true);
+                win.finish();
+                const box = shell.vaultHost.messageWindow;
+                expect(box && box.visible && box.title === "Import sessions" && box.text.includes("PuTTY"), "no question before reading");
+                expect(shell.importHost.lastMessage === "", "imported before the answer");
+                box.reject();
+                expect(shell.importHost.lastMessage === "", "imported after Skip Import");
             },
             finish: () => {
                 win.finish();

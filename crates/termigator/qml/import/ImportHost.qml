@@ -42,14 +42,20 @@ Item {
         return res;
     }
 
-    // Windows: this machine's MobaXterm first (Yes), else an exported .ini / .mxtsessions (No).
+    // Windows: reading other programs' saved sessions is what endpoint security on managed machines
+    // reports as "possible theft of remote session data", so it is said before anything is read
+    // (also no count in the question: counting is reading).
+    function readNote(programs) {
+        return qsTr("Termigator will now read the sessions %1 saved on this computer (passwords are not imported).\nSecurity software on managed (company) computers may report this as access to remote session data.").arg(programs);
+    }
+
+    // Windows: this machine's MobaXterm (Yes), else an exported .ini / .mxtsessions (No).
     function importMoba() {
-        const found = JSON.parse(importBackend.mobaLocal());
-        if (!found.where) {
+        if (Qt.platform.os !== "windows") {
             pickerSet.moba.open();
             return;
         }
-        vault.ask(qsTr("Import MobaXterm sessions"), qsTr("Found %1 session(s) in %2.\nImport them?\n\n(Choose File… picks an exported .ini / .mxtsessions file instead.)").arg(found.count).arg(found.where), shell, qsTr("Import"), () => finish(importBackend.importMoba("")), qsTr("Choose File…"));
+        vault.ask(qsTr("Import MobaXterm sessions"), readNote("MobaXterm") + "\n\n" + qsTr("(Choose File… picks an exported .ini / .mxtsessions file instead.)"), shell, qsTr("Import"), () => finish(importBackend.importMoba("")), qsTr("Choose File…"));
         vault.messageWindow.rejected.connect(() => pickerSet.moba.open());
     }
 
@@ -60,12 +66,18 @@ Item {
             pickerSet.superputty.open();
             return;
         }
-        vault.ask(qsTr("Import SuperPuTTY sessions"), qsTr("Import the sessions of %1?\n\n(Choose File… picks another sessions .xml file.)").arg(path), shell, qsTr("Import"), () => finish(importBackend.importPutty(path)), qsTr("Choose File…"));
+        vault.ask(qsTr("Import SuperPuTTY sessions"), readNote("SuperPuTTY") + "\n" + path + "\n\n" + qsTr("(Choose File… picks another sessions .xml file.)"), shell, qsTr("Import"), () => finish(importBackend.importPutty(path)), qsTr("Choose File…"));
         vault.messageWindow.rejected.connect(() => pickerSet.superputty.open());
     }
 
-    // The local sessions folder first (Yes), else a .reg / SuperPuTTY .xml (No).
+    // Windows: PuTTY's registry key (Yes), else a .reg / SuperPuTTY .xml (No). Elsewhere the local
+    // sessions folder first when it has any.
     function importPutty() {
+        if (Qt.platform.os === "windows") {
+            vault.ask(qsTr("Import PuTTY sessions"), readNote("PuTTY") + "\n\n" + qsTr("(Choose File… picks a .reg / .xml file instead.)"), shell, qsTr("Import"), () => finish(importBackend.importPutty("")), qsTr("Choose File…"));
+            vault.messageWindow.rejected.connect(() => pickerSet.putty.open());
+            return;
+        }
         const n = importBackend.puttyLocalCount();
         if (n <= 0) {
             pickerSet.putty.open();
