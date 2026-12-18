@@ -125,6 +125,9 @@ pub struct Row {
     pub badge: String,
     pub icon: Icon,
     pub error: bool,
+    /// Why the launch line cannot be built (`error`), "" otherwise: the tooltip shows it without
+    /// building the line again.
+    pub error_text: String,
     pub expanded: bool,
     pub has_children: bool,
 }
@@ -633,6 +636,7 @@ fn blank_row(kind: RowKind) -> Row {
         badge: String::new(),
         icon: Icon::Connection,
         error: false,
+        error_text: String::new(),
         expanded: false,
         has_children: false,
     }
@@ -721,6 +725,7 @@ fn connection_row(cfg: &Value, c: &Value, i: usize, err: Option<&str>, hooks: &d
         badge,
         icon,
         error: err.is_some(),
+        error_text: err.unwrap_or_default().to_owned(),
         ..blank_row(RowKind::Connection)
     }
 }

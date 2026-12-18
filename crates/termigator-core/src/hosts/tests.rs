@@ -153,6 +153,15 @@ fn rows_carry_icons_tooltips_and_errors() {
         "{}",
         desk.tooltip
     );
+    // A search builds the rows differently (the error is part of what matches): same tooltip.
+    let (found, _, _) = build_views(&c, &TreeState::default(), "desk", &BTreeSet::new());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].tooltip, desk.tooltip);
+    // The logo file is written once and then remembered.
+    assert_eq!(
+        views[0].distro,
+        build_views(&c, &TreeState::default(), "web", &BTreeSet::new()).0[0].distro
+    );
     let fav = &views[2];
     assert_eq!(fav.row.badge, "ext");
     assert_eq!(fav.tooltip, "Command:\nhtop\n\nTerminal: external");

@@ -144,7 +144,28 @@ pub(super) const GENERIC_LOGO: (&str, &str) = (
 /// The bundled logo of a distro (drawn white on its badge) as a local file, or "" for an
 /// unknown one. Qt shows it as a `file:` URL, so the adapter turns the path into one; the
 /// embedded SVG is written once to `$XDG_CACHE_HOME/termigator/distros/<logo>.svg`.
+/// Remembered for the run: the host list asks for every row it builds (each key of a search),
+/// and reading the file each time cost ~60 ms a key with 1800 hosts on Windows.
 pub(super) fn distro_logo_path(id: &str) -> String {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+    static DONE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    let mut done = DONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let done = done.get_or_insert_with(HashMap::new);
+    if let Some(path) = done.get(id) {
+        return path.clone();
+    }
+    let path = write_distro_logo(id);
+    // A failed write ("") is tried again next time.
+    // shortcut: a logo deleted while running (cache cleaner) stays missing until restart; check
+    // the file's existence here if that ever shows up.
+    if !path.is_empty() {
+        done.insert(id.to_owned(), path.clone());
+    }
+    path
+}
+
+fn write_distro_logo(id: &str) -> String {
     let logo = DISTRO_LOGOS
         .iter()
         .find(|(name, _)| *name == id)

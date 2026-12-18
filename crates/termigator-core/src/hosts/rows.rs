@@ -86,9 +86,9 @@ pub fn connection_tooltip(c: &Value, err: Option<&str>) -> String {
 fn row_view(cfg: &Value, folders: &hosttree::FolderEnvironments, row: Row) -> RowView {
     let entry = row.entry().and_then(|e| entry_at(cfg, e));
     let tooltip = match (row.kind, entry) {
+        // The tree already built the launch line (once a row: it is the slow part of a search).
         (RowKind::Connection, Some(c)) => {
-            let err = SidebarHooks { cfg }.build_error(c);
-            connection_tooltip(c, err.as_deref())
+            connection_tooltip(c, row.error.then_some(row.error_text.as_str()))
         }
         (RowKind::Favorite, Some(f)) => format!(
             "Command:\n{}\n\nTerminal: {}",
