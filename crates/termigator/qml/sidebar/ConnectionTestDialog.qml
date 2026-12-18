@@ -28,6 +28,10 @@ QQC2.Dialog {
     }
 
     component StepRow: RowLayout {
+        // The step's result (true / false / null = not conclusive); "" in the header row.
+        // Drawn as the theme's icon, not ✔ ✘ glyphs: those depend on the font (squares on Windows).
+        property var ok: ""
+        readonly property string mark: ok === true ? "emblem-success" : ok === false ? "emblem-error" : ok === null ? "emblem-information" : ""
         property alias check: checkLabel.text
         property alias detail: detailLabel.text
         property alias time: timeLabel.text
@@ -36,6 +40,17 @@ QQC2.Dialog {
         Layout.fillWidth: true
         spacing: 12
 
+        Kirigami.Icon {
+            objectName: "stepMark"
+            visible: source !== ""
+            source: parent.mark
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+        }
+        Item {
+            visible: parent.mark === ""
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+        }
         QQC2.Label {
             id: checkLabel
 
@@ -135,6 +150,7 @@ QQC2.Dialog {
                 delegate: StepRow {
                     required property var modelData
 
+                    ok: modelData.ok
                     check: modelData.check
                     detail: modelData.detail
                     time: modelData.time

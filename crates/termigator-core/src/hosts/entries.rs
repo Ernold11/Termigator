@@ -428,13 +428,10 @@ pub fn report_json(r: &ProbeReport) -> String {
         .steps
         .iter()
         .map(|s| {
-            let mark = match s.ok {
-                Some(true) => "✔",
-                Some(false) => "✘",
-                None => "•",
-            };
+            // The dialog draws `ok` as a theme icon: ✔ ✘ ⚠ glyphs depend on the font.
             json!({
-                "check": format!("{mark}  {}", s.name),
+                "check": s.name,
+                "ok": s.ok,
                 "detail": s.detail,
                 "time": s.ms.map(|ms| format!("{ms:.0} ms")).unwrap_or_default(),
             })
@@ -443,11 +440,7 @@ pub fn report_json(r: &ProbeReport) -> String {
     json!({
         "ok": r.ok,
         "warn": r.doubtful(),
-        "headline": format!(
-            "{}  {}",
-            if r.doubtful() { "⚠" } else if r.ok { "✔" } else { "✘" },
-            r.summary
-        ),
+        "headline": r.summary,
         "note": r.via_note,
         "steps": steps,
     })

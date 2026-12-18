@@ -520,13 +520,13 @@ fn probe_report_marks_the_steps() {
     let j: serde_json::Value =
         serde_json::from_str(&report_json(&probe_connection(&c, DEFAULT_TIMEOUT, false)))
             .expect("json");
-    assert!(j["headline"].as_str().unwrap_or("").starts_with("✘  "));
-    assert!(
-        j["steps"][0]["check"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("✘  Device")
+    assert_eq!(
+        (j["ok"].as_bool(), j["warn"].as_bool()),
+        (Some(false), Some(false))
     );
+    assert!(!j["headline"].as_str().unwrap_or("").is_empty());
+    assert_eq!(j["steps"][0]["check"], "Device");
+    assert_eq!(j["steps"][0]["ok"], false);
 }
 
 #[test]

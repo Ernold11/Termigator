@@ -64,13 +64,15 @@ Item {
             expect(panel && silentJson() !== "", "no host list or no 'silent' host");
             panel.testDialog.test(silentJson());
         },
-        // The host list's test: reachable, no greeting -> the warning, with a ⚠ headline.
+        // The host list's test: reachable, no greeting -> the warning; the steps are icons, not glyphs.
         () => {
             const r = panel.testDialog.report;
             if (r === null)
                 return false;
-            expect(r.ok === true && r.warn === true && r.headline.startsWith("⚠  "), "report " + JSON.stringify(r));
+            expect(r.ok === true && r.warn === true && r.headline.includes("is reachable"), "report " + JSON.stringify(r));
             shows(panel.testDialog.contentItem, "warning");
+            const marks = all(panel.testDialog.contentItem, i => i.objectName === "stepMark").map(i => String(i.source)).filter(s => s !== "");
+            expect(marks.length === r.steps.length && marks.includes("emblem-success") && marks.includes("emblem-information"), "step icons " + JSON.stringify(marks));
             grab(panel.testDialog.contentItem.parent, "probe-list.png"); // the popup with its frame
         },
         () => {

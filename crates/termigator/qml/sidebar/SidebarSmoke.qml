@@ -448,7 +448,7 @@ Item {
             if (panel.testDialog.report === null)
                 return false;
             const r = panel.testDialog.report;
-            expect(r.headline.startsWith("✘  ") && r.steps.length > 0, "probe report " + JSON.stringify(r));
+            expect(r.ok === false && r.headline !== "" && r.steps.length > 0, "probe report " + JSON.stringify(r));
             panel.testDialog.close();
             // The shell's menu actions handled here: File → New → Folder… asks for a name.
             shell.shellActions.actions["file.new.folder"].trigger();
