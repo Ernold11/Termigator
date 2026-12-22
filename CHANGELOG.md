@@ -5,6 +5,136 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-22
+
+### Added
+
+- **A Commander tab with two file columns and one shared transfer queue.** File → New Commander Tab opens
+  this computer and/or a host side by side (the first time it asks whether to turn the
+  experimental feature on); `Tab` switches sides, and `F2` / `F5` / `F6` / `F7` / `F8` /
+  `Ctrl+R` (or the F-key bar) rename, copy, move, create a folder, delete and refresh the active side.
+  Copy and move go to the other side, also between two hosts (on one host with `cp` / `mv`, between
+  hosts through a private folder on this computer). Between this computer and a host, or between two hosts,
+  a move keeps the original if it changed during the copy, holds links or the copy fails; only a download is
+  also compared by file names and sizes, an upload relies on scp's result. Experimental and off by default (also a switch in **Preferences → Application →
+  Experimental**). `Insert` / `Space` select files and the status line counts them, `F3` views a file
+  read-only (a host file downloads to a private temporary copy, never uploaded back; a folder opens like
+  Enter), `F4` edits, and
+  each column has folder bookmarks, a hidden-files switch and (on a host) `Permissions…`. Typing in a
+  column jumps the cursor to the matching file (quick search); `Backspace` shortens it and `Escape`
+  ends it. The status line shows the active side's free space, `Alt+I` opens the active folder in the
+  other side when both show the same place, and `Ctrl+U` swaps the two sides' places and folders.
+  `F5` and `F6` open a Copy / Move window with an editable destination folder and a file mask
+  (folders always pass) before anything is copied or moved; `Shift+F5` copies the current file or
+  folder in the same folder under a new name and refuses an existing, empty or separator name.
+  Dragging rows between the columns copies them like `F5`, and files dropped from the file manager
+  upload to a host column.
+  `Ctrl+Shift+S` (or the Synchronize… button) compares and synchronizes the two columns when one is
+  this computer and the other an SSH host; the preview comes first and both columns refresh afterwards.
+- **A host resource footer** under the file lists and terminals: CPU, RAM, disk and network of the
+  host (or this computer on Linux and Windows), with sizes in a tooltip.
+  **On Windows, whose OpenSSH cannot share a connection, it opens one extra connection per host**, so
+  the server's logs show one more login. It does so only after a session to that host is logged in, tries
+  once per session, and closes it with the last session. Not shown for a password, key passphrase or
+  2FA code typed by hand, for Windows hosts, and in tabs whose shell does not report its folder (folder tracking off, or
+  a remote command of their own).
+- **The resource footer can be turned off**: Preferences → Appearance, or `window.resource_footer: false`.
+  Then nothing is read and no extra connection is opened.
+- **The AppImage can update itself with AppImageUpdate**: it carries the update information, and each
+  release has a `.zsync` file next to it, so only the changed parts are downloaded.
+- **Files offers Unlock for a sealed saved password**: when a host's saved password is locked in the
+  vault, the Files panel now shows the same vault banner and Unlock… as the Commander (before it only
+  asked for the password once the terminal typed it).
+
+- **Termigator asks before it saves the first password without a master password**: set a master password (the
+  new password is then never written in plain text), save it as plain text, or cancel and keep the form open.
+  The plain-text choice is remembered (`window.plain_passwords_ok`). Passwords saved earlier stay as they are, and
+  nothing is asked at startup.
+
+### Changed
+
+- **Quick connect (`user@host`) now starts the shell like a saved entry**: it reports its folder, so Files
+  follows it (Preferences → Terminal turns this off) and the server's "Last login" line is not shown.
+- **The setup window offers only the programs found on this computer**: PuTTY, SuperPuTTY, MobaXterm (and on
+  Linux Remmina) can be ticked only when the program is installed. On Windows it only looks for the program's
+  `.exe`; no session or settings file and no registry key is touched before Finish.
+  File → Import still takes an exported file from anywhere.
+- **The local folder in Files works in the background**: a slow or large folder, or deleting one, no longer
+  freezes the window, and changes made by other programs show up by themselves.
+- **Files and the Commander share one file side**: the path bar, the vault banner, the file list and the
+  context menu are now a single component for both panels and the local pane; the context menu is
+  data-driven and its shortcuts are checked against the action table. No visible change except the
+  Commander's Delete shortcut now also shows F8.
+
+- **The plain-text notice under a password field is now a warning**, also in Tools → Credentials, and the Master
+  password window names every file that holds plain-text passwords (`session.yaml`, `config.yaml`).
+
+### Fixed
+
+- **A double-click on Paste pasted the text twice** — in the "Paste multiline text" question, the
+  terminal's right-click menu and Edit → Paste: the closing window took the second click. A question
+  now pastes at most once, and menus close without a fade.
+- **An encrypted password survives a change of host, port or user**: it was kept but no longer opened, also after
+  any edit of an entry with an explicit `port: 22` (SSH) or a changed user in Credentials. It is now encrypted
+  again for the new details; with the vault locked Termigator asks for the master password first. For an entry that
+  already lost its password this way, type the password again.
+- **One unlock question at a time**: several tunnels that start with Termigator and restored tabs each opened
+  their own master password window.
+- **Credentials: typing into the password field and clearing it again keeps the encrypted password**, as the field
+  says.
+- **A Commander copy or move no longer overwrites a file without asking** when the existing file is hidden or
+  the destination you typed is a subfolder: the name check now lists the real destination folder (upload,
+  download, host to host and on one host). If the folder cannot be listed nothing is copied.
+- **The Commander's context menu shows its own keys** (F7 for New folder, Ctrl+R for Refresh).
+- **The "Browse as another user" shell ends when the last tab using it closes.**
+- **MobaXterm sessions with a saved credential log in as the right account**: a user field like `[cred]` (also as
+  `CORP\[cred]`) is no longer taken literally — SSH falls back to MobaXterm's last user or the local account, SFTP
+  to the local account, and RDP asks for it; the import lists those sessions.
+- **The edit copy of a file is kept per machine**: the same path on two hosts with one address behind
+  different jump hosts no longer shares a working copy.
+- **A long copy, move or delete on a host is no longer cut off after 30 seconds.**
+- **A navigation asked while the list is still reading is no longer lost**: Files and the Commander open
+  the last folder asked for once the listing finishes (a user's navigation wins over following the
+  terminal, and a navigation to another host in the meantime is dropped).
+- **Commander: a side that changes its host while a copy or move is being checked stops it**: F5 / F6 could
+  act on the newly opened host with the names chosen on the previous one.
+- **Names differing only by letter case no longer overwrite each other silently on Windows hosts** (and on
+  this computer under Windows and macOS): Files and the Commander ask as for the same name, and two
+  selected files that would become one are refused.
+- **Resume no longer corrupts a file that a download was replacing**: an interrupted download offers Resume
+  only when nothing was there before it; otherwise Retry copies it again from the start.
+- **Two queued transfers to the same place no longer overwrite each other silently**: the second one is
+  refused with a message while the first has not finished.
+- **F6 between a host and another place keeps the originals when the copy may not be whole**: a folder with
+  names differing only by letter case (one file on Windows or macOS), or a download whose files or sizes do
+  not match the host's.
+- **The same private address behind different jump hosts is no longer taken for one machine**: the
+  Commander copies between the two hosts instead of within one, and a password typed for one is not sent
+  to the other.
+- **Commander: a copy or move onto a name that is a link is refused** instead of writing through the link,
+  and a move into the same folder reached through a link stops before it touches the files.
+
+### Security
+
+- **The folder a host-to-host copy passes through is private on Windows too** (only the current user), as it
+  already was on Linux and macOS.
+- **Remote file names can no longer reach outside the cache or relay folder** (Windows): the view/edit copies
+  and the host-to-host relay refuse names with `\`, `:`, control characters or a trailing dot or space (a host
+  could serve `..\..\x.bat` and have it written to the Startup folder).
+- **F3 / F4 no longer start programs**: file types your system would run or install with its default
+  application are not opened with it (Windows: programs, scripts and installers such as `.exe`, `.bat`,
+  `.ps1`, `.js`, `.py`; macOS: `.app`, `.command`, `.pkg`, `.dmg` and similar; Linux: `.desktop`, `.appimage`,
+  `.jar`, and the Windows types Wine takes: `.exe`, `.msi`, `.lnk`, `.bat`, `.cmd`, `.url`, `.reg`, `.scr`, `.cpl`). On Linux, scripts such as `.sh` or `.js` open for viewing and editing again; with a
+  configured editor, F4 opens any host file. The temporary copy is private (0600).
+- **Names with a backslash are refused in commands run through the host's login shell** (size of a folder,
+  copy, move, delete, free space, Open terminal here): fish read `\` inside quotes as an escape and could be
+  made to run a command from a file name. A folder name with control characters, or a Windows host, opens the
+  terminal without the `cd`.
+- **Shift+F5 (copy under a new name) refuses a colon in the name on Windows** (`C:x` would write outside the
+  folder, `a:b` into an alternate data stream).
+- **minisign-verify 0.3.2** for the Windows update signature check (from 0.3.1; adds Minisign 2 support, the
+  release signatures stay as they are).
+
 ## [0.11.2] - 2026-12-18
 
 ### Fixed

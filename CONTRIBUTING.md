@@ -31,7 +31,7 @@ GUI tests (`crates/termigator/tests/*_smoke.rs`) start the real binary offscreen
 config directory, so they never touch your own `~/.config/termigator`. A smoke test fails on any JavaScript
 error from the app's QML, even when the check itself finishes.
 
-Changes to SSH, the Files panel or the ControlMaster gate: also run the end-to-end tests against a real
+Changes to SSH, the Files panel, the Commander or the ControlMaster gate: also run the end-to-end tests against a real
 OpenSSH server in a container (podman or docker; CI does not run them):
 
 ```bash

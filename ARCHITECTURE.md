@@ -37,6 +37,11 @@ crates/
       text/                   session_log, asciicast, osc7, distro, snippets
       remote/                 listing.rs (argv + byte-level ls/find parsers), transfers.rs (meter, queue),
                               sync.rs (planner + guards), panel.rs (generations, tabs, edit watcher),
+                              files.rs (the Files service), follow.rs, windows.rs (Windows hosts),
+                              commander.rs (route of a copy/move), host_move.rs (move between computer and host),
+                              relay.rs (private folder of a host-to-host transfer),
+                              local_list.rs, local_ops.rs, local_copy.rs (this computer's files),
+                              footer_shell.rs (the resource footer's own connection on Windows),
                               terminal_user.rs (who runs the SSH terminal: ps over the ControlMaster),
                               as_user.rs (experimental: Files requests through a switch-command shell)
       import/                 moba, putty, remmina, ssh_config
@@ -51,6 +56,7 @@ crates/
       window.rs, close_action.rs  window state and size, dialogs, the close/quit steps
       tools/, quick_history.rs, terminal_background.rs, vault_config.rs
                               network tools, quick-connect history, terminal background, vault settings
+      quick_connect.rs        `user@host` quick connect
       update_check.rs, update_install.rs  release check and the verified installer
       single_instance.rs      `toggle|show [TOKEN]` protocol, control socket server/client
       proc/                   pty.rs (spawn, env, secrets, resize, wait, kill), runner.rs (command with
@@ -59,6 +65,7 @@ crates/
                               app-started ssh attempts, lifecycle events in decision order), sink_worker.rs (`SinkWorker`: the terminal
                               output tap on its own thread, section 5), tab_start.rs (a terminal tab's
                               PtySpec from the QML request and the launch options)
+    src/bin/                  auxiliary binaries (termigator-import-moba)
     tests/                    integration tests (stub ssh/socat/sshpass; `live_*` use real OpenSSH)
   termigator-term/            terminal engine without Qt or cxx (`#![forbid(unsafe_code)]`): the
                               Engine/Snapshot facade over ghostty-vt, key and mouse encoders, history
@@ -86,9 +93,9 @@ crates/
                               transfers, shell, preferences, vault, import, tools, editors)
     src/*_native.{h,cpp}      Qt glue without business logic (shell, preferences, terminal, message, bell)
     src/rdp_windows.rs        RDP on Windows through mstsc.exe
-    src/bin/                  auxiliary binaries (e.g. termigator-import-moba)
-    qml/                      Main.qml and one directory per area (sidebar, panes, terminal, files,
-                              dialogs, settings, components)
+    src/resources_windows.rs  this computer's resource footer sample on Windows
+    qml/                      one directory per area (editors, files, import, panes, preferences, rdp,
+                              shell, sidebar, terminal, tools, vault)
     tests/                    GUI smoke tests (*_smoke.rs, shared launcher in tests/common/mod.rs)
 compat/golden/                golden JSON fixtures (plain test data)
 scripts/, packaging/          packaging and maintenance scripts (section 9)
@@ -181,12 +188,22 @@ save:  merge_defaults -> strip_defaults_for_save -> (vault configured?) drop pla
        -> atomic write: temp file in the same directory, fsync, keep mode/symlink, rename, fsync directory
 ```
 
-### 4.3 Files panel
+### 4.3 Files panel and Commander
 
 `core::remote::panel` keeps a target generation. Every command result, drag-and-drop payload and
 post-upload refresh carries `(generation, cwd)` and is dropped when it no longer matches. Remote
 names are `Vec<u8>` from listing through transfers and sync; QML sees only a row id and
 `display_name`.
+
+The Files panel, its local pane and the two Commander columns are one QML component
+(`qml/files/FileSide.qml`: path bar, vault banner, list, resource footer, password prompt, file
+actions) with a data-driven context menu
+(`FileMenu.qml`). `core::remote::commander` picks the route of a Commander copy or move (on this
+computer, upload, download, `cp`/`mv` on one host, or host to host through the private relay folder).
+Copies on this computer and transfers go through one queue; `cp`/`mv` on one host is a command there. The resource footer, under the file lists and terminals, reads a host over
+the shared SSH connection; Windows OpenSSH has none, so there `footer_shell.rs` holds one extra
+connection per host, only while a logged-in terminal session or a Files panel that has listed a folder
+there holds it.
 
 ## 5. Concurrency model
 
@@ -200,6 +217,7 @@ names are `Vec<u8>` from listing through transfers and sync; QML sees only a row
 | Gate probes (`ssh -O check`) | short worker threads | result re-enters the GUI thread through the Qt queue |
 | Session liveness, reconnect, startup commands | GUI thread | QTimer driven by `session_state` (clock injected in tests) |
 | ssh listing, mkdir/rename/delete/chmod | worker thread | `proc::runner` (killable, timeout) -> `CxxQtThread::queue` |
+| Local listing, file operations, folder size | worker thread | `remote::local_list` / `local_ops` -> `CxxQtThread::queue` |
 | scp/sftp transfers | one thread per transfer (parallelism limit 2) | `proc::transfer` under a pty -> progress events |
 | `ssh -N` tunnels | one supervisor thread per tunnel | `proc::tunnel` (stop does not block the GUI) |
 | Connection probe, network tools, ssh-keygen/ssh-add, xdotool | worker thread | result through the Qt queue |
@@ -258,6 +276,12 @@ the Qt thread queue. Nothing blocking runs on the GUI thread, with these known e
 13. With a vault configured, plain-text passwords are stripped before writing to disk.
 14. Key generation never overwrites an existing file; the name does not start with `-`.
 15. The terminal opens only http/https/ftp/mailto/file links.
+16. Commands run through the host's login shell (copy, move, delete, folder size, free space) refuse
+    paths with a backslash (fish reads it as an escape).
+17. Names written on this computer from a host must not contain `\`, `/`, `:` or control characters,
+    nor end in a dot or space: downloads and relays refuse them, view/edit copies are named `file`
+    instead. The relay folder and the temporary copies are private to the user.
+18. Viewing or editing a file never opens an executable type with the default application.
 
 Other attack surface: the cxx FFI (byte types and ids only, no raw pointers in the Rust API), the
 C++ code (review security-sensitive changes), and `unsafe`, which is forbidden in `termigator-core`.
@@ -390,7 +414,7 @@ platform the C++ session receives its output in feed mode: a Rust reader thread 
 and feeds the session (`feed_ghostty_pty`, bounded back-pressure), forwards each chunk to Rust
 synchronously (`on_output`) and into the engine; input and replies go back through `on_write`
 to a writer thread. One code path everywhere (the reader-thread path measured within noise of
-the old GUI-thread descriptor reads on Unix — docs/BENCHMARKS.md §8 — and ConPTY has no
+the old GUI-thread descriptor reads on Unix, and ConPTY has no
 descriptor to poll at all). Session end: `try_wait` every second plus EIO/EOF.
 
 The tap to Rust (logs, asciicast, OSC 7, distro detection) is processed by `SinkWorker`, a thread
@@ -466,7 +490,7 @@ would tie the check to a session bus (none on Windows, in containers or over ssh
 depth, kind, index, expanded) and reset on every change; drop zone (above/on/below) is computed in
 plain Rust from the y position in the row. The pane tree is a Rust structure handed to QML as a
 QVariantMap (`qml_variant.rs`) and QML builds `SplitView` recursively. Connection forms exchange JSON, so unknown keys survive an edit.
-The local file pane uses `Qt.labs.folderlistmodel`. Rejected: `QAbstractItemModel` from Rust and
+The local file pane lists folders in Rust (`remote::local_list`), like the remote one. Rejected: `QAbstractItemModel` from Rust and
 `QFileSystemModel` (needless complexity).
 
 ### ADR-11: Keyboard and shortcuts
@@ -565,7 +589,7 @@ What the architecture still owes, roughly in order; none of it changes behaviour
 - Rust/QML contracts: checked field by field in both directions for the payloads listed in §10; a
   payload read through an alias or a helper function is outside what the text-based check sees.
 - Size: the shell window's QObject is still over 1000 lines; the terminal, Files and transfers
-  adapters are split into submodules (main file under 500 lines, each part under 600), and the
+  adapters are split into submodules (some Files and transfers parts are over 700 lines), and the
   shell window, hosts panel, panes area and Files panel QML views are split into components.
 - Process-global state left in the binary (`AppState` holds the rest, including the restart flag and the
   armed and verified installer that `run()` takes from it after the event loop): the

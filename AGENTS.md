@@ -49,7 +49,7 @@ Four crates, dependencies only downward:
 - `crates/termigator-core` — all logic, no Qt, no `unsafe`: config YAML (comments preserved, output
   compatible with PyYAML, skip-if-unchanged writes), vault (scrypt + AES-GCM), argv builders for
   ssh/scp/rdp/vnc/…, import parsers, PTY and processes (`proc/`), file listing / transfer / sync
-  (`remote/`), host tree, panes and session-state models, the platform layer (`platform/`: the only
+  (`remote/`, including the Commander's routes and the resource footer's own shell on Windows), host tree, panes and session-state models, the platform layer (`platform/`: the only
   place with OS-specific code). Tests in `tests/` use stub tools (ssh, socat, sshpass); `live_*` tests
   use real OpenSSH with a local `sftp-server`.
 - `crates/termigator-term` — the terminal engine facade over ghostty-vt, key/mouse encoding, history
@@ -61,7 +61,8 @@ Four crates, dependencies only downward:
 - `crates/termigator` — the binary: QML (`qml/<area>/`), thin cxx-qt QObjects (`src/*_qobj.rs`) over
   core controllers, data to QML as properties / signals / QVariant built from JSON values
   (`qml_variant.rs`; `qml_json.rs` logs bad JSON coming from QML), GUI-thread state in `src/app/`, and
-  `src/*_native.{h,cpp}` wrappers for Qt APIs outside cxx-qt-lib, without business logic.
+  `src/*_native.{h,cpp}` wrappers for Qt APIs outside cxx-qt-lib, without business logic. The Files panel, its local
+  pane and the Commander columns share one file side (`qml/files/FileSide.qml`).
 
 Terminal I/O: Rust creates the PTY and, on every platform, a Rust reader thread feeds the bytes into the C++
 session ("feed mode", `crates/termigator/src/platform.rs`); input goes back through a bounded lane per session. A tap sends

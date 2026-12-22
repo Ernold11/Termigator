@@ -23,7 +23,8 @@ Of particular interest:
   askpass helper (they must never appear in argv, logs or error messages);
 - command lines built from configuration or imported files (MobaXterm, PuTTY, Remmina, `ssh_config`):
   argument or shell injection;
-- file transfers and the Files panel (paths from the remote side);
+- file transfers, the Files panel and the Commander (paths from the remote side);
+- the extra SSH connection the resource footer opens on Windows;
 - the local control socket and the private runtime directory.
 
 Problems in the external tools Termigator starts (OpenSSH, FreeRDP, TigerVNC, …) belong to those projects.
