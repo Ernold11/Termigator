@@ -1518,7 +1518,8 @@ Item {
                     held.remoteWheelSent = true;
                     return false;
                 }
-                expect(l.contentY > 0, "the wheel did not scroll the remote list: contentY " + l.contentY);
+                if (!(l.contentY > 0))
+                    return false; // the remote list has not scrolled yet
                 files.navigate(remote);
             }
         },
@@ -1543,10 +1544,21 @@ Item {
                     held.localWheelSent = true;
                     return false;
                 }
-                expect(l.contentY > 0, "the wheel did not scroll the local pane: contentY " + l.contentY);
+                if (!(l.contentY > 0))
+                    return false; // the local pane has not scrolled yet
+                // The wheel scrolls with an animation: set a position only after it stopped, or it
+                // pulls the list back (slow CI machines).
+                if (l.moving || held.wheelY !== l.contentY) {
+                    held.wheelY = l.contentY;
+                    return false;
+                }
                 // The folder changes while it is being read: a new entry above what is shown.
                 l.contentY = 400;
-                held.topName = panel.local.rowInfo(l.indexAt(10, l.contentY + 1)).name;
+                l.forceLayout();
+                const at = l.indexAt(10, l.contentY + 1);
+                if (at < 0)
+                    return false;
+                held.topName = panel.local.rowInfo(at).name;
                 panel.local.mkdir();
                 panel.prompt.field.text = "0first";
                 panel.prompt.accept();

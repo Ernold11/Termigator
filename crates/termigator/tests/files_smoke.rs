@@ -244,11 +244,21 @@ fn files_panel_runs_offscreen_against_a_local_host() {
     );
     // The style's empty TabBar of a pane without tabs logs a TypeError at start (the panes and
     // the terminals show it too); anything else is ours.
-    let ours: Vec<&str> = log
-        .lines()
-        .filter(|l| {
-            !l.contains("org/kde/desktop/TabBar.qml") && !l.contains("DelegateModel::cancel")
+    // Qt also says so when a model resets while the list is still building rows (the local pane
+    // appearing): that line, and the Loader line just before it.
+    let lines: Vec<&str> = log.lines().collect();
+    let incubation =
+        |l: Option<&&str>| l.is_some_and(|l| l.contains("destroyed during incubation"));
+    let ours: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|&(i, l)| {
+            !l.contains("org/kde/desktop/TabBar.qml")
+                && !l.contains("DelegateModel::cancel")
+                && !incubation(Some(l))
+                && !(l.contains("Cannot create delegate") && incubation(lines.get(i + 1)))
         })
+        .map(|(_, l)| *l)
         .collect();
     for bad in ["TypeError", "ReferenceError", "qml/files/"] {
         assert!(
