@@ -9,8 +9,8 @@ use std::process::{Command, Output};
 use serde_json::Value as J;
 use termigator_core::config::doc::{Value, load as yaml_load};
 use termigator_core::import::moba::{
-    connection_key, decode_moba_bytes, merge_moba_connections, moba_identity_to_linux,
-    parse_moba_bookmarks, parse_moba_export,
+    connection_key, credential_sessions, decode_moba_bytes, is_credential_ref,
+    merge_moba_connections, moba_identity_to_linux, parse_moba_bookmarks, parse_moba_export,
 };
 
 fn from_golden(v: &J) -> Value {
@@ -182,6 +182,76 @@ fn k2_rdp_and_ssh_for_one_host_collide() {
     let (rows, _) = parse_moba_export("[Bookmarks]\nA=#1#4%h%3389%u\nC=#109#0%h%22%u%\n", "me");
     let (_, added) = merge_moba_connections(&[], &rows, "embedded");
     assert_eq!(added, 1);
+}
+
+fn field(v: &Value, key: &str) -> String {
+    v.get(key)
+        .map(termigator_core::config::model::value_str)
+        .unwrap_or_default()
+}
+
+#[test]
+fn credential_refs_fall_back_like_missing_users() {
+    let text = "[Misc]\nLastUsername=bob\n[Bookmarks]\nSrv=#109#0%h.example%22%[cred]%\n";
+    let got = parse_moba_bookmarks(text, "me");
+    assert_eq!(field(&got[0], "user"), "bob");
+
+    let got = parse_moba_bookmarks("[Bookmarks]\nSrv=#109#0%h.example%22%[cred]%\n", "me");
+    assert_eq!(field(&got[0], "user"), "me");
+
+    let got = parse_moba_bookmarks("[Bookmarks]\nSrv=#109#0%alice@h.example%22%%\n", "me");
+    assert_eq!(field(&got[0], "host"), "h.example");
+    assert_eq!(field(&got[0], "user"), "alice");
+}
+
+#[test]
+fn sftp_credential_ref_uses_local_user() {
+    let (rows, _) = parse_moba_export("[Bookmarks]\nFiles=#1#7%h.example%22%[cred]\n", "me");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(field(&rows[0], "user"), "me");
+}
+
+#[test]
+fn rdp_credential_ref_leaves_user_and_domain_to_the_client() {
+    let text = "[Bookmarks]\n\
+Plain=#1#4%h1%3389%[cred]\n\
+Dom=#1#4%h2%3389%CORP\\[cred]\n\
+Alice=#1#4%h3%3389%alice\n\
+DomAlice=#1#4%h4%3389%DOM\\alice\n";
+    let (rows, _) = parse_moba_export(text, "me");
+    assert_eq!(rows.len(), 4);
+    assert!(rows[0].get("user").is_none() && rows[0].get("domain").is_none());
+    assert!(rows[1].get("user").is_none() && rows[1].get("domain").is_none());
+    assert_eq!(field(&rows[2], "user"), "alice");
+    assert!(rows[2].get("domain").is_none());
+    assert_eq!(field(&rows[3], "user"), "alice");
+    assert_eq!(field(&rows[3], "domain"), "DOM");
+}
+
+#[test]
+fn credential_sessions_lists_only_ref_sessions_in_file_order() {
+    let text = "[Bookmarks]\n\
+Ssh=#109#0%h1%22%[cred]%\n\
+Files=#1#7%h2%22%[cred2]\n\
+Rdp=#1#4%h3%3389%CORP\\[cred]\n\
+Plain=#109#0%h4%22%alice%\n\
+Vnc=#1#5%h5%5900%[cred]\n\
+Ssh2=#109#0%h6%22%[cred]%\n\
+Ssh=#109#0%h7%22%[cred]%\n";
+    assert_eq!(credential_sessions(text), ["Ssh", "Files", "Rdp", "Ssh2"]);
+}
+
+#[test]
+fn one_sided_bracket_is_an_ordinary_user() {
+    assert!(is_credential_ref(" [cred] "));
+    assert!(!is_credential_ref("[abc"));
+    assert!(!is_credential_ref("abc]"));
+    let got = parse_moba_bookmarks(
+        "[Bookmarks]\nA=#109#0%h1%22%[abc%\nB=#109#0%h2%22%abc]%\n",
+        "me",
+    );
+    assert_eq!(field(&got[0], "user"), "[abc");
+    assert_eq!(field(&got[1], "user"), "abc]");
 }
 
 // ---- CLI

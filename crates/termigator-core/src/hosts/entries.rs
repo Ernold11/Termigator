@@ -125,6 +125,32 @@ fn for_terminal(lo: &Value) -> Value {
     lo
 }
 
+/// The connection entry for "Open terminal here": the same entry with `cd -- <quoted folder>`
+/// typed after login through `startup_commands`, before the entry's own commands. A
+/// files-only entry opens a terminal here too, so `files_only` is dropped from the copy.
+pub fn terminal_entry(conn: &Value, folder: &str) -> Result<Value, String> {
+    let mut out = conn.clone();
+    remove_key(&mut out, "files_only");
+    if folder.is_empty() || text(conn, "remote_os") == "windows" {
+        return Ok(out);
+    }
+    if folder.contains('\\') {
+        return Err(crate::remote::listing::BACKSLASH_MSG.to_owned());
+    }
+    if folder.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Ok(out);
+    }
+    let cd = format!("cd -- {}", crate::shell::quote(folder));
+    let existing = text(&out, "startup_commands");
+    let merged = if existing.trim().is_empty() {
+        cd
+    } else {
+        format!("{cd}\n{existing}")
+    };
+    set_key(&mut out, "startup_commands", Value::Str(merged));
+    Ok(out)
+}
+
 /// The launch command of an entry, by its protocol.
 pub fn build_conn_command(cfg: &Value, c: &Value) -> Result<String, String> {
     conn_command(cfg, c, true)

@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
@@ -320,6 +320,11 @@ pub mod qobject {
         #[qinvokable]
         fn quick_label(self: &AppController, text: &QString) -> QVariant;
 
+        /// The quick-connect target as a Files host (Commander's place picker): `{entry, label}`
+        /// (the saved SSH entry, or one built from `user@host[:port]`) or `{error}`.
+        #[qinvokable]
+        fn quick_entry(self: &AppController, text: &QString) -> QVariant;
+
         /// The longer names of the different saved entries sharing the name `text` (connecting to
         /// it is an error); empty when it stands for at most one.
         #[qinvokable]
@@ -400,6 +405,11 @@ pub struct AppState {
     /// removed on close: `queue()` on a dead object only returns `Err`. GUI thread only.
     pub transfer_queues:
         HashMap<String, CxxQtThread<crate::transfers_qobj::qobject::TransfersCore>>,
+    /// The connection each Commander side currently shows, by `(queue id, owner)` ("left" /
+    /// "right"), so the other side's host-to-host relay can reach both hosts without exposing
+    /// the connections (or their passwords) to QML. GUI thread only; never logged.
+    /// (queue id, owner) → (the publishing panel's token, its connection).
+    pub commander_conns: HashMap<(String, String), (usize, Value)>,
     /// Set by `requestRestart`: `main` starts a new process after the event loop ends (the
     /// session is kept for the new process). GUI thread only.
     pub restart: bool,
@@ -424,6 +434,7 @@ impl AppState {
             gates: GateRegistry::new(Budgets::default()),
             plain_shell_lines: Vec::new(),
             transfer_queues: HashMap::new(),
+            commander_conns: HashMap::new(),
             restart: false,
             update: Default::default(),
         })
@@ -464,7 +475,7 @@ const BUNDLED_TRAY_ICON: &str = "qrc:/qt/qml/Termigator/qml/assets/icons/termiga
 /// none: the building machine's path must not end up in the binary.
 #[cfg(debug_assertions)]
 fn source_root() -> Option<PathBuf> {
-    Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 #[cfg(not(debug_assertions))]
@@ -857,6 +868,10 @@ impl qobject::AppController {
         // New plain-text passwords are encrypted first. Without
         // the key in memory they stay out of the file and `seal_needed` makes the UI ask.
         let seal = self.with_state(|app| seal_pending(&mut app.cfg));
+        // Turned off: the footer's own connections end now, not with their sessions.
+        if !self.with_state(|app| window_bool(&app.cfg, "resource_footer", true)) {
+            termigator_core::remote::footer_shell::close_all();
+        }
         match self.with_state(|app| save_config(&app.paths, &app.cfg)) {
             Ok(()) => {
                 self.as_mut().config_changed();
@@ -967,6 +982,11 @@ impl qobject::AppController {
         crate::qml_variant::from_json(&json!({ "name": name, "color": color }))
     }
 
+    fn quick_entry(&self, text: &QString) -> QVariant {
+        let result = self.with_state(|app| quick_entry_json(&app.cfg, &text.to_string()));
+        crate::qml_variant::from_json(&result)
+    }
+
     fn quick_shared_names(&self, text: &QString) -> QStringList {
         match self.with_state(|app| quick_match(&app.cfg, &text.to_string())) {
             QuickMatch::Several(names) => string_list(&names),
@@ -1052,6 +1072,29 @@ fn save_config(paths: &Paths, cfg: &Value) -> Result<(), ConfigError> {
 
 fn string_list(items: &[String]) -> QStringList {
     items.iter().map(|s| QString::from(s.as_str())).collect()
+}
+
+/// A quick-connect target as a Files host entry (Commander's place picker): `{entry, label}`
+/// for a saved SSH entry or an unsaved `user@host[:port]`, else `{error}`.
+fn quick_entry_json(cfg: &Value, text: &str) -> serde_json::Value {
+    use termigator_core::config::model::{PROTOCOL_SSH, connection_protocol};
+    use termigator_core::hosttree::entry_label;
+
+    let (entry, label) = match crate::panes_qobj::quick_plan(cfg, text) {
+        crate::panes_qobj::Quick::Entry(entry) => {
+            if connection_protocol(&entry) != PROTOCOL_SSH {
+                return json!({ "error": "Files need an SSH host." });
+            }
+            let label = entry_label(&entry);
+            (entry, label)
+        }
+        crate::panes_qobj::Quick::Open { conn, .. } => {
+            let label = entry_label(&conn);
+            (conn, label)
+        }
+        crate::panes_qobj::Quick::Error(e) => return json!({ "error": e }),
+    };
+    json!({ "entry": entry.to_json(), "label": label })
 }
 
 /// A draft `{id: [keys]}` from the shortcuts dialog; a bad one is logged and counts as empty.

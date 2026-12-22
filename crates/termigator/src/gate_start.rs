@@ -258,7 +258,7 @@ fn gate_key(
 
 /// `env` without the secrets a start may carry ([`ssh::SECRET_ENV`]: `SSHPASS`
 /// for sshpass, the askpass token): what `ssh -G` and `ssh -O check` run with.
-fn probe_env(env: &BTreeMap<OsString, OsString>) -> BTreeMap<OsString, OsString> {
+pub(crate) fn probe_env(env: &BTreeMap<OsString, OsString>) -> BTreeMap<OsString, OsString> {
     env.iter()
         .filter(|(k, _)| {
             !ssh::SECRET_ENV
@@ -298,6 +298,7 @@ mod tests {
             gates: GateRegistry::new(Budgets::default()),
             plain_shell_lines: Vec::new(),
             transfer_queues: std::collections::HashMap::new(),
+            commander_conns: std::collections::HashMap::new(),
             restart: false,
             update: Default::default(),
         }

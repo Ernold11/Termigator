@@ -38,7 +38,7 @@
 #   protocol: rdp
 #   host: 192.168.1.20
 #   user: Administrator     # optional
-#   # password: "secret"    # passed as /p: (or omit to be prompted by the client)
+#   # password: "secret"    # passed to FreeRDP on stdin (or omit to be prompted by the client)
 #   # domain: WORKGROUP     # optional (/d:)
 #   port: 3389
 #   # resolution: 1920x1080 # /size: — omit for the client default

@@ -26,18 +26,34 @@ Window {
     readonly property int margin: Kirigami.Units.largeSpacing * 2
 
     // fn() -> "" or why the form cannot be stored; the window stays open with the text shown.
+    // null: a question about it is open, answered() follows.
     property var validate: null
     property string error: ""
+    property bool waiting: false
+    // A master password is set (the host keeps it current).
+    property bool vaultOn: false
 
     signal accepted
     signal testRequested
 
     function accept() {
-        error = validate ? (validate() || "") : "";
-        if (error !== "")
+        if (waiting)
+            return;
+        const reason = validate ? validate() : "";
+        waiting = reason === null;
+        error = reason || "";
+        if (waiting || error !== "")
             return;
         close();
         accepted();
+    }
+
+    // The question was answered: null = accept the form again, else why it stays open ("" = Cancel).
+    function answered(reason) {
+        waiting = false;
+        error = reason || "";
+        if (reason === null)
+            accept();
     }
 
     function reject() {

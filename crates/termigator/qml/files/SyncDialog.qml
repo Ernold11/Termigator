@@ -17,6 +17,8 @@ QQC2.Dialog {
     // `FilesCore.bindingJson()`: the host this dialog works on.
     required property string binding
     property string localDir: ""
+    // "upload" | "download" | "both": the direction the dialog starts with.
+    property string initialDirection: "upload"
     readonly property var info: JSON.parse(binding)
     // The plan: one row per action, `checked` is the tick.
     readonly property alias plan: plan
@@ -122,6 +124,10 @@ QQC2.Dialog {
         syncCore.bind(binding, filesPanel.files.transfersId);
         localPathField.text = localDir !== "" ? localDir : helper.homeDir();
         remotePathField.text = info.cwd;
+        if (initialDirection === "download")
+            directionCombo.currentIndex = 1;
+        else if (initialDirection === "both")
+            directionCombo.currentIndex = 2;
     }
 
     FilesHelper {

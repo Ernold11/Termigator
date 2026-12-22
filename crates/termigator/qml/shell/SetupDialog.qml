@@ -18,7 +18,8 @@ PrefWindow {
     // The main window (ShellWindow.qml).
     required property var shell
     readonly property bool firstRun: shell.controller.setupState() === "first"
-    // [{id, label, where}] (ImportBackend.localSources): nothing is read before Finish.
+    // [{id, label, where, found}] (ImportBackend.localSources): nothing is read before Finish;
+    // a program not found here cannot be ticked.
     readonly property var sources: JSON.parse(shell.importHost.backend.localSources())
     // The ids to import. Not ticked by default: hundreds of added hosts have no undo.
     property var picked: []
@@ -187,7 +188,7 @@ PrefWindow {
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: qsTr("Tick the programs whose sessions to add to Hosts. Only what you tick is read, on Finish; hosts you already have are skipped, passwords are not imported.")
+                text: qsTr("Tick the programs whose sessions to add to Hosts. Only what you tick is read, on Finish; hosts you already have are skipped, passwords are not imported. File → Import also takes an exported file.")
             }
             Repeater {
                 model: dlg.sources
@@ -205,13 +206,14 @@ PrefWindow {
 
                         objectName: "source-" + source.modelData.id
                         text: source.modelData.label
+                        enabled: source.modelData.found
                         checked: dlg.picked.includes(source.modelData.id)
                         onToggled: dlg.pick(source.modelData.id, checked)
                         Accessible.description: source.modelData.where
                     }
                     Note {
                         box: sourceBox
-                        text: source.modelData.where
+                        text: source.modelData.found ? source.modelData.where : qsTr("Not found on this computer")
                         elide: Text.ElideMiddle
                     }
                 }

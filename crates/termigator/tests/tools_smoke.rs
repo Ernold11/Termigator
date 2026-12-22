@@ -46,6 +46,7 @@ fn stub_ssh(dir: &Path, pids: &Path, args: &Path) {
         "#!/bin/sh\n\
          echo $$ > '{pids}'/$$\n\
          printf '%s\\n' \"$@\" > '{args}'/$$\n\
+         case \"$*\" in '-O check '*) echo 'Control socket connect(x): No such file or directory' >&2; exit 255;; esac\n\
          case \"$*\" in *fail:1*) echo 'Could not request local forwarding.' >&2; exit 255;; esac\n\
          exec sleep 60\n",
         pids = pids.display(),

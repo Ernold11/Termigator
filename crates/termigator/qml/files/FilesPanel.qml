@@ -3,11 +3,12 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import Termigator
 
 // The Files panel: a
-// remote file browser — toolbar, path bar, the listing (RemoteList.qml), an optional local pane
+// remote file browser — toolbar, path bar, the listing (FileSide.qml), an optional local pane
 // beside it (LocalPane.qml, WinSCP's Commander layout), the transfer queue (TransfersView.qml)
 // and a status line. The side panel (FilesSidePanel.qml) points it at the active SSH tab; a
 // Files tab (FilesHost.qml) is bound to one entry. The state is `session.files` (FilesCore:
@@ -25,6 +26,9 @@ FocusScope {
     property bool statusInFooter: false
     // A local shell is in front: only this machine's folder, no host (FilesSidePanel.qml).
     property bool localMode: false
+    // The terminal of this host is visible beside the panel (the side dock): its footer
+    // already shows the resource metrics, so the file footers stay hidden.
+    property bool hasVisibleTerminal: false
     // "Follow terminal folder" state lives in `files` (FilesCore) per terminal tab (R21):
     // `followOn` (the button's switch, off while paused) and `followPaused` (the tip). The
     // button, or a cd in the terminal to another folder, takes a pause back up.
@@ -39,26 +43,28 @@ FocusScope {
     // "Follow its folder" on the banner: FilesSidePanel types the hook into that shell.
     signal shellTrackingRequested
     readonly property string followPausedTip: qsTr("Following paused: you went to another folder here.\nClick to go back to the terminal's folder (a cd in the terminal does it too).")
-    readonly property alias list: remote
+    readonly property alias list: remoteSide.fileList
     readonly property alias followButton: followTool
     readonly property alias hiddenButton: hiddenButton
     readonly property alias twoPaneButton: twoPaneTool
-    readonly property alias pathField: pathField
+    readonly property alias pathField: remoteSide.pathField
     readonly property alias transfersView: transfersView
     readonly property alias localLoader: localPaneLoader
-    readonly property alias saveDialog: dialogs.saveFileDialog
-    readonly property alias messageBox: dialogs.box
-    readonly property alias askBox: dialogs.askDialog
-    readonly property alias prompt: dialogs.promptDialog
-    readonly property alias permissionsDialog: dialogs.permissionsDialog
-    readonly property alias bookmarkMenu: dialogs.bookmarkMenu
-    readonly property alias uploadMenu: dialogs.uploadMenu
+    readonly property alias dialogs: filesDialogs
+    readonly property alias saveDialog: filesDialogs.saveFileDialog
+    readonly property alias messageBox: filesDialogs.box
+    readonly property alias askBox: filesDialogs.askDialog
+    readonly property alias prompt: filesDialogs.promptDialog
+    readonly property alias permissionsDialog: filesDialogs.permissionsDialog
+    readonly property alias bookmarkMenu: filesDialogs.bookmarkMenu
+    readonly property alias uploadMenu: filesDialogs.uploadMenu
     readonly property var local: localPaneLoader.item
-    // The status line: the remote side's, or for a local shell this machine's folder (the remote
-    // side then only has its "open an SSH session" hint).
+    // The status line: the remote side's, or for a local shell this machine's folder (the local
+    // pane's FilesCore status, which already names "This computer"; the remote side then only
+    // has its "open an SSH session" hint).
     // Files as another user (experimental): files.asUser parsed, null without a switch command.
     readonly property var asUser: files.asUser ? JSON.parse(files.asUser) : null
-    readonly property string statusText: localMode && local ? qsTr("This computer · %1 — %2 shown").arg(local.path).arg(local.model.count) : files.status
+    readonly property string statusText: localMode && local ? local.status : files.status
     readonly property alias toolbar: toolbarFlow
 
     // The side dock and the window minimum width bind to it (ShellWindow.qml): the toolbar no
@@ -78,63 +84,20 @@ FocusScope {
         return helper.fileUrl(p);
     }
 
-    function copyText(text) { return dialogs.copyText(text); }
+    function copyText(text) { return filesDialogs.copyText(text); }
 
-    function inform(text) { return dialogs.inform(text); }
+    function inform(text) { return filesDialogs.inform(text); }
 
-    // A question: the `yesText` button runs `yes()`, the other one is Cancel.
-    function confirm(text, yesText, yes) {
-        askBox.mode = "yesno";
-        askBox.yesText = yesText;
-        askBox.onAnswer = answer => {
-            if (answer === "yes")
-                yes();
-        };
-        askBox.text = text;
-        askBox.open();
-    }
+    function confirm(text, yesText, yes) { return filesDialogs.confirm(text, yesText, yes); }
 
-    // Row numbers do not outlive a dialog: an upload that ends or the followed folder lists again
-    // under it. Returns a function that calls `act` with where these entries of `core` are by then;
-    // in another folder, or with one of them gone, it does nothing and says so.
-    function held(core, rows, act) {
-        const payload = core.dragPayload(rowsJson(rows));
-        const asked = JSON.parse(payload).entries.length;
-        return (...answer) => {
-            if (asked === 0)
-                return;
-            const now = JSON.parse(core.dropRows(payload));
-            if (now.error || now.rows.length !== asked)
-                inform(qsTr("The folder changed in the meantime. Nothing was done; please try again."));
-            else
-                act(now.rows, ...answer);
-        };
-    }
+    function held(core, rows, act) { return filesDialogs.held(core, rows, act); }
 
-    // The name-clash question: Overwrite (Yes), Skip (No), Cancel = do nothing. `go(skipClashes)`.
-    function resolveClashes(question, go) {
-        if (question === "") {
-            go(false);
-            return;
-        }
-        askBox.mode = "yesnocancel";
-        askBox.yesText = "";
-        askBox.buttonTexts = {
-            [MessageDialog.Yes]: qsTr("Overwrite"),
-            [MessageDialog.No]: qsTr("Skip")
-        };
-        askBox.onAnswer = answer => {
-            if (answer === "yes")
-                go(false);
-            else if (answer === "no")
-                go(true);
-        };
-        askBox.text = question;
-        askBox.open();
-    }
+    function resolveClashes(question, go) { return filesDialogs.resolveClashes(question, go); }
+
+    function fileMenu(c) { return filesDialogs.fileMenu(c); }
 
     function rowsJson(rows) {
-        return JSON.stringify(rows);
+        return remoteSide.actions.rowsJson(rows);
     }
 
     function twoPaneDir() {
@@ -143,15 +106,8 @@ FocusScope {
 
     // ---- columns, two panes
 
-    function applyColumns() {
-        const shown = JSON.parse(files.shownColumns());
-        remote.showPermissions = shown.includes("permissions");
-        remote.showOwner = shown.includes("owner");
-    }
-
     function setColumn(key, on) {
-        files.setColumn(key, on); // kept in launch.files_columns, saved with it
-        applyColumns();
+        return remoteSide.fileList.setColumn(key, on);
     }
 
     function setTwoPane(on) {
@@ -168,116 +124,85 @@ FocusScope {
             downloadEntry(row);
     }
 
+    function goTo(path) {
+        remoteSide.actions.goTo(path);
+    }
+
+    function goUp() {
+        remoteSide.actions.goUp();
+    }
+
     function downloadSelected() {
-        const rows = remote.entryRows();
+        const rows = remoteSide.fileList.entryRows();
         if (rows.length === 0) {
             inform(qsTr("Select remote files or folders first."));
             return;
         }
         if (twoPaneDir() !== "")
             downloadInto(rows, twoPaneDir()); // Straight into the local pane
-        else if (rows.length === 1 && !remote.info(rows[0]).isDir)
+        else if (rows.length === 1 && !remoteSide.fileList.info(rows[0]).isDir)
             downloadEntry(rows[0]);
         else
             downloadMany(rows);
     }
 
     function downloadEntry(row) {
-        if (!files.hasTarget)
-            return;
-        const name = remote.info(row).name;
-        saveDialog.row = row;
-        saveDialog.download = held(files, [row], (now, path) => files.downloadEntry(now[0], path));
-        saveDialog.title = qsTr("Download %1").arg(name);
-        saveDialog.currentFile = pathToUrl(helper.homeDir() + "/" + name);
-        saveDialog.open();
+        return remoteSide.actions.downloadEntry(row);
     }
 
-    // Several items and/or folders → pick a local folder; folders go recursively.
     function downloadMany(rows) {
-        if (!files.hasTarget || rows.length === 0)
-            return;
-        dialogs.folderDialog.download = held(files, rows, (now, dir) => downloadInto(now, dir));
-        dialogs.folderDialog.title = qsTr("Download %1 item(s) to folder").arg(rows.length);
-        dialogs.folderDialog.currentFolder = pathToUrl(helper.homeDir());
-        dialogs.folderDialog.mode = "download";
-        dialogs.folderDialog.open();
+        return remoteSide.actions.downloadMany(rows);
     }
 
     function downloadInto(rows, target) {
-        const json = rowsJson(rows);
-        resolveClashes(files.downloadClashes(json, target), held(files, rows, (now, skip) => files.downloadInto(rowsJson(now), target, skip)));
+        return remoteSide.actions.downloadInto(rows, target);
     }
 
     function uploadFiles() {
-        if (!files.hasTarget || files.cwd === "")
-            return;
-        dialogs.openDialog.open();
+        return remoteSide.actions.uploadFiles();
     }
 
     function uploadFolder() {
-        if (!files.hasTarget || files.cwd === "")
-            return;
-        dialogs.folderDialog.title = qsTr("Upload folder to remote host");
-        dialogs.folderDialog.currentFolder = pathToUrl(helper.homeDir());
-        dialogs.folderDialog.mode = "upload";
-        dialogs.folderDialog.open();
+        return remoteSide.actions.uploadFolder();
     }
 
     // Local files / folders into the folder of `row` (-1: the current one).
-    // An upload into another folder looked at it first; same question as for this one.
-    Connections {
-        target: filesRoot.files
-        function onUploadClashesFound(question) {
-            filesRoot.resolveClashes(question, skip => filesRoot.files.uploadChecked(skip));
-        }
-        // The server copy of an edited file changed since it was opened.
-        function onEditConflict(question, local) {
-            filesRoot.confirm(question, qsTr("Upload"), () => filesRoot.files.editOverwrite(local));
-        }
-    }
-
     function uploadPaths(paths, row) {
-        if (paths.length === 0)
-            return;
-        const json = JSON.stringify(paths);
-        const into = row >= 0 && remote.info(row).kind === "entry";
-        const go = into ? held(files, [row], (now, skip) => files.uploadPaths(json, now[0], skip)) : skip => files.uploadPaths(json, row, skip);
-        resolveClashes(files.uploadClashes(json, row), go);
+        return remoteSide.actions.uploadPaths(paths, row);
     }
 
-    // The name prompt of the local pane's menu (New folder, Rename).
-    function askText(title, label, text, done) {
-        prompt.ask(title, label, text, null, 0, done);
+    function droppedPaths(urls) {
+        return remoteSide.actions.droppedPaths(urls);
+    }
+
+    function dropUrls(urls, y) {
+        return remoteSide.actions.dropUrls(urls, y);
     }
 
     function mkdir() {
         if (localMode && local) {
-            local.makeFolder();
+            local.mkdir();
             return;
         }
-        if (!files.hasTarget || files.busy || files.cwd === "")
-            return;
-        prompt.ask(qsTr("New remote folder"), qsTr("Folder name:"), "", null, 0, text => files.mkdir(text));
+        return remoteSide.actions.mkdir();
     }
 
     function rename(row) {
-        if (!files.hasTarget || files.busy)
-            return;
-        const name = remote.info(row).name;
-        prompt.ask(qsTr("Rename"), qsTr("New name:"), name, null, 0, held(files, [row], (now, text) => files.rename(now[0], text)));
+        return remoteSide.actions.rename(row);
     }
 
     function renameSelected() {
         if (localMode && local) {
-            if (local.selection.length === 1)
-                local.renameEntry(local.selection[0]);
-            else
-                inform(qsTr("Select one local file or folder first."));
+            const row = local.currentRow;
+            if (row < 0 || row >= local.model || local.rowInfo(row).kind !== "entry") {
+                inform(qsTr("Select a local file or folder first."));
+                return;
+            }
+            local.rename(row);
             return;
         }
-        const row = remote.currentRow;
-        if (row < 0 || remote.info(row).kind !== "entry") {
+        const row = remoteSide.fileList.currentRow;
+        if (row < 0 || remoteSide.fileList.info(row).kind !== "entry") {
             inform(qsTr("Select a remote file or folder first."));
             return;
         }
@@ -285,21 +210,21 @@ FocusScope {
     }
 
     function deleteRows(rows) {
-        if (!files.hasTarget || files.busy || rows.length === 0)
+        if (rows.length === 0)
             return;
-        const json = rowsJson(rows);
-        confirm(files.deleteQuestion(json), qsTr("Delete"), held(files, rows, now => files.deleteRows(rowsJson(now))));
+        return remoteSide.actions.deleteRows(rows);
     }
 
     function deleteSelected() {
         if (localMode && local) {
-            if (local.selection.length > 0)
-                local.deleteEntries(local.selection.slice());
+            const rows = local.selection.filter(r => local.rowInfo(r).kind === "entry");
+            if (rows.length > 0)
+                local.deleteRows(rows);
             else
                 inform(qsTr("Select a local file or folder first."));
             return;
         }
-        const rows = remote.entryRows();
+        const rows = remoteSide.fileList.entryRows();
         if (rows.length === 0) {
             inform(qsTr("Select a remote file or folder first."));
             return;
@@ -308,48 +233,64 @@ FocusScope {
     }
 
     function permissions(rows) {
-        if (!files.hasTarget || files.busy || rows.length === 0)
-            return;
-        const json = rowsJson(rows);
-        const i = JSON.parse(files.permissionsInfo(json));
-        permissionsDialog.ask(i.what, i.mode, i.anyDir, held(files, rows, (now, mode, recursive) => files.chmod(rowsJson(now), mode, recursive)));
+        return remoteSide.actions.permissions(rows);
     }
 
-    // Remote rows dropped on the local pane — only if they still belong to the host and folder
-    // shown (never act on another host's listing).
     function downloadDropped(payload, target) {
-        const r = JSON.parse(files.dropRows(payload));
-        if (r.error) {
-            files.status = r.error;
-            return;
-        }
-        downloadInto(r.rows, target);
+        return remoteSide.actions.downloadDropped(payload, target);
     }
 
     // Compare / sync a local folder with the current remote one.
-    function synchronize(localDir) { return dialogs.synchronize(localDir); }
+    function synchronize(localDir) { return filesDialogs.synchronize(localDir); }
 
-    function fillBookmarks() {
-        while (bookmarkMenu.count > 0)
-            bookmarkMenu.takeItem(0).destroy();
-        const s = JSON.parse(files.bookmarkState());
-        const add = (text, fn, enabled) => {
-            bookmarkMenu.addItem(dialogs.menuItemRef.createObject(null, {
-                "text": text,
-                "run": fn,
-                "enabled": enabled
-            }));
+    function fillBookmarks() { return filesDialogs.fillBookmarks(m => filesRoot.goTo(m)); }
+
+    function menuEntries(row) {
+        if (!files.hasTarget)
+            return [];
+        const i = row >= 0 ? remoteSide.fileList.info(row) : {
+            "kind": "none"
         };
-        add(qsTr("Bookmark this folder"), () => files.addBookmark(), s.canAdd);
-        add(qsTr("Remove bookmark"), () => files.removeBookmark(), s.canRemove);
-        if (s.marks.length > 0)
-            bookmarkMenu.addItem(dialogs.separatorRef.createObject(null));
-        for (const m of s.marks)
-            add(m, () => files.navigate(m), true);
+        // Right-click inside a multi-selection acts on all of it.
+        const multi = i.kind === "entry" && remoteSide.fileList.selection.includes(row) ? remoteSide.fileList.entryRows() : [];
+        const rows = multi.length > 1 ? multi : [row];
+        return filesDialogs.fileMenu({
+            "kind": "files",
+            "local": false,
+            "hasTarget": files.hasTarget,
+            "row": row,
+            "info": i,
+            "multi": multi,
+            "fn": {
+                "files.go_up": () => filesRoot.goUp(),
+                "files.open": () => files.activate(row),
+                "files.open_with_default": () => files.activate(row),
+                "files.edit": () => files.editEntry(row),
+                "files.download": () => filesRoot.downloadEntry(row),
+                "files.download_many": () => filesRoot.downloadMany(rows),
+                "files.rename": () => filesRoot.rename(row),
+                "files.permissions": () => filesRoot.permissions(rows),
+                "files.delete": () => filesRoot.deleteRows(rows),
+                "files.copy_path": () => filesRoot.copyText(files.copyPath(row)),
+                "files.upload_files": () => filesRoot.uploadFiles(),
+                "files.upload_folder": () => filesRoot.uploadFolder(),
+                "files.mkdir": () => filesRoot.mkdir(),
+                "files.refresh": () => files.refresh()
+            }
+        });
+    }
+
+    // The host's saved password is sealed: ask for the master password, then list again.
+    function unlockVault() {
+        const area = filesRoot.shell ? filesRoot.shell.panesArea : null;
+        if (area && area.unlockVault)
+            area.unlockVault(() => filesRoot.files.refresh());
+        else
+            filesRoot.inform(qsTr("The saved password is locked. Enter the master password to continue."));
     }
 
     Component.onCompleted: {
-        applyColumns();
+        remoteSide.fileList.applyColumns();
         if (!files || !session)
             return;
         const on = files.twoPane(session.twoPaneKey);
@@ -360,6 +301,21 @@ FocusScope {
 
     // Initial properties arrive after `visible` may already have changed (lazy creation).
     onVisibleChanged: if (files) files.setActive(visible)
+
+    // Focus given to the panel (the pane's focusCurrent after a tab switch or window
+    // activation) goes on to the active side's list, unless a field or another item inside the
+    // panel already has it.
+    onActiveFocusChanged: {
+        if (!activeFocus)
+            return;
+        const w = Window.window;
+        const item = w ? w.activeFocusItem : null;
+        if (item !== null && item !== filesRoot)
+            return;
+        const target = localMode ? (local ? local.list : null) : remoteSide.fileList.list;
+        if (target && !target.activeFocus)
+            target.forceActiveFocus();
+    }
 
     FilesHelper {
         id: helper
@@ -434,7 +390,7 @@ FocusScope {
                 objectName: "toolUpload"
                 remoteOnly: true
                 icon.name: "cloud-upload"
-                tip: qsTr("Upload files into the current directory (press and hold: upload a folder)")
+                tip: qsTr("Upload files into the current folder (press and hold: upload a folder)")
                 onClicked: filesRoot.uploadFiles()
                 // Click = upload files; press-and-hold opens the menu.
                 onPressAndHold: uploadMenu.popup(uploadButton, 0, uploadButton.height)
@@ -571,9 +527,10 @@ FocusScope {
                     startDir: filesRoot.files.localDir()
                     files: filesRoot.files
                     standalone: filesRoot.localMode
+                    hasVisibleTerminal: filesRoot.hasVisibleTerminal
                     showHidden: !filesRoot.localMode || hiddenButton.checked
                     host: filesRoot
-                    onWidthsStored: remote.loadWidths()
+                    onWidthsStored: remoteSide.fileList.loadWidths()
                     onUploadRequested: paths => filesRoot.uploadPaths(paths, -1)
                     onRemoteDropped: (payload, target) => filesRoot.downloadDropped(payload, target)
                     onDirChanged: path => filesRoot.files.setLocalDir(path)
@@ -585,61 +542,57 @@ FocusScope {
                 }
             }
 
-            ColumnLayout {
+            FileSide {
+                id: remoteSide
+
                 visible: !filesRoot.localMode
                 QQC2.SplitView.fillWidth: true
                 QQC2.SplitView.minimumWidth: 40
-                spacing: 6
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
+                panel: filesRoot
+                core: filesRoot.files
+                dialogs: filesDialogs
+                side: "remote"
+                localTarget: false
+                hasVisibleTerminal: filesRoot.hasVisibleTerminal
 
-                    Tool {
-                        objectName: "navUp"
-                        icon.name: "go-up"
-                        tip: qsTr("Parent directory")
-                        onClicked: filesRoot.files.goUp()
-                    }
-                    Tool {
-                        objectName: "navHome"
-                        icon.name: "go-home"
-                        tip: qsTr("Home directory")
-                        onClicked: filesRoot.files.navigate(".")
-                    }
-                    QQC2.TextField {
-                        id: pathField
-
-                        objectName: "remotePath"
-                        Layout.fillWidth: true
-                        placeholderText: qsTr("Remote path…")
-                        placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
-                        text: filesRoot.files.cwd
-                        onAccepted: filesRoot.files.navigate(text.trim() || ".")
-                    }
-                    Tool {
-                        id: bookmarkButton
-
-                        objectName: "navBookmarks"
-                        icon.name: "bookmarks"
-                        tip: qsTr("Bookmarked folders on this host")
-                        onClicked: {
-                            filesRoot.fillBookmarks();
-                            bookmarkMenu.popup(bookmarkButton, 0, bookmarkButton.height);
-                        }
-                    }
+                upName: "navUp"
+                homeName: "navHome"
+                pathName: "remotePath"
+                bookmarksName: "navBookmarks"
+                cwd: filesRoot.files.cwd
+                placeholder: qsTr("Remote path…")
+                bookmarksTip: qsTr("Bookmarked folders on this host")
+                goUp: () => filesRoot.goUp()
+                goHome: () => filesRoot.goTo(".")
+                goTo: text => filesRoot.goTo(text.trim())
+                bookmarks: () => {
+                    filesRoot.fillBookmarks();
+                    filesRoot.bookmarkMenu.popup(remoteSide.bookmarkButton, 0, remoteSide.bookmarkButton.height);
                 }
 
-                RemoteList {
-                    id: remote
+                bannerName: "filesVaultBanner"
+                vaultTextName: "filesVaultText"
+                unlockButtonName: "filesUnlockButton"
+                bannerVisible: !filesRoot.localMode && filesRoot.files.vaultLocked
+                unlock: () => filesRoot.unlockVault()
 
-                    onWidthsStored: if (filesRoot.local)
-                        filesRoot.local.loadWidths()
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    panel: filesRoot
-                    files: filesRoot.files
-                }
+                accessibleName: qsTr("Remote files")
+                emptyText: qsTr("Open an SSH session — its files will show up here.")
+                menu: row => filesRoot.menuEntries(row)
+                dragMime: rows => ({
+                        [remoteSide.remoteMime]: filesRoot.files.dragPayload(JSON.stringify(rows))
+                    })
+                acceptsDrop: drag => drag.hasUrls && filesRoot.files.hasTarget && filesRoot.files.cwd !== "" && filesRoot.droppedPaths(drag.urls).length > 0
+                dropped: (drop, y) => filesRoot.dropUrls(drop.urls, y)
+                keepSelection: false
+                optionalColumns: true
+                onWidthsStored: if (filesRoot.local)
+                    filesRoot.local.loadWidths()
+
+                buttonName: ""
+                passwordVisible: false
+                askPassword: () => filesRoot.askPassword()
             }
         }
 
@@ -670,25 +623,20 @@ FocusScope {
         // The password was typed in the terminal and is not saved: ask for it here (kept in memory
         // for this session). Meanwhile the panel retries, since the terminal's own login usually
         // makes a connection Files can share within moments (not on Windows: no shared connection).
-        RowLayout {
-            Layout.fillWidth: true
+        // Kept outside the remote column so a local shell in front still offers it.
+        PasswordRow {
+            buttonName: "filesPasswordButton"
             visible: filesRoot.files.authRequired
-
-            QQC2.Button {
-                objectName: "filesPasswordButton"
-                text: qsTr("Enter password…")
-                icon.name: "dialog-password"
-                onClicked: filesRoot.askPassword()
-            }
+            askPassword: () => filesRoot.askPassword()
         }
     }
 
     property int authRetries: 0
 
-    function askPassword() { return dialogs.askPassword(); }
+    function askPassword() { return filesDialogs.askPassword(); }
 
     FilesDialogs {
-        id: dialogs
+        id: filesDialogs
         panel: filesRoot
     }
 }

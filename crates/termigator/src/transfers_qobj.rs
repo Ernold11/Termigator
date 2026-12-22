@@ -79,6 +79,31 @@ pub mod qobject {
         #[qinvokable]
         fn register_queue(self: Pin<&mut TransfersCore>, name: &QString);
 
+        /// Queues a copy (`move_them`: a move) of the paths `sources_json` into the folder
+        /// `target` on this computer. `existing`: "overwrite" or "skip"; with "" nothing is
+        /// queued when names exist there, and they come back as a JSON array to ask about
+        /// (otherwise "").
+        #[qinvokable]
+        fn copy_on_computer(
+            self: Pin<&mut TransfersCore>,
+            sources_json: &QString,
+            target: &QString,
+            move_them: bool,
+            existing: &QString,
+            owner: &QString,
+        ) -> QString;
+
+        /// Queues copying one local path into `folder` under `new_name` (Commander
+        /// Shift+F5); an existing target is refused, never replaced.
+        #[qinvokable]
+        fn copy_on_computer_as(
+            self: Pin<&mut TransfersCore>,
+            source: &QString,
+            folder: &QString,
+            new_name: &QString,
+            owner: &QString,
+        );
+
         /// Drains the running jobs' events (a timer calls it while `busy`).
         #[qinvokable]
         fn poll(self: Pin<&mut TransfersCore>);

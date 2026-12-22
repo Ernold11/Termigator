@@ -22,11 +22,14 @@ import "keys.js" as KeyNames
 //   openInner                    fn(inner, title, mode, extraEnvJson): a command (_open_inner;
 //                                extraEnvJson "" or a JSON object of strings)
 //   newLocalShell                fn(shellPath): "" = the default shell (_new_local_shell)
+//   newLocalShellAt              fn(shellPath, cwd): the local shell starting in folder `cwd`
 //   openFilesTab                 Files sets: fn(entryJson) the Files panel for an entry (_open_files_tab)
+//   openCommanderTab             Files sets: fn(entryJson?) a Commander tab (two columns, one
+//                                transfer queue); with an entry the right side starts at that host
 //   scpTransfer                  Files sets, sidebar calls: fn(entryJson, upload) the host menu's one-shot scp
 //   panesArea                    the loaded panesComponent (PanesArea): Files follows its activeTab
 //   sideTabBar / filesHost       the side dock's tab bar (Files switches Hosts / Files) and the FilesHost
-//   openEditor                   editors set, sidebar calls: fn(kind, entryJson, defaultGroup, onAccepted)
+//   openEditor                   editors set, sidebar calls: fn(kind, entryJson, defaultGroup, onAccepted, storedJson)
 //                                kind: ssh|rdp|vnc|telnet|serial|favorite; entryJson: the entry
 //                                (Value::to_json) or "" for a new one; onAccepted(dataJson) after
 //                                OK — the sidebar validates, stores and persists
@@ -77,7 +80,7 @@ QQC2.ApplicationWindow {
             shell: root
         }
     }
-    // The Files side tab (qml/files); FilesHost sets openFilesTab / scpTransfer.
+    // The Files side tab (qml/files); FilesHost sets openFilesTab / openCommanderTab / scpTransfer.
     property Component filesPanel: FilesSidePanel {
         shell: root
     }
@@ -90,7 +93,10 @@ QQC2.ApplicationWindow {
     property var openUrl: url => Qt.openUrlExternally(url) // the smoke check replaces it (no xdg-open)
     property var openInner: null
     property var newLocalShell: null
+    property var newLocalShellAt: null
     property var openFilesTab: null
+    property var openCommanderTab: null
+    property var commanderQuestion: null
     property var scpTransfer: null
     property var openEditor: null
     property var openBulkEdit: null
@@ -112,12 +118,54 @@ QQC2.ApplicationWindow {
     // menu open, as Windows applications do; the bar hides again once its menus are closed.
     property bool menubarPeek: false
     property bool sidebarVisible: true
+    // A tab with its own side-panel state (a Commander tab: hidden when it opens) is a key here,
+    // tabId → visible; the other tabs share sharedSidebarVisible. sidebarTab: whose state shows now.
+    property var tabSidebar: ({})
+    property bool sharedSidebarVisible: true
+    property string sidebarTab: ""
+    onSidebarVisibleChanged: {
+        if (sidebarTab !== "")
+            tabSidebar[sidebarTab] = sidebarVisible;
+        else
+            sharedSidebarVisible = sidebarVisible;
+    }
+    function syncSidebar() {
+        const t = panesArea ? panesArea.activeTab : null;
+        const id = t && tabSidebar[String(t.tabId)] !== undefined ? String(t.tabId) : "";
+        if (id === sidebarTab)
+            return;
+        sidebarTab = id; // first, so the change below is stored where it belongs
+        sidebarVisible = id !== "" ? tabSidebar[id] : sharedSidebarVisible;
+    }
+    function ownSidebar(tab, visible) {
+        tabSidebar[String(tab.tabId)] = visible;
+        syncSidebar();
+    }
+    function dropSidebar(tab) {
+        const id = String(tab.tabId);
+        delete tabSidebar[id];
+        if (sidebarTab === id) {
+            sidebarTab = "";
+            sidebarVisible = sharedSidebarVisible;
+        }
+        syncSidebar();
+    }
+    Connections {
+        target: root.panesArea
+
+        function onActiveTabChanged() {
+            root.syncSidebar();
+        }
+    }
     // window.sidebar_side: the side dock right of the terminals, re-read after every save.
     property bool sidebarRight: appController.sidebarOnRight()
     onSidebarRightChanged: split.placeSide()
     // window.sidebar_keep_tab: sessions never switch the dock between Hosts and Files
     // (FilesSidePanel); re-read after every save.
     property bool sidebarKeepTab: appController.windowBool("sidebar_keep_tab", false)
+    // window.commander_experimental: show "Open in Commander"; the toolbar button and File → New
+    // Commander Tab are always there and ask first. Re-read after every save.
+    property bool commanderOn: appController.windowBool("commander_experimental", false)
     // termigator_core::terminal_background, re-read after every save. While the terminals are
     // see-through the window is transparent: everything else paints its own background.
     property var terminalBackground: appController.terminalBackground()
@@ -276,6 +324,7 @@ QQC2.ApplicationWindow {
         menuButtonShown: !menuBar.visible
         shellActions: appActions
         controller: appController
+        commanderOn: root.commanderOn
         quickConnectHandler: root.quickConnectHandler
         onQuickConnectFailed: message => root.notify(message)
     }

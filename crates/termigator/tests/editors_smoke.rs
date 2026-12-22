@@ -9,7 +9,7 @@ use termigator as _;
 #[test]
 fn connection_editors_work_offscreen() {
     // probe_timeout 1: the probe that answers after its dialog is closed is quick.
-    let config = "window:\n  width: 800\nlaunch:\n  probe_timeout: 1\ncredentials:\n- {name: ops, user: root, password: x}\n\
+    let config = "window:\n  width: 800\n  plain_passwords_ok: true\nlaunch:\n  probe_timeout: 1\ncredentials:\n- {name: ops, user: root, password: x}\n\
                   connections:\n- {label: bastion, host: b, user: u}\n";
     // The jump host key the SSH editor shows: one with a passphrase (EditorsSmoke.qml finds it
     // next to its own directory, termigator-u5-editors).

@@ -28,6 +28,8 @@ mod qml_variant;
 #[cfg(test)]
 mod qml_contract;
 mod rdp_windows;
+#[cfg(windows)]
+mod resources_windows;
 mod shell_qobj;
 mod sidebar_qobj;
 mod terminal_host_qobj;

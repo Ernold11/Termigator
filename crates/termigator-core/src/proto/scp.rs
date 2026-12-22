@@ -74,6 +74,17 @@ pub fn build_scp_command_with(
     upload: bool,
     env: &Env,
 ) -> Result<String, String> {
+    build_scp_command_impl(conn, local_path, remote_path, upload, env, true)
+}
+
+fn build_scp_command_impl(
+    conn: &Value,
+    local_path: &str,
+    remote_path: &str,
+    upload: bool,
+    env: &Env,
+    require_local: bool,
+) -> Result<String, String> {
     let host = strip_space(&text(conn.get("host"))).to_owned();
     let user = strip_space(&text(conn.get("user"))).to_owned();
     if host.is_empty() || user.is_empty() {
@@ -97,7 +108,7 @@ pub fn build_scp_command_with(
     if remote.starts_with('-') {
         return Err("Remote path must not start with '-'.".to_owned());
     }
-    if upload && !Path::new(&local).exists() {
+    if require_local && upload && !Path::new(&local).exists() {
         return Err(format!("Local file not found: {}", quote_repr(&local)));
     }
 
@@ -243,7 +254,35 @@ pub fn scp_argv_with(
     t: &ScpTransfer,
     env: &Env,
 ) -> Result<Vec<String>, String> {
-    let line = build_scp_command_with(conn, t.local_path, t.remote_path, t.upload, env)?;
+    scp_argv_with_impl(conn, launch, t, env, true)
+}
+
+/// The upload leg of a host-to-host relay: the file or folder is downloaded into the relay
+/// folder first, so the local path does not exist yet and its folder flag comes from
+/// `t.recursive` (with `-r` added below) instead of the file system.
+pub fn relay_upload_argv(
+    conn: &Value,
+    launch: &Value,
+    t: &ScpTransfer,
+) -> Result<Vec<String>, String> {
+    scp_argv_with_impl(conn, launch, t, &Env::system(), false)
+}
+
+fn scp_argv_with_impl(
+    conn: &Value,
+    launch: &Value,
+    t: &ScpTransfer,
+    env: &Env,
+    require_local: bool,
+) -> Result<Vec<String>, String> {
+    let line = build_scp_command_impl(
+        conn,
+        t.local_path,
+        t.remote_path,
+        t.upload,
+        env,
+        require_local,
+    )?;
     const SHAPE: &str = "Unexpected scp command shape.";
     let mut argv = split(&line).map_err(|_| SHAPE.to_owned())?;
 

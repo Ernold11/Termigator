@@ -9,8 +9,9 @@ use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QStri
 use termigator_core::config::doc::Value;
 use termigator_core::credentials::apply_credential;
 use termigator_core::remote::files::RowContent;
+use termigator_core::window::window_bool;
 
-use super::helpers::{ROLES, USER_ROLE, credentials, qs};
+use super::helpers::{ROLES, USER_ROLE, credentials, int_list, qs};
 use super::qobject;
 
 impl qobject::FilesCore {
@@ -76,6 +77,7 @@ impl qobject::FilesCore {
 impl qobject::FilesCore {
     pub(super) fn set_target(mut self: Pin<&mut Self>, entry_json: &QString, label: &QString) {
         self.as_mut().set_terminal_user(QString::default()); // another tab: probe it afresh
+        self.as_mut().set_vault_locked(false);
         let text = entry_json.to_string();
         let parsed = crate::qml_json::value("set_target", &text)
             .map(|j| Value::from_json(&j))
@@ -92,6 +94,37 @@ impl qobject::FilesCore {
             .with_service_store(|svc, store, ctx| {
                 svc.set_target(store, conn.as_ref(), &label, active, ctx)
             });
+        self.as_mut().apply(fx);
+        self.as_mut().rust_mut().publish_commander_conn();
+    }
+
+    pub(super) fn set_local_target(mut self: Pin<&mut Self>, start: &QString, label: &QString) {
+        self.as_mut().set_terminal_user(QString::default());
+        self.as_mut().set_vault_locked(false);
+        let (start, label) = (start.to_string(), label.to_string());
+        let active = self.active;
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.set_local_target(ctx, start.as_bytes(), &label, active));
+        self.as_mut().apply(fx);
+        self.as_mut().rust_mut().publish_commander_conn();
+    }
+
+    pub(super) fn set_up_row(mut self: Pin<&mut Self>, on: bool) {
+        let fx = self.as_mut().rust_mut().service.set_up_row(on);
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn carried_rows(&self, rows_json: &QString) -> QString {
+        let rows = self
+            .service
+            .carried_rows(&int_list("carried_rows", rows_json));
+        qs(&serde_json::json!(rows).to_string())
+    }
+
+    pub(super) fn folder_changed(mut self: Pin<&mut Self>) {
+        let fx = self.as_mut().rust_mut().service.folder_changed();
         self.as_mut().apply(fx);
     }
 
@@ -114,6 +147,42 @@ impl qobject::FilesCore {
         self.as_mut().apply(fx);
     }
 
+    pub(super) fn refresh_free_space(mut self: Pin<&mut Self>) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.refresh_free_space(ctx));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn refresh_resource_stats(mut self: Pin<&mut Self>) {
+        let on = self.with_state(|app| window_bool(&app.cfg, "resource_footer", true));
+        self.as_mut().rust_mut().service.set_resources_enabled(on);
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.refresh_resources(ctx));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn list_names(mut self: Pin<&mut Self>, request: i32, dir: &QString) {
+        let dir = dir.to_string();
+        let req = u64::try_from(request).unwrap_or(0);
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.list_names(ctx, req, dir.as_bytes()));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn request_dir_size(mut self: Pin<&mut Self>, row: i32) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.request_dir_size(ctx, row));
+        self.as_mut().apply(fx);
+    }
+
     pub(super) fn submit_password(mut self: Pin<&mut Self>, password: &QString) {
         let password = password.to_string();
         let fx = self
@@ -121,6 +190,7 @@ impl qobject::FilesCore {
             .rust_mut()
             .with_service_store(|svc, store, ctx| svc.submit_password(store, &password, ctx));
         self.as_mut().apply(fx);
+        self.as_mut().rust_mut().publish_commander_conn();
     }
 
     pub(super) fn navigate(mut self: Pin<&mut Self>, path: &QString) {

@@ -93,7 +93,8 @@ pub mod qobject {
         /// Starts the process on a pty and hands it to the `ExternalSession` whose `sessionId`
         /// is `request.session_id`. `request` (JSON): `session_id`, `inner`, `env` (object of
         /// strings), `conn` (the entry or null), `title`, `attempt` (auto-reconnect attempts so
-        /// far), `carry_log` (a running log to keep appending to, or ""), `cols`, `rows`.
+        /// far), `carry_log` (a running log to keep appending to, or ""), `cols`, `rows`,
+        /// `cwd` (the tab's working folder; "" = home).
         /// Returns "" (started, or parked at the ControlMaster gate — the start continues
         /// through `gate_released` and reports a later failure on `startFailed`) or the error
         /// to show (a critical message box).
@@ -258,6 +259,11 @@ pub struct TerminalCoreRust {
     inner: String,
     shell_pid: u32,
     output_count: i32,
+    /// The machine the session connects to, until its login is proven: then `footer_hold` lets
+    /// the resource footer connect there too, for as long as the session runs
+    /// ([`termigator_core::remote::footer_shell`]).
+    footer_machine: Option<String>,
+    footer_hold: Option<termigator_core::remote::footer_shell::Hold>,
     /// The handed-over application state ([`crate::inject::Injected`], injected in
     /// `initialize`): the config every launch, log and terminal look reads, borrowed for one
     /// call at a time, and the one Supervisor of this app instance. Every terminal process is
@@ -299,6 +305,8 @@ impl Default for TerminalCoreRust {
             inner: String::new(),
             shell_pid: 0,
             output_count: 0,
+            footer_machine: None,
+            footer_hold: None,
             deps: Injected::default(),
             attempt: None,
             parked: None,

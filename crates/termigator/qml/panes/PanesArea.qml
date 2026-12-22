@@ -383,6 +383,7 @@ FocusScope {
     function openConnection(entryJson) { return paneOpen.openConnection(entryJson); }
     function quickConnect(text) { return paneOpen.quickConnect(text); }
     function newLocalShell(shellPath) { return paneOpen.newLocalShell(shellPath); }
+    function newLocalShellAt(shellPath, cwd) { return paneOpen.newLocalShellAt(shellPath, cwd); }
     function newShellIn(windowId) { return paneOpen.newShellIn(windowId); }
 
     // ---- menus (tab bar context menu, detached window tab menu)
@@ -632,6 +633,7 @@ FocusScope {
         shell.quickConnectHandler = text => area.quickConnect(text);
         shell.openInner = (inner, title, mode, env) => area.openInner(inner, title, mode, env);
         shell.newLocalShell = path => area.newLocalShell(path);
+        shell.newLocalShellAt = (path, cwd) => area.newLocalShellAt(path, cwd);
         shell.liveSessions = Qt.binding(() => area.liveCount);
         // The window title names the active pane's current tab.
         shell.title = Qt.binding(() => {

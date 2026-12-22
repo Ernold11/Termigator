@@ -317,6 +317,7 @@ fn plain_state() -> AppState {
         gates: crate::app::gates::GateRegistry::new(crate::app::cm_gate::Budgets::default()),
         plain_shell_lines: Vec::new(),
         transfer_queues: std::collections::HashMap::new(),
+        commander_conns: std::collections::HashMap::new(),
         restart: false,
         update: Default::default(),
     }

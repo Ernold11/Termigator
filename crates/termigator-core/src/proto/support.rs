@@ -14,12 +14,27 @@ use crate::proto::vnc_viewer::{DetectEnv, Os, detect_vnc_viewers, no_vnc_viewer_
 /// as found); `which`: is a program on PATH. Linux opens every kind (a missing client is reported
 /// when connecting, as before).
 pub fn kind_unavailable(kind: &str, windows: bool, launch: &Value, which: Which) -> Option<String> {
+    kind_unavailable_in(kind, windows, launch, which, system_program_files)
+}
+
+/// [`kind_unavailable`] with the Program Files folders given (tests use none: the machine's own
+/// installs must not decide the result).
+fn kind_unavailable_in(
+    kind: &str,
+    windows: bool,
+    launch: &Value,
+    which: Which,
+    program_files: fn() -> Vec<std::path::PathBuf>,
+) -> Option<String> {
     if !windows {
         return None;
     }
     match kind {
         "serial" => Some("Serial connections are not supported on Windows yet.".to_owned()),
-        "vnc" if text_stripped(launch.get("vnc_client")).is_empty() && !windows_viewer(which) => {
+        "vnc"
+            if text_stripped(launch.get("vnc_client")).is_empty()
+                && !windows_viewer(which, program_files()) =>
+        {
             Some(no_vnc_viewer_message(Os::Windows, None))
         }
         "telnet" if crate::proto::telnet::telnet_client_argv(which).is_none() => Some(
@@ -33,14 +48,18 @@ pub fn kind_unavailable(kind: &str, windows: bool, launch: &Value, which: Which)
 /// No FreeRDP client on PATH (Linux, macOS).
 pub const NO_RDP_CLIENT: &str = "No FreeRDP client found: install FreeRDP \
      (e.g. sudo apt install freerdp3-x11) or choose the program in Settings → Connections.";
-/// Whether Windows has a VNC viewer: `which` for PATH, the install folders for the rest (never run).
-fn windows_viewer(which: Which) -> bool {
-    let program_files: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"]
+/// `%ProgramFiles%` and `%ProgramFiles(x86)%` (none off Windows).
+fn system_program_files() -> Vec<std::path::PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)"]
         .iter()
         .filter(|_| cfg!(windows))
         .filter_map(|k| crate::platform::env_var_os(k))
         .map(Into::into)
-        .collect();
+        .collect()
+}
+
+/// Whether Windows has a VNC viewer: `which` for PATH, the install folders for the rest (never run).
+fn windows_viewer(which: Which, program_files: Vec<std::path::PathBuf>) -> bool {
     let env = DetectEnv {
         os: Os::Windows,
         which: &|n: &str| which(n).then(|| n.into()),
@@ -131,12 +150,13 @@ mod tests {
     #[test]
     fn windows_greys_serial_and_missing_clients() {
         let none = |_: &str| false;
+        // No install folders: a viewer installed on this machine must not change the result (R16).
+        let kind_unavailable = |k: &str, w: bool, l: &Value, which: Which| {
+            kind_unavailable_in(k, w, l, which, Vec::new)
+        };
         assert!(kind_unavailable("serial", true, &Value::Null, &none).is_some());
-        // On Windows the install folders are searched too, so a viewer installed there counts.
-        if !windows_viewer(&none) {
-            let vnc = kind_unavailable("vnc", true, &Value::Null, &none).expect("vnc");
-            assert!(vnc.contains("https://tigervnc.org/"), "{vnc}");
-        }
+        let vnc = kind_unavailable("vnc", true, &Value::Null, &none).expect("vnc");
+        assert!(vnc.contains("https://tigervnc.org/"), "{vnc}");
         assert!(kind_unavailable("telnet", true, &Value::Null, &none).is_some());
         for kind in ["ssh", "rdp", "favorite"] {
             assert_eq!(

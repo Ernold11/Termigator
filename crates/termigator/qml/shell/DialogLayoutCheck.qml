@@ -388,6 +388,15 @@ Item {
                 open: () => vault.openChoice("Choose", "Which one?", ["first", "second"], shell)
             },
             {
+                name: "PlainPassword",
+                open: () => {
+                    vault.resolvePassword({
+                        state: "ask"
+                    }, shell, () => {});
+                    return vault.lastPlain;
+                }
+            },
+            {
                 name: "Ssh",
                 open: editor("ssh")
             },

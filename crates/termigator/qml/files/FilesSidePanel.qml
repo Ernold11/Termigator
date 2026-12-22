@@ -13,6 +13,9 @@ Item {
     readonly property var host: shell.filesHost
     readonly property var area: shell.panesArea
     readonly property var tab: area ? area.activeTab : null
+    // The side dock sits beside the active tab: an SSH terminal or local shell shows the same
+    // metrics in its own footer.
+    readonly property bool terminalVisible: tab !== null && (host.connOf(tab) !== null || isLocalShell(tab))
     property var panel: null
     property var session: null
     // The side dock's minimum width (ShellWindow.qml): the panel's toolbar must fit on one row.
@@ -30,6 +33,7 @@ Item {
             "files": session.files,
             "transfers": session.transfers
         });
+        panel.hasVisibleTerminal = Qt.binding(() => side.terminalVisible);
         panel.anchors.fill = side;
     }
 

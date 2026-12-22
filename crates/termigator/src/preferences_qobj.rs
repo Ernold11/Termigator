@@ -343,6 +343,10 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         "sidebar_keep_tab",
         json!(flag_of(w, "sidebar_keep_tab", false)),
     );
+    put(
+        "commander_experimental",
+        json!(flag_of(w, "commander_experimental", false)),
+    );
     put("ui_theme", json!(configured_ui_theme(cfg)));
     put("accent_color", json!(configured_accent(cfg)));
     put(
@@ -471,6 +475,10 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         json!(flag_of(w, "environment_frame", false)),
     );
     put(
+        "resource_footer",
+        json!(flag_of(w, "resource_footer", true)),
+    );
+    put(
         "environment_badge",
         json!(flag_of(w, "environment_badge", true)),
     );
@@ -584,6 +592,7 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         "tray_icon",
         "show_recent",
         "sidebar_keep_tab",
+        "commander_experimental",
         hosttree::REMEMBER_FOLDERS_KEY,
         "host_list_detailed",
         "confirm_close",
@@ -595,6 +604,7 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         "session_restore",
         "environment_frame",
         "environment_badge",
+        "resource_footer",
     ] {
         win(name, Value::Bool(flag(name)));
     }

@@ -6,13 +6,18 @@ import org.kde.kirigami as Kirigami
 // Tools → Credentials…: named logins shared by many
 // entries. Edits a working copy of `creds` (VaultBackend.credentialsJson); after accepted()
 // `credentials()` and `renames()` give the result. `_orig` is the name a credential had when the
-// dialog opened (rename tracking). An encrypted password is never put in the field.
+// dialog opened (rename tracking), `_sealed` its encrypted password. An encrypted password is never put in the field.
 VaultDialog {
     id: dlg
 
     property var creds: []
     property var items: []
     property bool loading: false
+    // A question about a password is open.
+    property bool waiting: false
+    // The list to store (JSON), once the dialog is accepted.
+    property string checked: ""
+    property bool vaultOn: !JSON.parse(host.backend.statusJson()).canSet
     readonly property alias list: list
     readonly property alias names: names
     readonly property alias nameField: nameField
@@ -28,6 +33,7 @@ VaultDialog {
         return items.map(c => {
             const out = Object.assign({}, c);
             delete out._orig;
+            delete out._sealed;
             return out;
         });
     }
@@ -40,6 +46,29 @@ VaultDialog {
                 out[c._orig] = c.name;
         }
         return out;
+    }
+
+    // False while a password still needs an answer (VaultHost.resolvePassword): OK is repeated
+    // once it is there, Cancel keeps the dialog open.
+    function passwordsReady() {
+        if (waiting)
+            return false;
+        const check = JSON.parse(host.backend.checkCredentials(JSON.stringify(credentials()), JSON.stringify(renames())));
+        checked = check.data;
+        if (check.state === "ready")
+            return true;
+        waiting = true;
+        host.resolvePassword(check, dlg, reason => {
+            if (!dlg || !dlg.visible)
+                return;
+            waiting = false;
+            vaultOn = !JSON.parse(host.backend.statusJson()).canSet;
+            if (reason === null)
+                accept();
+            else if (reason !== "")
+                host.message(qsTr("Credentials"), reason, dlg);
+        });
+        return false;
     }
 
     function syncEnabled() {
@@ -59,11 +88,11 @@ VaultDialog {
         nameField.text = c.name;
         userField.text = c.user || "";
         domainField.text = c.domain || "";
-        const pw = c.password;
-        const sealed = pw !== undefined && host.backend.isSealed(String(pw));
-        passwordField.text = sealed ? "" : String(pw || "");
+        const pw = String(c.password || "");
+        const sealed = c._sealed !== "";
+        passwordField.text = pw === c._sealed ? "" : pw;
         passwordField.placeholderText = sealed ? qsTr("saved (encrypted) — leave empty to keep") : "";
-        forgetBox.checked = false;
+        forgetBox.checked = sealed && pw === "";
         forgetBox.visible = sealed;
         const n = host.backend.credentialUsage(c._orig);
         used.text = qsTr("Used by %1 entr%2.").arg(n).arg(n === 1 ? "y" : "ies");
@@ -83,11 +112,12 @@ VaultDialog {
         else
             delete c.domain;
         const typed = passwordField.text;
-        const hasSealed = c.password !== undefined && host.backend.isSealed(String(c.password));
         if (typed)
             c.password = typed;
-        else if (!hasSealed || forgetBox.checked)
-            delete c.password; // else the encrypted one stays
+        else if (c._sealed && !forgetBox.checked)
+            c.password = c._sealed; // empty keeps the encrypted one, also after typing
+        else
+            delete c.password;
         names.setProperty(row, "name", c.name || qsTr("(unnamed)"));
     }
 
@@ -99,7 +129,8 @@ VaultDialog {
         items.push({
             "name": "credential" + n,
             "user": "",
-            "_orig": ""
+            "_orig": "",
+            "_sealed": ""
         });
         names.append({
             "name": "credential" + n
@@ -138,12 +169,13 @@ VaultDialog {
         else if (new Set(taken).size !== taken.length)
             host.message(qsTr("Credentials"), qsTr("Credential names must be unique."), dlg);
         else
-            return true;
+            return passwordsReady();
         return false;
     }
     Component.onCompleted: {
         items = creds.map(c => Object.assign({
-            "_orig": c.name
+            "_orig": c.name,
+            "_sealed": host.backend.isSealed(String(c.password || "")) ? c.password : ""
         }, c));
         for (const c of items)
             names.append({
@@ -266,6 +298,13 @@ VaultDialog {
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
                 onTextEdited: dlg.store()
+            }
+            Kirigami.InlineMessage {
+                objectName: "plainPassword"
+                Layout.fillWidth: true
+                visible: passwordField.text !== "" && !dlg.vaultOn
+                type: Kirigami.MessageType.Warning
+                text: qsTr("Saved as plain text. Set a master password (Tools → Master password…) to encrypt saved passwords.")
             }
             QQC2.CheckBox {
                 id: forgetBox

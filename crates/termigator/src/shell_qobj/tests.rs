@@ -16,6 +16,7 @@ fn state(yaml: &str) -> AppState {
         gates: GateRegistry::new(Budgets::default()),
         plain_shell_lines: Vec::new(),
         transfer_queues: std::collections::HashMap::new(),
+        commander_conns: std::collections::HashMap::new(),
         restart: false,
         update: Default::default(),
     }
@@ -118,5 +119,33 @@ fn toolbar_setting_is_saved_as_a_bool() {
     assert_eq!(
         section(&c, "window").get("toolbar"),
         Some(&Value::Bool(false))
+    );
+}
+
+/// Commander's place picker: quick-connect text as a Files host entry — a saved SSH entry keeps
+/// its stored fields, `user@host[:port]` builds an unsaved one, non-SSH entries and bad text say
+/// why.
+#[test]
+fn quick_entry_resolves_a_saved_host_or_builds_an_ssh_target() {
+    let c = cfg(
+        "connections: [{label: web, host: w.example, user: u}, {label: desk, protocol: rdp, host: 10.0.0.7, user: u}]\n",
+    );
+    let saved = quick_entry_json(&c, "web");
+    assert_eq!(saved["label"], "web");
+    assert_eq!(saved["entry"]["host"], "w.example");
+    assert_eq!(saved["entry"]["user"], "u");
+    let typed = quick_entry_json(&c, "root@10.0.0.5:2222");
+    assert_eq!(typed["label"], "root@10.0.0.5");
+    assert_eq!(typed["entry"]["host"], "10.0.0.5");
+    assert_eq!(typed["entry"]["user"], "root");
+    assert_eq!(typed["entry"]["port"], 2222);
+    assert_eq!(
+        quick_entry_json(&c, "desk")["error"],
+        "Files need an SSH host."
+    );
+    assert!(
+        quick_entry_json(&c, "nohost")["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Use user@host"))
     );
 }

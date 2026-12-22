@@ -217,6 +217,7 @@ Item {
         const request = {
             "session_id": ext.sessionId,
             "inner": tab.inner,
+            "cwd": tab.cwd || "",
             "env": tab.extraEnv || {},
             "conn": typeof tab.conn === "object" ? tab.conn : null,
             "title": tab.title,

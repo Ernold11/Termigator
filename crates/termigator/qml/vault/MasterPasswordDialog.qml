@@ -38,11 +38,10 @@ VaultDialog {
     }
 
     function setMaster() {
-        host.askPassword(qsTr("Set master password"), qsTr("New master password:"), true, dlg, master => {
+        host.setMaster(dlg, () => {
             busy = true;
             refresh();
-            host.start(t => host.backend.startSet(t, master), finished);
-        });
+        }, finished);
     }
 
     function changeMaster() {
@@ -57,7 +56,7 @@ VaultDialog {
     }
 
     function removeMaster() {
-        host.ask(qsTr("Remove master password"), qsTr("Saved passwords will be decrypted and stored in plain text in session.yaml again.\nContinue?"), dlg, qsTr("Remove Password"), () => {
+        host.ask(qsTr("Remove master password"), qsTr("Saved passwords will be decrypted and stored in plain text in session.yaml and config.yaml again.\nContinue?"), dlg, qsTr("Remove Password"), () => {
             host.backend.forgetKey();
             host.ensureUnlocked(qsTr("Enter the current master password."), () => {
                 busy = true;

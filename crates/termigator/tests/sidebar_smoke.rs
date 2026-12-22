@@ -14,6 +14,7 @@ const CONFIG: &str = "\
 # my hosts
 window:
   width: 900
+  commander_experimental: true
 connections:
 - {label: web, host: 10.0.0.5, user: admin, group: prod, distro: ubuntu, environment: production}
 - {label: db, host: 10.0.0.6, user: root, group: prod/db}

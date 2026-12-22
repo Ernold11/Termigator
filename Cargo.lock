@@ -922,9 +922,9 @@ dependencies = [
 
 [[package]]
 name = "minisign-verify"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34459fb1d7aa331b83fbf264269d5e59f77744162d13f2b265c6035edc8d5a25"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "termigator"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "termigator-core"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "termigator-term"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "ghostty-vt",
  "regex",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "termigator-term-bridge"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "cxx",
  "cxx-build",

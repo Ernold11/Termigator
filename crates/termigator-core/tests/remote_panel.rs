@@ -26,6 +26,7 @@ fn entry(name: &str, dir: bool, size: i64) -> RemoteEntry {
         mtime: String::new(),
         link_target: Vec::new(),
         owner: String::new(),
+        hidden: name.starts_with('.'),
     }
 }
 

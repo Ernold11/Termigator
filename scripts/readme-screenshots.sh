@@ -3,13 +3,14 @@
 # with demo files and a neutral prompt. Your own configuration, sessions and files are never read;
 # your theme and Konsole profile (XDG directories) are kept, so the shots look like your desktop.
 #
-#   scripts/readme-screenshots.sh [out-dir]     -> assets/screenshots/{hosts,files}.png
+#   scripts/readme-screenshots.sh [out-dir]     -> target/screenshots/{hosts,files}.png
+# The pictures in docs/images are framed by hand; copy over only what you have looked at.
 #
 # Needs a build (target/release or target/debug) and spectacle. The demo lives in /tmp/termigator-demo
 # (a fixed path, because it shows up in the screenshots) and is deleted at the end.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:-$REPO/assets/screenshots}"
+OUT="${1:-$REPO/target/screenshots}"
 BIN=$(ls -t "$REPO"/target/{release,debug}/termigator 2>/dev/null | head -1) # the newer build
 [[ -n $BIN ]] || { echo "build first: cargo build --release" >&2; exit 1; }
 command -v spectacle >/dev/null || { echo "spectacle not found" >&2; exit 1; }

@@ -10,10 +10,11 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value as J, json};
+use zeroize::Zeroizing;
 
 use crate::config::doc::Value;
 use crate::config::model::{PROTOCOL_SSH, connection_protocol, truthy, value_str};
-use crate::credentials::{apply_credential, find_credential, sync_references};
+use crate::credentials::{apply_credential, find_credential, set_key, sync_references};
 use crate::proto::ssh::ssh_password_env;
 use crate::proto::ssh_keys::{
     self, add_to_agent_argv, agent_fingerprints, copy_id_argv, keygen_argv,
@@ -21,6 +22,7 @@ use crate::proto::ssh_keys::{
 use crate::proto::vnc::which_in_path;
 use crate::shell;
 use crate::vault::{self, Secret};
+use crate::window::window_bool;
 
 /// `~/.ssh` of the current user: the home folder (`.` when unknown) plus `.ssh`.
 pub fn default_ssh_dir() -> PathBuf {
@@ -125,6 +127,108 @@ pub fn seal_pending(cfg: &mut Value) -> Seal {
     Seal::Sealed
 }
 
+/// `window.plain_passwords_ok`: the user chose to save passwords without a master password.
+const PLAIN_OK: &str = "plain_passwords_ok";
+
+/// Whether an editor or the Credentials dialog can store its passwords as they are.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasswordCheck {
+    /// Store it (tokens that had to follow a changed target are sealed again).
+    Ready,
+    /// A new plain-text password, no vault and no consent yet: ask first.
+    Ask,
+    /// A saved password has to be sealed for its new target, which needs the master password;
+    /// the text says so.
+    Locked(String),
+    /// The saved password cannot be opened, so it cannot follow the new target; the text says so.
+    Failed(String),
+}
+
+/// Checks `new`, about to replace `stored` (None: a new entry). `stored` must be the saved entry
+/// itself: its token opens only as that one, and one that does not open there (copied from
+/// another entry) is refused. `new` changes only on `Ready`.
+pub fn check_entry(
+    cfg: &Value,
+    stored: Option<&Value>,
+    new: &mut Value,
+    key: Option<&Secret>,
+) -> PasswordCheck {
+    let Some(password) = new.get("password").filter(|p| truthy(p)).cloned() else {
+        return PasswordCheck::Ready;
+    };
+    let vault_on = cfg.get("vault").is_some_and(vault::is_configured);
+    let old = stored.and_then(|s| s.get("password"));
+    if !vault::is_sealed(&password) {
+        let same = old.is_some_and(|p| value_str(p) == value_str(&password));
+        return if same || vault_on || window_bool(cfg, PLAIN_OK, false) {
+            PasswordCheck::Ready
+        } else {
+            PasswordCheck::Ask
+        };
+    }
+    // A v1 token is not bound to its entry.
+    let Some(stored) = stored.filter(|s| {
+        old == Some(&password) && vault::is_sealed_v2(&password) && !vault::same_target(s, new)
+    }) else {
+        return PasswordCheck::Ready;
+    };
+    if vault_on && key.is_none() {
+        return PasswordCheck::Locked(
+            "The saved password is tied to the connection details it was saved with. Enter the \
+             master password to keep it, or type the password again."
+                .to_owned(),
+        );
+    }
+    let token = value_str(&password);
+    let sealed = key.and_then(|key| {
+        // Sealed for the new target already: an older version kept the token when the target
+        // changed, and this edit changes it back.
+        if vault::unseal_entry(key, &token, new).is_ok() {
+            return Some(token.clone());
+        }
+        let plain = Zeroizing::new(vault::unseal_entry(key, &token, stored).ok()?);
+        vault::seal_entry(key, &plain, new).ok()
+    });
+    match sealed {
+        Some(token) => {
+            set_key(new, "password", Value::Str(token));
+            PasswordCheck::Ready
+        }
+        None => PasswordCheck::Failed(
+            "The saved password cannot be decrypted, so it cannot be kept after this change. Type \
+             it again or remove it."
+                .to_owned(),
+        ),
+    }
+}
+
+/// [`check_entry`] for the Credentials dialog's list, each compared with the saved credential it
+/// was before `renames` (old → new name). `creds` changes only on `Ready`.
+pub fn check_credentials(
+    cfg: &Value,
+    renames: &[(String, String)],
+    creds: &mut Vec<Value>,
+    key: Option<&Secret>,
+) -> PasswordCheck {
+    let mut out = creds.clone();
+    for cred in &mut out {
+        let name = cred.get("name").map(value_str).unwrap_or_default();
+        let old = match renames.iter().find(|(_, new)| *new == name) {
+            Some((old, _)) => Some(old.clone()),
+            // Renamed away: this one is new and only took the free name.
+            None if renames.iter().any(|(old, _)| *old == name) => None,
+            None => Some(name),
+        };
+        let stored = old.and_then(|n| find_credential(seq(cfg, "credentials"), &Value::Str(n)));
+        let check = check_entry(cfg, stored, cred, key);
+        if check != PasswordCheck::Ready {
+            return check;
+        }
+    }
+    *creds = out;
+    PasswordCheck::Ready
+}
+
 /// The Master password dialog's text and buttons (the "cryptography package
 /// is missing" state does not exist here: the crypto is compiled in).
 pub struct Status {
@@ -140,8 +244,18 @@ pub struct Status {
 
 /// What the Master password dialog shows for `cfg`: the state text and which buttons are enabled.
 pub fn status(cfg: &Value, unlocked: bool) -> Status {
-    let (list, _) = combined(cfg);
+    let (list, n_conns) = combined(cfg);
     let plain = vault::plaintext_password_count(&list);
+    let (conns, creds) = list.split_at(n_conns);
+    // Entries are in session.yaml, named credentials in config.yaml.
+    let files = match (
+        vault::plaintext_password_count(conns),
+        vault::plaintext_password_count(creds),
+    ) {
+        (1.., 0) => "session.yaml",
+        (0, 1..) => "config.yaml",
+        _ => "session.yaml and config.yaml",
+    };
     let sealed = vault::sealed_password_count(&list);
     let on = cfg.get("vault").is_some_and(vault::is_configured);
     let text = if on {
@@ -156,9 +270,9 @@ pub fn status(cfg: &Value, unlocked: bool) -> Status {
         }
         text
     } else if plain > 0 {
-        format!("⚠ {plain} saved password(s) stored in plain text in session.yaml.")
+        format!("⚠ {plain} saved password(s) stored in plain text in {files}.")
     } else {
-        "No master password — saved passwords are stored in plain text in session.yaml.".to_owned()
+        format!("No master password — saved passwords are stored in plain text in {files}.")
     };
     Status {
         text,

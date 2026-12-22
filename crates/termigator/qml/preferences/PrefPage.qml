@@ -24,6 +24,9 @@ QQC2.ScrollView {
     // The scroll bar lies over the form's side margin: taking width would move this page's fields
     // off the line they share with the other pages.
     contentWidth: width
+    // The page fills its stack: a ScrollView implicitWidth follows contentWidth (= width), which
+    // loops with TabPages' implicitWidth (the largest of its pages).
+    implicitWidth: 0
     QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
 
     ColumnLayout {

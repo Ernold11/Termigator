@@ -28,6 +28,7 @@ fn entry(name: &str, is_dir: bool) -> RemoteEntry {
         mtime: "2026-01-01 00:00".to_owned(),
         link_target: Vec::new(),
         owner: "u:g".to_owned(),
+        hidden: name.starts_with('.'),
     }
 }
 
@@ -35,21 +36,31 @@ fn entry(name: &str, is_dir: bool) -> RemoteEntry {
 fn delete_questions_name_what_goes() {
     let (dir, file) = (entry("d", true), entry("f.txt", false));
     assert_eq!(
-        delete_question_text(&[&dir]),
+        delete_question_text(&[&dir], false),
         "Delete remote directory (recursively!) “d”?\nThis cannot be undone."
     );
     assert_eq!(
-        delete_question_text(&[&file]),
+        delete_question_text(&[&file], false),
         "Delete remote file “f.txt”?\nThis cannot be undone."
     );
     assert_eq!(
-        delete_question_text(&[&dir, &file]),
+        delete_question_text(&[&dir, &file], false),
         "Delete 2 remote item(s) (1 folder(s), recursively!)?\n  • d/\n  • f.txt\nThis cannot be undone."
     );
     assert_eq!(
-        delete_question_text(&[&file, &file]),
+        delete_question_text(&[&file, &file], false),
         "Delete 2 remote item(s)?\n  • f.txt\n  • f.txt\nThis cannot be undone."
     );
+}
+
+#[test]
+fn on_this_computer_nothing_is_called_remote() {
+    let (dir, file) = (entry("d", true), entry("f.txt", false));
+    assert_eq!(
+        delete_question_text(&[&file], true),
+        "Delete file “f.txt”?\nThis cannot be undone."
+    );
+    assert!(delete_question_text(&[&dir, &file], true).starts_with("Delete 2 item(s) (1 folder"));
 }
 
 #[test]

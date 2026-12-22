@@ -60,6 +60,11 @@ fn panes_tabs_detach_and_restore_offscreen() {
         "a JS stack overflow, stderr:\n{log}"
     );
     assert!(
+        !log.lines()
+            .any(|l| l.contains("PaneView.qml") && l.contains("Binding loop")),
+        "the tab width loops through the bar's width, stderr:\n{log}"
+    );
+    assert!(
         log.contains("termigator u3: closed detached"),
         "quitting did not end the detached tab, stderr:\n{log}"
     );

@@ -37,6 +37,44 @@ fn local_shell_answers_offscreen() {
     assert!(shot > 0, "no grab at {}", run.shot.display());
 }
 
+// Local shells (`cmd`, `powershell`) exist only on Windows; the check starts one, runs `cd` into a
+// temp folder and verifies the terminal reports the cwd and the Files local pane lists it.
+#[cfg(windows)]
+fn local_cwd_follows(shell: &str) {
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("termigator-local-cwd-{shell}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("sub")).expect("temp dir");
+    fs::write(dir.join("one.txt"), "one").expect("file one");
+    fs::write(dir.join("sub/two.txt"), "two").expect("file two");
+    let cd = format!("--cd={}", dir.display());
+    let mut run = common::launch(
+        &format!("local-cwd-{shell}"),
+        CONFIG,
+        &[
+            "--smoke-check=files/LocalCwdCheck.qml",
+            &format!("--shell={shell}"),
+            &cd,
+        ],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}, stderr:\n{log}");
+    assert!(!log.contains("FAILED"), "stderr:\n{log}");
+}
+
+#[cfg(windows)]
+#[test]
+fn local_cwd_follows_in_cmd() {
+    local_cwd_follows("cmd");
+}
+
+#[cfg(windows)]
+#[test]
+fn local_cwd_follows_in_powershell() {
+    local_cwd_follows("powershell");
+}
+
 /// The AppImage's `AppRun` starts the app with its own `LD_LIBRARY_PATH`: a shell (and so ssh, the
 /// viewers …) must get the user's value, not that one.
 #[cfg(target_os = "linux")]

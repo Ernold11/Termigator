@@ -149,7 +149,7 @@ FocusScope {
             addNew();
             return;
         }
-        saveQuestion.onYes = () => shell.openEditor(p.mergedKind, JSON.stringify(p.merged), "", data => store(hostModel.storeEntry(p.mergedKind, "connection", p.existing, data)));
+        saveQuestion.onYes = () => shell.openEditor(p.mergedKind, JSON.stringify(p.merged), "", data => store(hostModel.storeEntry(p.mergedKind, "connection", p.existing, data)), hostModel.entryJson("connection", p.existing));
         saveQuestion.onNo = addNew;
         saveQuestion.text = qsTr("“%1” is already in Hosts.\n\nUpdate that entry, or add a new one?").arg(p.existingLabel);
         saveQuestion.open();

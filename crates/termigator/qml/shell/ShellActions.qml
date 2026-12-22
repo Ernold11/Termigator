@@ -34,6 +34,8 @@ Item {
     property var menus: ({})
     property var fillers: ({})
     property var keyMap: ({})
+    // The menu bar `populate` filled.
+    property var populatedBar: null
     // False where submenu windows would slide over their parent (Wayland before Qt 6.11.1).
     property bool menuWindows: true
 
@@ -67,6 +69,17 @@ Item {
     // Adds the top-level menus to `bar`.
     function populate(bar) {
         ensureActions();
+        populatedBar = bar;
+        fillMenus();
+    }
+
+    // Builds the top-level menus.
+    function fillMenus() {
+        const bar = populatedBar;
+        if (!bar)
+            return;
+        while (bar.count > 0)
+            bar.takeMenu(0).destroy();
         const found = {};
         for (const title of table.menus) {
             const menu = buildMenu(plain(title), bar, found);
@@ -217,6 +230,8 @@ Item {
         // A submenu's entry takes its icon size from the Menu: unset, Fusion and FluentWinUI3 draw
         // the theme icon at its natural size, larger than the other entries' 16 px.
         QQC2.Menu {
+            // No fade-out: a closing menu still takes a second click (Edit → Paste pasted twice).
+            exit: null
             icon.width: Kirigami.Units.iconSizes.small
             icon.height: Kirigami.Units.iconSizes.small
         }

@@ -42,9 +42,23 @@ pub(super) const ROLES: [&str; 10] = [
 pub(super) const USER_ROLE: i32 = 0x0100;
 pub(super) const LIST_TIMEOUT: u64 = 30;
 
-/// `Qt::UserRole`.
-/// The delete confirmation.
-pub fn delete_question_text(entries: &[&RemoteEntry]) -> String {
+/// A file time (seconds since 1970) as the listing of a host writes it, in local time.
+pub(super) fn shown_time(seconds: i64) -> String {
+    let n = super::qobject::local_stamp_at(seconds);
+    let part = |div: i64| n / div % 100;
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        n / 10_000_000_000,
+        part(100_000_000),
+        part(1_000_000),
+        part(10_000),
+        part(100)
+    )
+}
+
+/// The delete confirmation. `local`: the entries are on this computer.
+pub fn delete_question_text(entries: &[&RemoteEntry], local: bool) -> String {
+    let remote = if local { "" } else { "remote " };
     if let [e] = entries {
         let what = if e.is_dir {
             "directory (recursively!)"
@@ -52,7 +66,7 @@ pub fn delete_question_text(entries: &[&RemoteEntry]) -> String {
             "file"
         };
         return format!(
-            "Delete remote {what} “{}”?\nThis cannot be undone.",
+            "Delete {remote}{what} “{}”?\nThis cannot be undone.",
             display_name(&e.name)
         );
     }
@@ -75,7 +89,7 @@ pub fn delete_question_text(entries: &[&RemoteEntry]) -> String {
         String::new()
     };
     format!(
-        "Delete {} remote item(s){folders}?\n{}{more}\nThis cannot be undone.",
+        "Delete {} {remote}item(s){folders}?\n{}{more}\nThis cannot be undone.",
         entries.len(),
         names.join("\n")
     )
@@ -354,6 +368,71 @@ pub(super) fn set_in(map: &mut Value, key: &str, value: Value) {
 }
 
 // ---- injected state access (GUI thread, one short borrow per call) -----------------------
+
+impl FilesCoreRust {
+    /// Keeps the shared registry of Commander sides' connections in step with this panel:
+    /// with a Commander owner (`left` / `right`) and a host target it stores the current
+    /// connection (the same one `queue_scp` gets, including a typed password); a local
+    /// target or no target removes the entry. Never logged.
+    pub(super) fn publish_commander_conn(&self) {
+        let owner = self.transfers_owner.to_string();
+        if owner.is_empty() {
+            return;
+        }
+        let Some(handle) = self.deps.handle_opt() else {
+            return;
+        };
+        let key = (self.transfers_id.to_string(), owner);
+        let Ok(mut app) = handle.try_borrow_mut() else {
+            return;
+        };
+        match self.service.conn() {
+            Some(conn) => {
+                app.commander_conns
+                    .insert(key, (self.registry_token(), conn.clone()));
+            }
+            None => {
+                if app.commander_conns.get(&key).map(|(t, _)| *t) == Some(self.registry_token()) {
+                    app.commander_conns.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Removes this panel's Commander connection entry (local target, no target, destruction).
+    pub(super) fn forget_commander_conn(&mut self) {
+        let owner = self.transfers_owner.to_string();
+        if owner.is_empty() {
+            return;
+        }
+        let Some(handle) = self.deps.handle_opt() else {
+            return;
+        };
+        let key = (self.transfers_id.to_string(), owner);
+        if let Ok(mut app) = handle.try_borrow_mut()
+            && app.commander_conns.get(&key).map(|(t, _)| *t) == Some(self.registry_token())
+        {
+            // Only our own entry: a newer panel of the same side may have published since.
+            app.commander_conns.remove(&key);
+        }
+    }
+
+    /// This panel's identity in the registry: its address, fixed while the QObject lives.
+    fn registry_token(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+}
+
+impl Drop for FilesCoreRust {
+    /// The panel is gone (tab closed): its Commander connection entry and its hold on an
+    /// as-user shell (the last holder ends that shell) go with it.
+    fn drop(&mut self) {
+        self.forget_commander_conn();
+        if let Some(shell) = self.as_user_held.take() {
+            termigator_core::remote::as_user::release(&shell);
+        }
+    }
+}
 
 impl FilesCoreRust {
     /// Runs `f` with the injected shared state (the config `AppController` persists). Called

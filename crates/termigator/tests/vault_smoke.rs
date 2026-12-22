@@ -81,9 +81,15 @@ fn vault_credentials_and_ssh_keys_offscreen() {
     assert_eq!(tokens, 3, "{session}\n{config}");
     let legacy = session.matches("enc:v1:").count() + config.matches("enc:v1:").count();
     assert_eq!(legacy, 1, "only the check token is v1:\n{config}");
+    // A three-letter password can turn up by chance inside a base64 token: leave those out.
+    let readable = format!("{session}\n{config}")
+        .split_whitespace()
+        .filter(|word| !word.contains("enc:v"))
+        .collect::<Vec<_>>()
+        .join(" ");
     for plain in ["pw1", "cpw", "pw3", "pw4"] {
         assert!(
-            !session.contains(plain) && !config.contains(plain),
+            !readable.contains(plain),
             "{plain} written in the clear:\n{session}\n{config}"
         );
     }
@@ -123,4 +129,67 @@ fn vault_credentials_and_ssh_keys_offscreen() {
         config.contains("password: cpw") && config.contains("password: pw3"),
         "{config}"
     );
+}
+
+/// Saving a password without a master password asks first (`--u7-plain`): the refused one and the
+/// one sealed after "Set Master Password…" are never in any file, at any time.
+fn plain_password_is_asked_about(place: &str) {
+    let config = "\
+window: {confirm_close: false, confirm_close_tab: false}
+connections:
+- {label: web, host: 127.0.0.1, port: 1, user: u, password: old1}
+credentials:
+- {name: ops, user: root, password: old1}
+tunnels:
+- {name: t1, via: web, forwards: ['L 18181:127.0.0.1:9'], autostart: true}
+- {name: t2, via: web, forwards: ['L 18182:127.0.0.1:9'], autostart: true}
+";
+    // Two saved passwords either way; the tunnels go through the one that is edited.
+    let config = if place == "credentials" {
+        config.replace(
+            "user: u, password: old1}",
+            "user: root, credential: ops}\n- {label: db, host: h, user: u, password: old1}",
+        )
+    } else {
+        config.to_owned()
+    };
+    let mode = format!("--u7-plain={place}");
+    let mut run = common::launch(&format!("u7-plain-{place}"), &config, &[CHECK, &mode]);
+    let dir = run.config.clone();
+    let files = || -> String {
+        fs::read_dir(&dir)
+            .expect("config dir")
+            .filter_map(|f| fs::read(f.ok()?.path()).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .collect()
+    };
+    let never = |text: &str| {
+        for secret in ["never1", "sealed1"] {
+            assert!(!text.contains(secret), "{secret} written in the clear");
+        }
+    };
+    let status = run.wait(120, |_| never(&files()));
+    let log = run.log();
+    assert!(
+        status.success() && log.contains("termigator vault smoke: plain run done"),
+        "exit {status}, stderr:\n{log}"
+    );
+    no_qml_errors(&log);
+    never(&files());
+    let yaml = fs::read_to_string(dir.join("session.yaml")).expect("session.yaml")
+        + &fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
+    for plain in ["old1", "plain1", "plain2"] {
+        assert!(!yaml.contains(plain), "{plain} left in the clear:\n{yaml}");
+    }
+    assert!(yaml.contains("enc:v2:"), "nothing sealed:\n{yaml}");
+}
+
+#[test]
+fn the_editor_asks_before_saving_a_plain_password() {
+    plain_password_is_asked_about("editor");
+}
+
+#[test]
+fn the_credentials_dialog_asks_before_saving_a_plain_password() {
+    plain_password_is_asked_about("credentials");
 }

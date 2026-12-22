@@ -29,6 +29,14 @@ Item {
         visible: false
     }
 
+    FilesHelper {
+        id: helper
+    }
+
+    FileMenu {
+        id: fileMenuTable
+    }
+
     function copyText(text) {
         clipboard.text = text;
         clipboard.selectAll();
@@ -40,13 +48,137 @@ Item {
         messageBox.open();
     }
 
-    // Compare / sync a local folder with the current remote one.
-    function synchronize(localDir) {
+    // A question: the `yesText` button runs `yes()`, the other one is Cancel.
+    function confirm(text, yesText, yes) {
+        askDialog.mode = "yesno";
+        askDialog.yesText = yesText;
+        askDialog.onAnswer = answer => {
+            if (answer === "yes")
+                yes();
+        };
+        askDialog.text = text;
+        askDialog.open();
+    }
+
+    // The name-clash question: Overwrite (Yes), Skip (No), Cancel = do nothing. `go(skipClashes)`.
+    function resolveClashes(question, go) {
+        if (question === "") {
+            go(false);
+            return;
+        }
+        askDialog.mode = "yesnocancel";
+        askDialog.yesText = "";
+        askDialog.buttonTexts = {
+            [MessageDialog.Yes]: qsTr("Overwrite"),
+            [MessageDialog.No]: qsTr("Skip")
+        };
+        askDialog.onAnswer = answer => {
+            if (answer === "yes")
+                go(false);
+            else if (answer === "no")
+                go(true);
+        };
+        askDialog.text = question;
+        askDialog.open();
+    }
+
+    // Row numbers do not outlive a dialog: an upload that ends or the followed folder lists again
+    // under it. Returns a function that calls `act` with where these entries of `core` are by then;
+    // in another folder, or with one of them gone, it does nothing and says so.
+    function held(core, rows, act) {
+        const payload = core.dragPayload(JSON.stringify(rows));
+        const asked = JSON.parse(payload).entries.length;
+        return (...answer) => {
+            if (asked === 0)
+                return;
+            const now = JSON.parse(core.dropRows(payload));
+            if (now.error || now.rows.length !== asked)
+                inform(qsTr("The folder changed in the meantime. Nothing was done; please try again."));
+            else
+                act(now.rows, ...answer);
+        };
+    }
+
+    // Local files / folders into the folder of `row` (-1: the current one).
+    // An upload into another folder looked at it first; same question as for this one.
+    function uploadPaths(core, paths, row) {
+        const json = JSON.stringify(paths);
+        const into = row >= 0 && JSON.parse(core.rowInfo(row)).kind === "entry";
+        const go = into ? held(core, [row], (now, skip) => core.uploadPaths(json, now[0], skip)) : skip => core.uploadPaths(json, row, skip);
+        resolveClashes(core.uploadClashes(json, row), go);
+    }
+
+    function permissions(core, rows) {
+        const json = JSON.stringify(rows);
+        const i = JSON.parse(core.permissionsInfo(json));
+        permissionsDialog.ask(i.what, i.mode, i.anyDir, held(core, rows, (now, mode, recursive) => core.chmod(JSON.stringify(now), mode, recursive)));
+    }
+
+    function downloadEntry(core, row) {
+        const name = JSON.parse(core.rowInfo(row)).name;
+        saveFileDialog.row = row;
+        saveFileDialog.download = held(core, [row], (now, path) => core.downloadEntry(now[0], path));
+        saveFileDialog.title = qsTr("Download %1").arg(name);
+        saveFileDialog.currentFile = panel.pathToUrl(helper.homeDir() + "/" + name);
+        saveFileDialog.open();
+    }
+
+    // The file list's context menu: [{text, keys, fn}] and "-" for separators.
+    // `c` describes the view: kind ("files" | "commander"), local (this computer), hasTarget,
+    // canUpload, row, info (rowInfo(row) or null), multi (rows to act on together, or []), and
+    // `fn` keyed by the action ids of FileMenu.qml. Order, texts and shortcuts come from there.
+    function fileMenu(c) {
+        if (!c.local && !c.hasTarget)
+            return [];
+        const out = [];
+        const f = c.fn || {};
+        const commander = c.kind === "commander";
+        for (const e of fileMenuTable.entries) {
+            if (!e.when(c))
+                continue;
+            if (e.sep && out.length > 0)
+                out.push("-");
+            const item = {
+                "text": e.text(c),
+                "fn": f[e.id]
+            };
+            const keys = commander ? e.commander : e.files;
+            if (keys)
+                item.keys = keys;
+            out.push(item);
+        }
+        return out;
+    }
+
+    function fillBookmarks(navigateFn) {
+        const menu = bookmarkMenu;
+        while (menu.count > 0)
+            menu.takeItem(0).destroy();
+        const s = JSON.parse(panel.files.bookmarkState());
+        const add = (text, fn, enabled) => {
+            menu.addItem(menuItemRef.createObject(null, {
+                "text": text,
+                "run": fn,
+                "enabled": enabled
+            }));
+        };
+        add(qsTr("Bookmark this folder"), () => panel.files.addBookmark(), s.canAdd);
+        add(qsTr("Remove bookmark"), () => panel.files.removeBookmark(), s.canRemove);
+        if (s.marks.length > 0)
+            menu.addItem(separatorRef.createObject(null));
+        for (const m of s.marks)
+            add(m, () => navigateFn(m), true);
+    }
+
+    // Compare / sync a local folder with the current remote one. `direction` for the Commander
+    // card ("upload" | "download" | "both"); the Files panel keeps the dialog's default.
+    function synchronize(localDir, direction) {
         if (!panel.files.hasTarget || panel.files.cwd === "")
             return null;
         const dlg = syncComponent.createObject(panel, {
             "localDir": localDir || panel.twoPaneDir(),
-            "binding": panel.files.bindingJson()
+            "binding": panel.files.bindingJson(),
+            "initialDirection": direction || "upload"
         });
         // qmllint disable missing-property
         dlg.open();

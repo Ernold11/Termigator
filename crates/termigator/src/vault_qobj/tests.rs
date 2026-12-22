@@ -13,22 +13,26 @@ fn qml_credentials_rows_are_the_fields_normalize_credentials_reads() {
     let source = qml("vault/CredentialsDialog.qml");
     // The row fields the dialog reads in `load()` / `renames()` and writes in `store()` /
     // `add()`; the row is a copy of what Rust sent (`Object.assign`), so these are also the
-    // keys it hands back — minus `_orig`.
+    // keys it hands back — minus `_orig` and `_sealed`.
     let read_fields = fields_read(&source, "c");
     assert!(!read_fields.is_empty(), "no `c.<field>` parsed");
-    // `_orig` is the dialog's own rename tracking (`VaultDialog` shows it nowhere): the
-    // exception is real only while `credentials()` strips it from the copy it sends.
-    assert!(
-        read_fields.contains("_orig"),
-        "the `_orig` exception is stale: the dialog no longer tracks it"
-    );
+    // `_orig` is the dialog's own rename tracking and `_sealed` the encrypted password it keeps
+    // (`VaultDialog` shows them nowhere): the exceptions are real only while `credentials()`
+    // strips them from the copy it sends.
+    let own = ["_orig", "_sealed"];
     let credentials = function_body(&source, "function credentials()");
-    assert!(
-        credentials.contains("delete out._orig"),
-        "the `_orig` exception is stale: `credentials()` no longer strips it before sending"
-    );
+    for field in own {
+        assert!(
+            read_fields.contains(field),
+            "the `{field}` exception is stale: the dialog no longer tracks it"
+        );
+        assert!(
+            credentials.contains(&format!("delete out.{field}")),
+            "the `{field}` exception is stale: `credentials()` no longer strips it before sending"
+        );
+    }
     let sent: BTreeSet<String> = read_fields
-        .difference(&BTreeSet::from(["_orig".to_owned()]))
+        .difference(&own.map(str::to_owned).into())
         .cloned()
         .collect();
 

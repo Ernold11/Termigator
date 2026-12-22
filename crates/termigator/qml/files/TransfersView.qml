@@ -41,7 +41,8 @@ ColumnLayout {
             "percent": j.percent,
             "speed": j.speed,
             "stateText": j.stateText,
-            "upload": j.upload
+            "upload": j.upload,
+            "resumable": !!j.resumable
         };
     }
 
@@ -102,9 +103,9 @@ ColumnLayout {
             });
             contextMenu.addItem(it);
         };
-        if (interrupted && !j.upload)
+        if (interrupted && j.resumable)
             add(qsTr("Resume"), () => transfers.resume(id));
-        if (interrupted && j.upload)
+        else if (interrupted)
             add(qsTr("Retry"), () => transfers.retry(id));
         if (!finished)
             add(qsTr("Cancel"), () => transfers.cancelIds(JSON.stringify([id])));

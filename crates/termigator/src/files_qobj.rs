@@ -39,6 +39,13 @@ pub mod qobject {
         type QString = cxx_qt_lib::QString;
     }
 
+    #[namespace = "termigator::terminal"]
+    unsafe extern "C++" {
+        include!("termigator/src/terminal_native.h");
+        #[rust_name = "local_stamp_at"]
+        fn localStampAt(seconds: i64) -> i64;
+    }
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
@@ -53,10 +60,25 @@ pub mod qobject {
         #[qproperty(i32, sort_column)]
         #[qproperty(bool, ascending)]
         #[qproperty(bool, editing)]
+        /// Free bytes available for the shown folder (Commander's status line); -1 = unknown.
+        #[qproperty(i64, free_space)]
+        /// Resource metrics of the active target as JSON
+        /// `{cpu, ramUsed, ramTotal, diskFree, diskTotal, netRx, netTx}` (CPU %, GiB,
+        /// bytes/s); "" when there is no data (start / Windows local).
+        #[qproperty(QString, resource_stats)]
+        /// Bumped when a folder's computed size arrives or the size cache is cleared: the
+        /// QML bindings for the Size column and the status line re-read the rows.
+        #[qproperty(i32, dir_size_version)]
         /// The server asked for a password Files does not have (typed in the terminal, not saved):
         /// the panel offers to ask for it, and the QML retries while the terminal logs in.
         #[qproperty(bool, auth_required)]
+        /// The host has a saved password but the vault is locked: the last command could not be
+        /// started until the master password is entered (CommanderSide offers Unlock…).
+        #[qproperty(bool, vault_locked)]
         #[qproperty(QString, transfers_id)]
+        /// The Commander side that ordered transfers from this panel ("left" / "right");
+        /// "" for a single Files panel.
+        #[qproperty(QString, transfers_owner)]
         /// "Follow terminal folder" is per terminal tab (R21): the active tab's switch (the
         /// button shows off while following is paused).
         #[qproperty(bool, follow_on)]
@@ -133,6 +155,15 @@ pub mod qobject {
         #[qsignal]
         fn navigated_by_user(self: Pin<&mut FilesCore>);
 
+        /// The answer to [`FilesCore::list_names`]: `json` is `{"names":[{"name","isDir"}]}`
+        /// or `{"error":"Cannot list <dir>"}`.
+        #[qsignal]
+        fn names_listed(self: Pin<&mut FilesCore>, request: i32, json: QString);
+
+        /// A local operation (New folder, Rename, Delete) failed; `text` is the reason.
+        #[qsignal]
+        fn local_op_failed(self: Pin<&mut FilesCore>, text: QString);
+
         /// Open a local file with the desktop's default application (Edit without `editor`).
         #[qsignal]
         fn open_url(self: Pin<&mut FilesCore>, path: QString);
@@ -141,12 +172,50 @@ pub mod qobject {
         #[qinvokable]
         fn set_target(self: Pin<&mut FilesCore>, entry_json: &QString, label: &QString);
 
+        /// Shows this computer instead of a host, from the folder `start` ("": home).
+        #[qinvokable]
+        fn set_local_target(self: Pin<&mut FilesCore>, start: &QString, label: &QString);
+
+        /// The shown folder of this computer changed on the disk: lists it again, quietly.
+        #[qinvokable]
+        fn folder_changed(self: Pin<&mut FilesCore>);
+
+        /// Whether the rows start with the pinned ".." (they do at first).
+        #[qinvokable]
+        fn set_up_row(self: Pin<&mut FilesCore>, on: bool);
+
+        /// Where these rows (JSON) are after the last model reset, found by name; nothing once
+        /// another folder is shown.
+        #[qinvokable]
+        fn carried_rows(self: &FilesCore, rows_json: &QString) -> QString;
+
         /// The panel is shown (lists a stale target) or hidden (does not).
         #[qinvokable]
         fn set_active(self: Pin<&mut FilesCore>, on: bool);
 
         #[qinvokable]
         fn refresh(self: Pin<&mut FilesCore>);
+
+        /// Refresh the free space of the shown folder (Commander's status line): local
+        /// `statvfs` off the window thread or `df -Pk` on the host in the background.
+        #[qinvokable]
+        fn refresh_free_space(self: Pin<&mut FilesCore>);
+
+        /// Refresh the active target's resource metrics (CPU %, memory, disk, network):
+        /// Linux `/proc` + `statvfs(cwd)` off the window thread, `/proc`/`df` on the host
+        /// through one side command; Windows local reports no data ("—").
+        #[qinvokable]
+        fn refresh_resource_stats(self: Pin<&mut FilesCore>);
+
+        /// List the immediate names (hidden included) of `dir` on this panel's side for
+        /// Commander's collision check; the answer emits `namesListed(request, json)`.
+        #[qinvokable]
+        fn list_names(self: Pin<&mut FilesCore>, request: i32, dir: &QString);
+
+        /// Space on a folder row: compute its recursive size in the background (local tree
+        /// walk off the window thread or `du -sk --` on the host) and cache it until refresh.
+        #[qinvokable]
+        fn request_dir_size(self: Pin<&mut FilesCore>, row: i32);
 
         /// A password typed for the current host (kept in memory for this session); lists again.
         #[qinvokable]
@@ -195,7 +264,7 @@ pub mod qobject {
         #[qinvokable]
         fn sort_by(self: Pin<&mut FilesCore>, column: i32);
 
-        /// `{kind: up|entry|none, name, path, isDir, isLink}` of a row.
+        /// `{kind: up|entry|none, name, path, isDir, isLink, size}` of a row.
         #[qinvokable]
         fn row_info(self: &FilesCore, row: i32) -> QString;
 
@@ -215,6 +284,18 @@ pub mod qobject {
             target: &QString,
             skip_clashes: bool,
         );
+
+        /// Queues the steps of a Commander transfer (JSON `[{source, target, isDir}]`):
+        /// uploads destination folders, downloads full local paths; `moving` deletes the
+        /// checked original after each copy.
+        #[qinvokable]
+        fn queue_steps(self: Pin<&mut FilesCore>, upload: bool, steps_json: &QString, moving: bool);
+
+        /// Queues steps between this side's host (source) and the other Commander side's host
+        /// (target), each through a private folder on this computer; `moving` deletes the
+        /// checked original on the source host after both legs succeeded.
+        #[qinvokable]
+        fn queue_relay(self: Pin<&mut FilesCore>, steps_json: &QString, moving: bool);
 
         /// The question about remote names that exist in the target folder, "" when none.
         #[qinvokable]
@@ -249,6 +330,21 @@ pub mod qobject {
         #[qinvokable]
         fn delete_rows(self: Pin<&mut FilesCore>, rows_json: &QString);
 
+        /// Copy (`moving` false) or move remote paths (JSON array of full paths) into
+        /// `target` on this panel's host; the panel refreshes when the command ends.
+        #[qinvokable]
+        fn copy_on_host(
+            self: Pin<&mut FilesCore>,
+            moving: bool,
+            sources_json: &QString,
+            target: &QString,
+        );
+
+        /// Copy `source` to the full remote path `target` in the same folder under a new name
+        /// (Commander Shift+F5); an existing target is refused.
+        #[qinvokable]
+        fn copy_on_host_as(self: Pin<&mut FilesCore>, source: &QString, target: &QString);
+
         /// `{what, mode, anyDir}` for the permissions dialog.
         #[qinvokable]
         fn permissions_info(self: &FilesCore, rows_json: &QString) -> QString;
@@ -259,6 +355,10 @@ pub mod qobject {
         /// Edit (auto-upload on save).
         #[qinvokable]
         fn edit_entry(self: Pin<&mut FilesCore>, row: i32);
+
+        /// View (read-only temporary copy, opened locally; never uploaded back).
+        #[qinvokable]
+        fn view_entry(self: Pin<&mut FilesCore>, row: i32);
 
         /// Copy remote path.
         #[qinvokable]
@@ -378,6 +478,9 @@ mod ops;
 
 pub use helpers::*;
 
+/// Set in a check run: the footer reads hosts the way it does on Windows.
+const FOOTER_SHELL_ENV: &str = "TERMIGATOR_FOOTER_SHELL";
+
 pub struct FilesCoreRust {
     cwd: QString,
     terminal_user: QString,
@@ -391,6 +494,13 @@ pub struct FilesCoreRust {
     /// the terminal's login; `as_user_released` spawns it. A gen bump withdraws
     /// it (U4) — the attempt never spawned, and the env goes wiped.
     as_user_gated: Option<as_user::AsUserParked>,
+    /// The as-user shell this panel holds in the registry (one `acquire` per `release`;
+    /// the last holder ends it). Released on stop, retarget, failure, and panel
+    /// destruction (tab closed).
+    as_user_held: Option<std::sync::Arc<termigator_core::remote::as_user::Shell>>,
+    /// This panel listed a folder of its host, so its footer may connect there too
+    /// ([`termigator_core::remote::footer_shell`]).
+    footer_hold: Option<termigator_core::remote::footer_shell::Hold>,
     status: QString,
     busy: bool,
     has_target: bool,
@@ -399,8 +509,13 @@ pub struct FilesCoreRust {
     sort_column: i32,
     ascending: bool,
     editing: bool,
+    free_space: i64,
+    resource_stats: QString,
+    dir_size_version: i32,
     auth_required: bool,
+    vault_locked: bool,
     transfers_id: QString,
+    transfers_owner: QString,
     follow_on: bool,
     follow_paused: bool,
     terminal_dir: QString,
@@ -438,14 +553,21 @@ impl Default for FilesCoreRust {
             sort_column: 0,
             ascending: true,
             editing: false,
+            free_space: -1,
+            resource_stats: QString::default(),
+            dir_size_version: 0,
             auth_required: false,
+            vault_locked: false,
             transfers_id: QString::default(),
+            transfers_owner: QString::default(),
             terminal_user: QString::default(),
             listing_error: QString::default(),
             as_user: QString::default(),
             as_user_gen: 0,
             as_user_pending: None,
             as_user_gated: None,
+            as_user_held: None,
+            footer_hold: None,
             follow_on: true,
             follow_paused: false,
             terminal_dir: QString::default(),
@@ -464,6 +586,11 @@ impl cxx_qt::Initialize for qobject::FilesCore {
         // Injected once, when QML constructs the panel: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
         self.as_mut().rust_mut().deps = Injected::from_root();
+        // Windows' OpenSSH has no ControlMaster; the checks take that way elsewhere too.
+        let own_shell = cfg!(windows)
+            || (std::env::var_os(crate::shell_qobj::SMOKE_TEST_ENV).is_some()
+                && std::env::var_os(FOOTER_SHELL_ENV).is_some());
+        self.as_mut().rust_mut().service.set_footer_shell(own_shell);
     }
 }
 

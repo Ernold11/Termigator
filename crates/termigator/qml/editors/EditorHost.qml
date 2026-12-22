@@ -4,10 +4,14 @@ import Termigator
 // Connection editors. One instance in ShellWindow; it sets `shell.openEditor` and
 // handles File → Quick connect….
 //
-//   shell.openEditor(kind, entryJson, defaultGroup, onAccepted)
+//   shell.openEditor(kind, entryJson, defaultGroup, onAccepted, storedJson)
 //       kind: ssh|rdp|vnc|telnet|serial|favorite; entryJson: the entry (Value::to_json) or "" for
 //       a new one; onAccepted(dataJson) on OK with the entry to store, while the editor is still
 //       open. Validating it, storing it and saving the config is the caller's; it returns "" (the editor closes) or the reason shown in the editor.
+//       storedJson: the saved entry, when entryJson is not that entry as it is (its encrypted
+//       password opens only as the saved one).
+//       A new plain-text password without a master password, or a saved one that has to follow a
+//       changed host, port or user, is asked about first (VaultHost.resolvePassword).
 //       A favorite without label or command is answered here ("Enter label and command.") and
 //       onAccepted is not called.
 //   quickSsh()
@@ -23,7 +27,7 @@ Item {
     // The message window that is open, else null (MessageBoxDialog's `host` contract, as in VaultHost).
     property var messageWindow: null
 
-    function open(kind, entryJson, defaultGroup, onAccepted) {
+    function open(kind, entryJson, defaultGroup, onAccepted, storedJson) {
         const entry = entryJson || "";
         const text = backend.prepare(kind, entry, defaultGroup || "");
         if (text === "")
@@ -34,12 +38,26 @@ Item {
             "transientParent": shell,
             "ctx": JSON.parse(text)
         });
+        const vault = shell.vaultHost;
+        dlg.vaultOn = dlg.ctx.form.vaultOn === true;
         // Stored before the window closes: an error keeps the form.
         dlg.validate = () => {
             const data = backend.build(kind, entry, JSON.stringify(dlg.collect()));
             if (data === "")
                 return qsTr("Enter label and command.");
-            const reason = onAccepted ? onAccepted(data) : "";
+            const check = JSON.parse(vault.backend.checkEntry(storedJson || entry, data));
+            if (check.state === "error")
+                return check.text;
+            if (check.state !== "ready") {
+                vault.resolvePassword(check, dlg, reason => {
+                    if (!dlg || !dlg.visible)
+                        return; // closed meanwhile: nothing is stored
+                    dlg.vaultOn = !JSON.parse(vault.backend.statusJson()).canSet;
+                    dlg.answered(reason);
+                });
+                return null;
+            }
+            const reason = onAccepted ? onAccepted(check.data) : "";
             return typeof reason === "string" ? reason : "";
         };
         dlg.testRequested.connect(() => testConnection(dlg, kind, entry));

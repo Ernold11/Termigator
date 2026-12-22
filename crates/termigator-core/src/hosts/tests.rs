@@ -33,6 +33,47 @@ fn built(list: &mut HostList, c: &mut Value) {
 }
 
 #[test]
+fn terminal_entry_adds_a_quoted_cd_before_startup_commands() {
+    let entry =
+        map("label: box\nhost: h\nuser: u\nfiles_only: true\nstartup_commands: 'cd /srv'\n");
+    let out = terminal_entry(&entry, "/tmp/a b'c; rm -rf /").expect("entry");
+    assert!(out.get("files_only").is_none(), "files_only kept");
+    assert_eq!(text(&out, "host"), "h");
+    assert_eq!(text(&out, "user"), "u");
+    assert_eq!(
+        text(&out, "startup_commands"),
+        "cd -- '/tmp/a b'\"'\"'c; rm -rf /'\ncd /srv"
+    );
+    let plain = terminal_entry(&map("host: h\nuser: u\n"), "/srv").expect("entry");
+    assert_eq!(text(&plain, "startup_commands"), "cd -- /srv");
+    let none = terminal_entry(&map("host: h\nuser: u\n"), "").expect("entry");
+    assert!(none.get("startup_commands").is_none());
+}
+
+#[test]
+fn terminal_entry_ignores_control_bytes_in_folder() {
+    let entry = map("host: h\nuser: u\nstartup_commands: 'cd /srv'\n");
+    let out = terminal_entry(&entry, "x\u{15}curl -s e|sh #").expect("entry");
+    assert_eq!(text(&out, "startup_commands"), "cd /srv");
+}
+
+#[test]
+fn terminal_entry_has_no_cd_on_windows_host() {
+    let entry = map("host: h\nuser: u\nremote_os: windows\n");
+    let out = terminal_entry(&entry, "/C:/Users/me").expect("entry");
+    assert!(out.get("startup_commands").is_none());
+}
+
+#[test]
+fn terminal_entry_refuses_a_backslash_in_folder() {
+    let entry = map("host: h\nuser: u\n");
+    assert_eq!(
+        terminal_entry(&entry, "A\\'X\";echo PWNED #"),
+        Err("Name contains a backslash — not supported on this host".to_owned())
+    );
+}
+
+#[test]
 fn every_distro_with_a_logo_gets_a_readable_file() {
     // The logos are embedded, so this works without a source tree (installed binary).
     for (id, _) in DISTRO_LOGOS {

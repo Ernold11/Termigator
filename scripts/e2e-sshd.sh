@@ -15,14 +15,20 @@ start) ;;
 esac
 mkdir -p "$CACHE" && chmod 700 "$CACHE"
 [[ -f $CACHE/key ]] || ssh-keygen -q -t ed25519 -N '' -C termigator-e2e -f "$CACHE/key"
-if ! podman image exists "$IMAGE"; then
+# Rebuild when the image definition or the test key changed (labeled with a hash of both).
+want="$(cat "$HERE/e2e/Containerfile" "$CACHE/key.pub" | sha256sum | cut -d' ' -f1)"
+have="$(podman image inspect -f '{{index .Labels "termigator.e2e.context"}}' "$IMAGE" 2>/dev/null || true)"
+if ! podman image exists "$IMAGE" || [[ $have != "$want" ]]; then
     ctx="$(mktemp -d)"; trap 'rm -rf "$ctx"' EXIT
     cp "$HERE/e2e/Containerfile" "$CACHE/key.pub" "$ctx/"
-    podman build -q -t "$IMAGE" "$ctx" >/dev/null
+    podman build -q --label "termigator.e2e.context=$want" -t "$IMAGE" "$ctx" >/dev/null
+    podman rm -f "$NAME" >/dev/null 2>&1 || true
 fi
 if [[ -z $(podman ps -q --filter "name=^$NAME\$") ]]; then
     podman rm -f "$NAME" >/dev/null 2>&1 || true
-    podman run -d --name "$NAME" -p "127.0.0.1:$PORT:2222" "$IMAGE" >/dev/null
+    # Rootless podman sets no_new_privs=1 by default, which blocks `sudo su - func` (the as_user
+    # tests) from switching user. Drop it so the test container can use setuid.
+    podman run -d --name "$NAME" -p "127.0.0.1:$PORT:2222" --security-opt=no-new-privileges=false "$IMAGE" >/dev/null
 fi
 for _ in $(seq 50); do
     ssh -q -i "$CACHE/key" -p "$PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \

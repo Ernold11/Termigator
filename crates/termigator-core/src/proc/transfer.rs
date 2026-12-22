@@ -77,6 +77,10 @@ pub enum Event {
         message: String,
     },
     Cancelled,
+    /// Not final: something the job's state should say once it ends (a move kept its original).
+    Note {
+        message: String,
+    },
 }
 
 /// Argv (program first) and batch text for [`start_resume`].

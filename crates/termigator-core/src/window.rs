@@ -292,6 +292,7 @@ pub fn conflicts_json(b: &actions::Bindings) -> serde_json::Value {
             .unwrap_or_else(|| match id.split_once('.') {
                 // The fixed keys (bound in their QML, `actions::editable` = false).
                 Some(("files", _)) => "Files (fixed key)".to_owned(),
+                Some(("commander", _)) => "Commander (fixed key)".to_owned(),
                 Some(("hostlist", _)) => "Host list (fixed key)".to_owned(),
                 _ => id.to_owned(),
             })

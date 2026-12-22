@@ -2,24 +2,36 @@
 //! handles, starting / resuming / retrying jobs through the ControlMaster gate, the cancel
 //! and the close. The decisions and the counters are core's; this module drives them.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Once};
+use std::time::{Duration, SystemTime};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use termigator_core::config::doc::Value;
 use termigator_core::config::model::section;
-use termigator_core::proc::supervisor::{Observed, Supervised};
+use termigator_core::platform;
+use termigator_core::proc::runner::Command;
+use termigator_core::proc::supervisor::{Observed, Supervised, Supervisor};
 use termigator_core::proc::transfer::{self, Event, ResumePlan};
 use termigator_core::proto::scp::{SftpResume, sftp_resume_argv};
 use termigator_core::proto::ssh_master::with_control_master_no;
+use termigator_core::remote::host_move::{self, MoveSource};
+use termigator_core::remote::listing::Argv;
+use termigator_core::remote::local_copy;
+use termigator_core::remote::relay;
 use termigator_core::remote::transfers::{
-    Applied, CancelStep, JobState, TransferJob, close_question, job_json, resumed, retried,
-    title_text, ungated_argv,
+    Applied, CLOSING_TEXT, CancelStep, JobState, RelayPlan, TransferJob, close_question, job_json,
+    resumed, retried, title_text, ungated_argv,
 };
+use termigator_core::vault;
 
 use crate::app::gates::Released;
-use crate::files_qobj::classify_ssh;
+use crate::files_qobj::{classify_ssh, report_exit, spawn_attempt};
 use crate::gate_start::{Begun, begin_gated, settle};
 use crate::inject::borrow_handle;
 
@@ -31,8 +43,16 @@ fn qs(s: &str) -> QString {
     QString::from(s)
 }
 
+/// Clears stale relay folders once per app run (the first queue registration).
+static RELAY_SWEEP: Once = Once::new();
+
 impl qobject::TransfersCore {
     pub(super) fn register_queue(self: Pin<&mut Self>, name: &QString) {
+        // Once per app run: clear relay folders left behind by an earlier run that ended
+        // abruptly (anything older than a day).
+        RELAY_SWEEP.call_once(|| {
+            relay::sweep_stale(&relay::relay_base(), Duration::from_secs(24 * 60 * 60));
+        });
         let thread = self.qt_thread();
         // The registry lives in the shared state (GUI thread only): `queue_scp` finds the
         // thread there through the caller's injected handle. The entry stays after close —
@@ -103,17 +123,105 @@ impl qobject::TransfersCore {
 
     fn json_of(&self, id: u64) -> Option<String> {
         let job = self.queue.get(id)?;
-        let purpose = self.meta.get(&id).map_or("", |m| m.purpose.as_str());
-        Some(job_json(job, purpose))
+        let meta = self.meta.get(&id);
+        Some(job_json(
+            job,
+            meta.map_or("", |m| m.purpose.as_str()),
+            meta.map_or("", |m| m.owner.as_str()),
+        ))
     }
 
     pub(crate) fn add_job(mut self: Pin<&mut Self>, job: TransferJob, meta: Meta) {
+        // Saves from an editor follow each other on purpose: the last one must get through.
+        let ordered = meta.purpose.is_empty() || meta.purpose.starts_with("upload:");
         let id = self.as_mut().rust_mut().queue.add(job);
         self.as_mut().rust_mut().meta.insert(id, meta);
         if let Some(text) = self.json_of(id) {
             self.as_mut().job_added(qs(&text));
         }
+        if ordered && self.as_mut().rust_mut().queue.refuse_taken(id) {
+            self.as_mut().updated(id);
+            self.as_mut().finished(id);
+        }
         self.pump();
+    }
+
+    pub(super) fn copy_on_computer(
+        self: Pin<&mut Self>,
+        sources_json: &QString,
+        target: &QString,
+        move_them: bool,
+        existing: &QString,
+        owner: &QString,
+    ) -> QString {
+        use local_copy::{Existing, Operation};
+        let text = sources_json.to_string();
+        let parsed = serde_json::from_str::<Vec<PathBuf>>(&text);
+        let sources =
+            crate::qml_json::logged("copy_on_computer", &text, parsed).unwrap_or_default();
+        if sources.is_empty() {
+            return QString::default();
+        }
+        let copy = local_copy::Job {
+            operation: if move_them {
+                Operation::Move
+            } else {
+                Operation::Copy
+            },
+            sources,
+            target: PathBuf::from(target.to_string()),
+            rename: None,
+            existing: match existing.to_string().as_str() {
+                "overwrite" => Existing::Overwrite,
+                "skip" => Existing::Skip,
+                _ => Existing::Refuse,
+            },
+            asked: SystemTime::now(),
+        };
+        if copy.existing == Existing::Refuse {
+            let names = local_copy::clashes(&copy);
+            if !names.is_empty() {
+                return qs(&serde_json::json!(names).to_string());
+            }
+        }
+        let meta = Meta {
+            conn: Value::Null,
+            recursive: false,
+            purpose: String::new(),
+            resume: false,
+            owner: owner.to_string(),
+        };
+        self.add_job(TransferJob::on_computer(copy), meta);
+        QString::default()
+    }
+
+    pub(super) fn copy_on_computer_as(
+        self: Pin<&mut Self>,
+        source: &QString,
+        folder: &QString,
+        new_name: &QString,
+        owner: &QString,
+    ) {
+        let source = source.to_string();
+        if source.is_empty() {
+            return;
+        }
+        let copy = local_copy::Job {
+            operation: local_copy::Operation::Copy,
+            sources: vec![PathBuf::from(source)],
+            target: PathBuf::from(folder.to_string()),
+            rename: Some(OsString::from(new_name.to_string())),
+            existing: local_copy::Existing::Refuse,
+            asked: SystemTime::now(),
+        };
+        let meta = Meta {
+            conn: Value::Null,
+            recursive: false,
+            purpose: String::new(),
+            resume: false,
+            owner: owner.to_string(),
+        };
+        self.add_job(TransferJob::on_computer(copy), meta);
     }
 
     /// Starts what the policy allows and refreshes the counters.
@@ -138,12 +246,21 @@ impl qobject::TransfersCore {
         let Some(job) = self.as_mut().rust_mut().queue.take_to_start(id) else {
             return;
         };
+        if let Some(copy) = job.on_computer {
+            let handle = transfer::start_in_process(move |cancelled, report| {
+                local_copy::transfer(&copy, cancelled, report)
+            });
+            self.as_mut().rust_mut().handles.insert(id, handle);
+            self.as_mut().updated(id);
+            return;
+        }
         let meta = self.meta.get(&id).cloned();
         // Files as another user (experimental): through its shell while one runs for the host.
-        // No gate and no Supervisor: there is no ssh process (T7).
+        // No gate and no Supervisor: there is no ssh process (T7). The hold keeps the
+        // shell alive while the transfer runs even after the last panel closes.
         let shell = meta
             .as_ref()
-            .and_then(|m| termigator_core::remote::as_user::active(&m.conn));
+            .and_then(|m| termigator_core::remote::as_user::hold(&m.conn));
         if let (Some(m), Some(shell)) = (meta.clone(), shell) {
             let handle = transfer::start_in_process(move |cancelled, report| {
                 termigator_core::remote::as_user::transfer(
@@ -262,11 +379,25 @@ impl qobject::TransfersCore {
     fn start_now(
         mut self: Pin<&mut Self>,
         id: u64,
-        job: TransferJob,
+        mut job: TransferJob,
         meta: Meta,
         sup: Option<Supervised>,
         ungated: bool,
     ) {
+        if job.relay.is_some() {
+            if ungated {
+                // The gate's rewrite is for the download leg (host A), not the upload leg.
+                job.argv = ungated_argv(&job.argv);
+            }
+            if let Some(relay) = job.relay.take() {
+                let moving = job.moving.take();
+                let supervisor = self.deps.supervisor("TransfersCore").clone();
+                let handle = start_relay(job, sup, relay, moving, supervisor);
+                self.as_mut().rust_mut().handles.insert(id, handle);
+                self.as_mut().updated(id);
+                return;
+            }
+        }
         let handle = if meta.resume {
             // Read on the GUI thread before the spawn: only owned data (`launch`,
             // `conn`, `job`) moves into the worker's argv builder, never a handle
@@ -313,7 +444,13 @@ impl qobject::TransfersCore {
             if ungated {
                 job.argv = ungated_argv(&job.argv);
             }
-            transfer::start(job, sup)
+            match job.moving.take() {
+                Some(source) => {
+                    let supervisor = self.deps.supervisor("TransfersCore").clone();
+                    start_move(job, sup, source, supervisor)
+                }
+                None => transfer::start(job, sup),
+            }
         };
         self.as_mut().rust_mut().handles.insert(id, handle);
         self.as_mut().updated(id);
@@ -433,7 +570,10 @@ impl qobject::TransfersCore {
     }
 
     pub(super) fn resume(mut self: Pin<&mut Self>, id: i32) {
-        let Some((old, meta)) = self.interrupted(id).filter(|(j, _)| !j.upload) else {
+        let Some((old, meta)) = self
+            .interrupted(id)
+            .filter(|(j, _)| termigator_core::remote::transfers::resumable(j))
+        else {
             return;
         };
         // The queue builds the new job; the adapter keeps what it remembers
@@ -448,7 +588,10 @@ impl qobject::TransfersCore {
     }
 
     pub(super) fn retry(mut self: Pin<&mut Self>, id: i32) {
-        let Some((old, meta)) = self.interrupted(id).filter(|(j, _)| j.upload) else {
+        let Some((old, meta)) = self
+            .interrupted(id)
+            .filter(|(j, _)| !termigator_core::remote::transfers::resumable(j))
+        else {
             return;
         };
         self.as_mut().add_job(retried(&old), meta);
@@ -547,3 +690,190 @@ impl qobject::TransfersCore {
         self.pump();
     }
 }
+
+/// Reports through the job's callback and removes the relay folder however the job ends:
+/// success, an error, a cancel or a panic. A cleanup failure becomes a note with the path.
+struct RelayReport<'a> {
+    dir: PathBuf,
+    report: &'a mut dyn FnMut(Event),
+}
+
+impl RelayReport<'_> {
+    fn emit(&mut self, event: Event) {
+        (self.report)(event);
+    }
+}
+
+impl Drop for RelayReport<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = relay::cleanup(&self.dir) {
+            (self.report)(Event::Note {
+                message: format!(
+                    "Could not remove the relay folder {}: {e}",
+                    self.dir.display()
+                ),
+            });
+        }
+    }
+}
+
+/// A stage's environment (process env plus the job's secrets) wiped when the stage ends.
+struct WipedEnv(BTreeMap<OsString, OsString>);
+
+impl Drop for WipedEnv {
+    fn drop(&mut self) {
+        vault::wipe_env(&mut self.0);
+    }
+}
+
+fn stage_env(job: &TransferJob) -> BTreeMap<OsString, OsString> {
+    let mut env = platform::process_env();
+    env.extend(job.env.iter().map(|(k, v)| {
+        (
+            OsString::from(k),
+            platform::os_string_from_vec(v.expose().to_vec()),
+        )
+    }));
+    env
+}
+
+/// A host-to-host relay (Commander C4.2): creates the private folder, downloads from host A
+/// (`job`, on the attempt `sup` tracks), uploads from the folder to host B (`plan.upload`, no
+/// supervisor), and, for a move, deletes the original on A only after BOTH legs succeeded and
+/// its tree is unchanged (`host_move::run`, with A's environment for the check / delete).
+pub(super) fn start_relay(
+    job: TransferJob,
+    sup: Option<Supervised>,
+    plan: Box<RelayPlan>,
+    source: Option<MoveSource>,
+    supervisor: Arc<Supervisor>,
+) -> transfer::TransferHandle {
+    transfer::start_in_process(move |cancelled, report| {
+        let RelayPlan { upload, dir } = *plan;
+        if let Err(e) = relay::prepare(&dir) {
+            // Not ours to remove (it may be a still-running job's); the attempt never started.
+            if let Some(s) = sup {
+                s.supervisor.withdrawn(s.attempt);
+            }
+            return Err(format!(
+                "Could not create the relay folder {}: {e}",
+                dir.display()
+            ));
+        }
+        let mut report = RelayReport {
+            dir: dir.clone(),
+            report,
+        };
+        let env_a = WipedEnv(stage_env(&job));
+        let mut download = Some((job, sup));
+        let mut upload = Some(upload);
+        let mut copy = |report: &mut dyn FnMut(Event)| -> Result<(), String> {
+            let (job, sup) = download
+                .take()
+                .ok_or_else(|| "relay already ran.".to_owned())?;
+            let first = transfer::start(job, sup);
+            host_move::wait_copy(&first, cancelled, report)?;
+            if cancelled() {
+                return Err("cancelled".to_owned());
+            }
+            let upload = upload
+                .take()
+                .ok_or_else(|| "relay already ran.".to_owned())?;
+            let second = transfer::start(upload, None);
+            host_move::wait_copy(&second, cancelled, report)
+        };
+        if let Some(source) = source {
+            let mut exec = |argv: &Argv, stop: &dyn Fn() -> bool| {
+                run_on_host(&supervisor, argv, &env_a.0, stop)
+            };
+            host_move::run(&source, &mut copy, &mut exec, cancelled, &mut |ev| {
+                report.emit(ev)
+            })
+        } else {
+            copy(&mut |ev| report.emit(ev))
+        }
+    })
+}
+
+/// A move between this computer and a host (`host_move`): on a worker, the original is checked,
+/// scp copies it (on the attempt `sup` tracks), and the checks and the deletion on the host run
+/// as supervised ssh commands that a cancel stops.
+pub(super) fn start_move(
+    job: TransferJob,
+    sup: Option<Supervised>,
+    source: MoveSource,
+    supervisor: Arc<Supervisor>,
+) -> transfer::TransferHandle {
+    transfer::start_in_process(move |cancelled, report| {
+        let mut env = platform::process_env();
+        env.extend(job.env.iter().map(|(k, v)| {
+            (
+                OsString::from(k),
+                platform::os_string_from_vec(v.expose().to_vec()),
+            )
+        }));
+        let mut exec =
+            |argv: &Argv, stop: &dyn Fn() -> bool| run_on_host(&supervisor, argv, &env, stop);
+        let mut sup = sup;
+        let mut copy = |report: &mut dyn FnMut(Event)| {
+            let scp = transfer::start(job.clone(), sup.take());
+            host_move::wait_copy(&scp, cancelled, report)
+        };
+        let result = host_move::run(&source, &mut copy, &mut exec, cancelled, report);
+        vault::wipe_env(&mut env);
+        result
+    })
+}
+
+/// Runs a check or the deletion of a move on the host: its standard output, or why it failed.
+fn run_on_host(
+    supervisor: &Supervisor,
+    argv: &Argv,
+    env: &BTreeMap<OsString, OsString>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    let argv: Vec<OsString> = argv
+        .iter()
+        .map(|a| platform::os_string_from_vec(a.clone()))
+        .collect();
+    let attempt = supervisor
+        .begin(classify_ssh(&argv).0)
+        .ok_or_else(|| CLOSING_TEXT.to_owned())?;
+    let mut cmd = Command::new(argv);
+    cmd.env = env.clone();
+    cmd.timeout = Some(HOST_STEP_TIMEOUT);
+    let running = spawn_attempt(supervisor, attempt, cmd).map_err(|e| e.to_string())?;
+    let mut stopped = false;
+    let out = loop {
+        match running.receiver().recv_timeout(Duration::from_millis(100)) {
+            Ok(out) => break out,
+            Err(RecvTimeoutError::Timeout) if !stopped && cancelled() => {
+                // The Supervisor hears of the cancel first, like every other caller.
+                supervisor.cancelled(attempt);
+                running.cancel_handle().cancel();
+                stopped = true;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("exit -1".to_owned()),
+        }
+    };
+    report_exit(supervisor, attempt, &out);
+    match out.code() {
+        _ if out.cancelled => Err("cancelled".to_owned()),
+        // The runner caps the output: a cut tree is no proof of an unchanged one.
+        _ if out.stdout_truncated => Err("its tree is too large to check.".to_owned()),
+        _ if out.timed_out => Err(format!("timed out after {}s.", HOST_STEP_TIMEOUT.as_secs())),
+        0 => Ok(out.stdout),
+        rc => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            Err(if err.is_empty() {
+                format!("exit {rc}")
+            } else {
+                err
+            })
+        }
+    }
+}
+
+/// How long one check (`find` over the item's tree) or the deletion may take on the host.
+const HOST_STEP_TIMEOUT: Duration = Duration::from_secs(600);

@@ -50,6 +50,7 @@ Item {
         host.shell.tray.visible = host.shell.controller.windowBool("tray_icon", true) && host.shell.tray.available;
         host.shell.sidebarRight = host.shell.controller.sidebarOnRight();
         host.shell.sidebarKeepTab = host.shell.controller.windowBool("sidebar_keep_tab", false);
+        host.shell.commanderOn = host.shell.controller.windowBool("commander_experimental", false);
         host.shell.controller.persist();
     }
 

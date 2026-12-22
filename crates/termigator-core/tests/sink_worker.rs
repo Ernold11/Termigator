@@ -61,17 +61,25 @@ fn log_body(bytes: &[u8]) -> &[u8] {
     &bytes[after..]
 }
 
-/// The cast file as lines with every event stamp replaced by `t`: the
-/// recording's start mono is the worker's real `Instant::now()` at the
-/// `start_recording` message — not injectable — so the stamps cannot be made
-/// exactly equal; the decoded content and the order are what the comparison
-/// asserts.
+/// The cast file as lines with every event stamp and the header's wall-clock
+/// `timestamp` replaced by `t`: the recording's start mono and its header wall
+/// second come from the real `Instant::now()` / `SystemTime::now()` at the
+/// `start_recording` message — not injectable — so they cannot be made exactly
+/// equal; the decoded content and the order are what the comparison asserts.
 fn cast_normalized(path: &Path) -> Vec<String> {
     String::from_utf8_lossy(&fs::read(path).unwrap())
         .lines()
-        .map(|l| match l.strip_prefix('[').and_then(|s| s.find(',')) {
-            Some(comma) => format!("[t{}", &l[comma + 1..]),
-            None => l.to_owned(),
+        .map(|l| {
+            if let Some(pos) = l.find("\"timestamp\": ")
+                && let rest = &l[pos + "\"timestamp\": ".len()..]
+            {
+                let end = rest.find([',', '}']).unwrap_or(rest.len());
+                return format!("{}\"timestamp\": t{}", &l[..pos], &rest[end..]);
+            }
+            match l.strip_prefix('[').and_then(|s| s.find(',')) {
+                Some(comma) => format!("[t{}", &l[comma + 1..]),
+                None => l.to_owned(),
+            }
         })
         .collect()
 }

@@ -68,6 +68,12 @@ impl Injected {
         Self(Some((handle, supervisor)))
     }
 
+    /// The injected handle when there is one (e.g. for a destructor, which must not fail
+    /// loudly when the object was never initialized).
+    pub(crate) fn handle_opt(&self) -> Option<&AppStateHandle> {
+        self.0.as_ref().map(|(handle, _)| handle)
+    }
+
     /// The checked handle: an object that `initialize()` did not inject fails loudly here
     /// instead of silently working on a default config.
     pub(crate) fn handle(&self, owner: &str) -> &AppStateHandle {
@@ -116,6 +122,7 @@ mod tests {
             gates: crate::app::gates::GateRegistry::new(crate::app::cm_gate::Budgets::default()),
             plain_shell_lines: Vec::new(),
             transfer_queues: std::collections::HashMap::new(),
+            commander_conns: std::collections::HashMap::new(),
             restart: false,
             update: Default::default(),
         }

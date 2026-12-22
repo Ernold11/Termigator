@@ -20,6 +20,7 @@ const QML_FILES: &[&str] = &[
     "qml/shell/LocalShellCheck.qml",
     "qml/shell/SshCheck.qml",
     "qml/shell/E2eCheck.qml",
+    "qml/shell/E2eCommander.qml",
     "qml/shell/ShellMenuCheck.qml",
     "qml/import/ImportWinCheck.qml",
     "qml/shell/SoundCheck.qml",
@@ -28,6 +29,7 @@ const QML_FILES: &[&str] = &[
     "qml/terminal/TerminalView.qml",
     "qml/terminal/TerminalFindBar.qml",
     "qml/terminal/TerminalSmoke.qml",
+    "qml/terminal/PasteSmoke.qml",
     "qml/terminal/GridCheck.qml",
     "qml/shell/ShellWindow.qml",
     "qml/shell/ShellTray.qml",
@@ -142,27 +144,46 @@ const QML_FILES: &[&str] = &[
     "qml/vault/ChoiceDialog.qml",
     "qml/vault/MessageBoxDialog.qml",
     "qml/vault/MasterPasswordDialog.qml",
+    "qml/vault/PlainPasswordDialog.qml",
     "qml/vault/CredentialsDialog.qml",
     "qml/vault/GenerateKeyDialog.qml",
     "qml/vault/SshKeysDialog.qml",
     "qml/vault/VaultSmoke.qml",
     "qml/files/FilesHost.qml",
     "qml/files/FilesSession.qml",
+    "qml/files/CommanderSession.qml",
+    "qml/files/CommanderSide.qml",
+    "qml/files/CommanderView.qml",
+    "qml/files/CommanderTransferDialog.qml",
     "qml/files/FilesSidePanel.qml",
     "qml/files/FilesPanel.qml",
     "qml/files/FilesBanners.qml",
+    "qml/files/FileActions.qml",
+    "qml/files/FileActionsCheck.qml",
     "qml/files/FilesDialogs.qml",
-    "qml/files/RemoteList.qml",
+    "qml/files/FileMenu.qml",
+    "qml/files/FileList.qml",
+    "qml/files/FileSide.qml",
+    "qml/files/ResourceFooter.qml",
     "qml/files/ColumnGrip.qml",
     "qml/files/HeaderCell.qml",
     "qml/files/LocalPane.qml",
+    "qml/files/PathBar.qml",
+    "qml/files/AuthRow.qml",
+    "qml/files/PasswordRow.qml",
     "qml/files/TransfersView.qml",
     "qml/files/PermissionsDialog.qml",
     "qml/files/SyncDialog.qml",
     "qml/files/FilesSmoke.qml",
     "qml/files/FilesKeysSmoke.qml",
+    "qml/files/FilesLocalCheck.qml",
+    "qml/files/CommanderCheck.qml",
+    "qml/files/CommanderHostCheck.qml",
+    "qml/files/CommanderOffCheck.qml",
     "qml/files/FilesCheck.qml",
+    "qml/files/FileMenuCheck.qml",
     "qml/files/FilesAuthCheck.qml",
+    "qml/files/FilesVaultCheck.qml",
     "qml/files/FilesFollowCheck.qml",
     "qml/files/LocalCwdCheck.qml",
     "qml/rdp/RdpHost.qml",
@@ -195,6 +216,8 @@ fn main() {
         .cpp_file("src/shell_native.cpp")
         .cpp_file("src/preferences_native.cpp")
         .cpp_file("src/terminal_native.cpp")
+        .cpp_file("src/files_native.h")
+        .cpp_file("src/files_native.cpp")
         .cpp_file("src/message_native.h")
         .cpp_file("src/message_native.cpp")
         .cpp_file("src/session_native.h")
@@ -216,6 +239,27 @@ fn main() {
                 [16, 24, 32, 48, 64, 128, 256, 512].into_iter().fold(
                     QResource::new()
                         .prefix("/qt/qml/Termigator")
+                        // Resource footer icons (mask, tinted by the footer).
+                        .file(
+                            QResourceFile::new("../../assets/footer/cpu.svg")
+                                .alias("qml/assets/footer/cpu.svg"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/footer/ram.svg")
+                                .alias("qml/assets/footer/ram.svg"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/footer/disk.svg")
+                                .alias("qml/assets/footer/disk.svg"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/footer/warning.svg")
+                                .alias("qml/assets/footer/warning.svg"),
+                        )
+                        .file(
+                            QResourceFile::new("../../assets/footer/net.svg")
+                                .alias("qml/assets/footer/net.svg"),
+                        )
                         // The logo (empty pane, update dialog) and its chomp (scripts/make-logo.py).
                         .file(
                             QResourceFile::new("../../assets/termigator-croc.png")

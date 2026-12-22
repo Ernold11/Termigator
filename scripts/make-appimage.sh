@@ -209,9 +209,13 @@ for f in "$LIC/packages/SOURCES.txt" ${SOURCES_DIR:+"$SOURCES_DIR/SOURCES.txt"};
     [[ -f $f ]] && printf '\n%s\n' "$rt_src" >>"$f"
 done
 
+# AppImageUpdate reads this: the newest GitHub release's .zsync (written when the release is collected,
+# next to the AppImage with its versioned name: release.yml, scripts/release-assets.sh).
+UPDATE_INFO='gh-releases-zsync|Ernold11|Termigator|latest|Termigator-*-x86_64.AppImage.zsync'
+
 say "Packing"
-rm -f "$OUT/Termigator-x86_64.AppImage"
+rm -f "$OUT/Termigator-x86_64.AppImage" "$OUT/Termigator-x86_64.AppImage.zsync"
 # --appimage-extract-and-run belongs to appimagetool's own runtime: it works only as the first argument.
-ARCH=x86_64 appimagetool --appimage-extract-and-run "${runtime[@]}" "$APPDIR" "$OUT/Termigator-x86_64.AppImage" >/dev/null 2>&1 ||
-    ARCH=x86_64 appimagetool "${runtime[@]}" "$APPDIR" "$OUT/Termigator-x86_64.AppImage"
+ARCH=x86_64 appimagetool --appimage-extract-and-run "${runtime[@]}" -u "$UPDATE_INFO" "$APPDIR" "$OUT/Termigator-x86_64.AppImage" >/dev/null 2>&1 ||
+    ARCH=x86_64 appimagetool "${runtime[@]}" -u "$UPDATE_INFO" "$APPDIR" "$OUT/Termigator-x86_64.AppImage"
 ls -lh "$OUT/Termigator-x86_64.AppImage"

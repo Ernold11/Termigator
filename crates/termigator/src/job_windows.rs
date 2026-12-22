@@ -145,8 +145,14 @@ mod tests {
             .expect("child");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("STARTED=true"), "ping never started:\n{text}");
-        std::thread::sleep(std::time::Duration::from_millis(2500));
-        let left = ping_with_mark_running(PTY_MARK);
+        // A busy machine takes longer than the job object to report the process gone.
+        let started = std::time::Instant::now();
+        let mut left = ping_with_mark_running(PTY_MARK);
+        while left && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            left = ping_with_mark_running(PTY_MARK);
+        }
+        println!("GONE_AFTER={:?}", started.elapsed());
         if left {
             let _ = Std::new("taskkill")
                 .args(["/F", "/IM", "PING.EXE"])

@@ -162,11 +162,19 @@ fn type_name(kind: u64) -> String {
         .map_or_else(|| format!("type {kind}"), |n| (*n).to_owned())
 }
 
+/// MobaXterm writes the name of a saved credential as `[cred]` in the user field; it is not
+/// a login name.
+pub fn is_credential_ref(user: &str) -> bool {
+    let u = strip_space(user);
+    u.len() >= 2 && u.starts_with('[') && u.ends_with(']')
+}
+
 struct SshBookmark {
     host: String,
     user: String,
     port: String,
     identity: Option<String>,
+    credential_ref: bool,
 }
 
 fn parse_ssh_value(rest: &str) -> Option<SshBookmark> {
@@ -181,15 +189,20 @@ fn parse_ssh_value(rest: &str) -> Option<SshBookmark> {
     let port = strip_space(parts[2]);
     let port = if port.is_empty() { "22" } else { port }.to_owned();
     let mut user = strip_space(parts[3]).to_owned();
+    let mut credential_ref = is_credential_ref(&user);
     if host.is_empty() {
         return None;
     }
-    if user.is_empty()
+    if (user.is_empty() || credential_ref)
         && let Some((u, h)) = host.split_once('@')
         && !u.is_empty()
         && !h.is_empty()
     {
         (user, host) = (strip_space(u).to_owned(), strip_space(h).to_owned());
+        credential_ref |= is_credential_ref(&user);
+    }
+    if is_credential_ref(&user) {
+        user.clear();
     }
     const MARKERS: [&str; 9] = [
         ".ssh",
@@ -233,6 +246,7 @@ fn parse_ssh_value(rest: &str) -> Option<SshBookmark> {
         user,
         port,
         identity,
+        credential_ref,
     })
 }
 
@@ -431,10 +445,8 @@ fn text_value(s: &str) -> Value {
     Value::Str(s.to_owned())
 }
 
-/// An RDP, VNC, Telnet or SFTP bookmark; `None` for anything else or a malformed one.
-fn remote_desktop_row(label: &str, rest: &str, group: &str, local_user: &str) -> Option<Value> {
-    let kind = session_type(rest)?;
-    let parts: Vec<&str> = if rest.matches('#').count() >= 2 {
+fn rd_parts(rest: &str) -> Vec<&str> {
+    if rest.matches('#').count() >= 2 {
         rest.split('#')
             .nth(2)
             .unwrap_or_default()
@@ -442,7 +454,21 @@ fn remote_desktop_row(label: &str, rest: &str, group: &str, local_user: &str) ->
             .collect()
     } else {
         Vec::new()
-    };
+    }
+}
+
+/// Splits `DOMAIN\user` into its two non-empty parts; anything else is the bare user.
+fn split_domain(user: &str) -> (Option<&str>, &str) {
+    match user.split_once('\\') {
+        Some((domain, name)) if !domain.is_empty() && !name.is_empty() => (Some(domain), name),
+        _ => (None, user),
+    }
+}
+
+/// An RDP, VNC, Telnet or SFTP bookmark; `None` for anything else or a malformed one.
+fn remote_desktop_row(label: &str, rest: &str, group: &str, local_user: &str) -> Option<Value> {
+    let kind = session_type(rest)?;
+    let parts = rd_parts(rest);
     if ![MOBA_RDP, MOBA_VNC, MOBA_TELNET, MOBA_SFTP].contains(&kind) || parts.len() < 3 {
         return None;
     }
@@ -476,19 +502,23 @@ fn remote_desktop_row(label: &str, rest: &str, group: &str, local_user: &str) ->
     }
     if kind == MOBA_SFTP {
         let user = parts.get(3).map_or("", |u| strip_space(u));
-        r.push(("user", sv(if user.is_empty() { local_user } else { user })));
+        let user = if user.is_empty() || is_credential_ref(user) {
+            local_user
+        } else {
+            user
+        };
+        r.push(("user", sv(user)));
     }
     if kind == MOBA_RDP && parts.len() > 3 {
-        let mut user = strip_space(parts[3]).to_owned();
-        if let Some((domain, name)) = user.split_once('\\')
-            && !domain.is_empty()
-            && !name.is_empty()
-        {
-            r.push(("domain", sv(domain)));
-            user = name.to_owned();
-        }
-        if !user.is_empty() {
-            r.push(("user", sv(user)));
+        let user = strip_space(parts[3]);
+        let (domain, name) = split_domain(user);
+        if !is_credential_ref(name) {
+            if let Some(domain) = domain {
+                r.push(("domain", sv(domain)));
+            }
+            if !name.is_empty() {
+                r.push(("user", sv(name)));
+            }
         }
     }
     if !group.is_empty() {
@@ -520,6 +550,42 @@ pub fn parse_moba_export(text: &str, local_user: &str) -> (Vec<Value>, Vec<(Stri
         }
     }
     (rows, skipped)
+}
+
+/// Labels (cut like the imported rows) of SSH, SFTP and RDP sessions whose user field is a
+/// saved MobaXterm credential `[name]`, in file order, without duplicates.
+pub fn credential_sessions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (label, rest, _group) in bookmark_lines(text) {
+        if label.to_lowercase() == "imgnum" {
+            continue;
+        }
+        let Some(kind) = session_type(&rest) else {
+            continue;
+        };
+        let was_ref = match kind {
+            MOBA_SSH => parse_ssh_value(&rest).is_some_and(|b| b.credential_ref),
+            MOBA_SFTP | MOBA_RDP => {
+                let parts = rd_parts(&rest);
+                parts.len() >= 3
+                    && !strip_space(parts[1]).is_empty()
+                    && match parts.get(3).map(|u| strip_space(u)) {
+                        Some(raw) if kind == MOBA_SFTP => is_credential_ref(raw),
+                        Some(raw) => is_credential_ref(split_domain(raw).1),
+                        None => false,
+                    }
+            }
+            _ => false,
+        };
+        if was_ref {
+            let label = truncate_chars(&label, 120);
+            if seen.insert(label.clone()) {
+                out.push(label);
+            }
+        }
+    }
+    out
 }
 
 fn field_text(c: &Value, key: &str) -> String {

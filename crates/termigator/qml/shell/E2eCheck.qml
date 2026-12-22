@@ -21,6 +21,7 @@ Item {
     property bool opened: false
     property bool asUserAsked: false
     property bool cded: false
+    property var moved: null
 
     function arg(name) {
         return Qt.application.arguments.filter(a => a.startsWith(name + "=")).map(a => a.slice(name.length + 1))[0] || "";
@@ -52,6 +53,24 @@ Item {
         return null;
     }
 
+    function findShown(name, item) {
+        if (item.objectName === name && item.visible)
+            return item;
+        for (const c of item.children) {
+            const f = findShown(name, c);
+            if (f)
+                return f;
+        }
+        return null;
+    }
+
+    // The footer in the view of `tab` has data.
+    function footerShown(tab) {
+        const pane = tab ? shell.panesArea.viewOf(tab) : null;
+        const view = pane ? pane.views[tab.tabId] : null;
+        return !!view && findShown("resourceFooterContent", view) !== null;
+    }
+
     // The Files side panel follows the active session; created lazily on the first visit.
     function showFiles() {
         shell.sideTabBar.currentIndex = 1;
@@ -81,10 +100,40 @@ Item {
         }
     }
 
+    function twoTabs(footer) {
+        return [start,
+            {
+                "name": "open two",
+                "fn": () => {
+                    shell.openConnection(entryJson);
+                    shell.openConnection(entryJson);
+                }
+            },
+            {
+                "name": "files lists",
+                "fn": () => showFiles() && listed()
+            },
+            {
+                "name": "settle",
+                // The startup commands of both tabs run after their login.
+                "fn": () => check.hold(3000)
+            },
+            {
+                // The footer reads over the tab's master (the test still counts one login).
+                "name": footer ? "footer shows the host" : "no footer",
+                "fn": () => (check.findShown("resourceFooterContent", shell.contentItem) !== null) === footer
+            }, quit];
+    }
+
     readonly property var scenarios: ({
             // Two tabs to one host started in the same tick (like a session restore): the second
             // waits at the ControlMaster gate and rides the first one's master — one login.
-            "two_tabs": [start,
+            "two_tabs": twoTabs(true),
+            // The same with ControlMaster off: every tab logs in, and the footer never does.
+            "two_tabs_apart": twoTabs(false),
+            // The footer through its own shell (Windows' way, TERMIGATOR_FOOTER_SHELL): two tabs of one
+            // host share it, and a tab moved to a window of its own keeps it. The test counts logins.
+            "footer_shell": [start,
                 {
                     "name": "open two",
                     "fn": () => {
@@ -93,13 +142,44 @@ Item {
                     }
                 },
                 {
-                    "name": "files lists",
-                    "fn": () => showFiles() && listed()
+                    "name": "footer shows the host",
+                    "fn": () => footerShown(shell.panesArea.activeTab)
                 },
                 {
-                    "name": "settle",
-                    // The startup commands of both tabs run after their login.
-                    "fn": () => check.hold(3000)
+                    "name": "switch",
+                    "fn": () => shell.panesArea.cycleTab(1)
+                },
+                {
+                    "name": "the other tab's footer too",
+                    "fn": () => footerShown(shell.panesArea.activeTab)
+                },
+                {
+                    "name": "detach",
+                    "fn": () => {
+                        check.moved = shell.panesArea.activeTab;
+                        shell.panesArea.detachTab(check.moved);
+                    }
+                },
+                {
+                    "name": "its new view too",
+                    "fn": () => footerShown(check.moved) && check.hold(3000)
+                },
+                {
+                    // The last session takes the connection along: the next one needs a login again.
+                    "name": "close both",
+                    "fn": () => shell.panesArea.tabList.slice().forEach(t => shell.panesArea.closeTab(t, false, true))
+                },
+                {
+                    "name": "closed",
+                    "fn": () => shell.panesArea.tabList.length === 0 && check.hold(2000)
+                },
+                {
+                    "name": "open again",
+                    "fn": () => shell.openConnection(entryJson)
+                },
+                {
+                    "name": "footer again",
+                    "fn": () => footerShown(shell.panesArea.activeTab)
                 }, quit],
             // Files opened while the tab is still logging in (the proxy holds the login back):
             // the listing waits at the gate for the tab's master instead of a login of its own.

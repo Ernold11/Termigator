@@ -55,9 +55,9 @@ Item {
         },
         () => {
             const panel = find("filesPanel", shell.contentItem);
-            if (!panel || !panel.local || panel.local.currentDir() !== (arg("--expect") || arg("--cd")) || panel.local.model.count === 0)
+            if (!panel || !panel.local || panel.local.currentDir() !== (arg("--expect") || arg("--cd")) || panel.local.model === 0)
                 return false;
-            console.log("local cwd check: Files local pane follows to", panel.local.currentDir(), "entries", panel.local.model.count);
+            console.log("local cwd check: Files local pane follows to", panel.local.currentDir(), "entries", panel.local.model);
             if (!shell.controller.smokeTestShot)
                 return Qt.exit(0);
             shell.sideTabBar.currentIndex = 1;
@@ -79,7 +79,7 @@ Item {
             if (++check.waited > 60) {
                 const panel = check.find("filesPanel", check.shell.contentItem);
                 console.error("local cwd check: timeout at step", check.step, "remoteCwd =", JSON.stringify(check.session() ? check.session().remoteCwd : "-"),
-                    "pane =", panel && panel.local ? JSON.stringify(panel.local.currentDir()) + " entries " + panel.local.model.count : "-");
+                    "pane =", panel && panel.local ? JSON.stringify(panel.local.currentDir()) + " entries " + panel.local.model : "-");
                 return Qt.exit(1);
             }
             let result;

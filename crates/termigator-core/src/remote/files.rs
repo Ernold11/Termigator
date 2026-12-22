@@ -11,9 +11,9 @@
 //! [`FilesService::side_stat_done`]. Cancellation handles and supervisor attempts stay
 //! adapter-side, keyed by the same token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use serde_json::Value as J;
 
@@ -22,9 +22,11 @@ use crate::config::model::{strip_space, truthy, value_str};
 use crate::proto::ssh::Env;
 use crate::remote::follow::FollowBook;
 use crate::remote::listing::{
-    Argv, RemoteEntry, RemoteOps, display_name, host_key, human_size, is_auth_failure,
-    marked_windows, parse_ls_output, remote_join, remote_parent, with_typed_password,
+    Argv, RemoteEntry, RemoteOps, display_name, host_key, human_size, is_auth_failure, is_windows,
+    machine_key, marked_windows, parse_df_output, parse_df_space, parse_du_output, parse_ls_output,
+    remote_join, remote_parent, with_typed_password,
 };
+use crate::remote::local_list::{self, DirSizeCancel, LocalDone, LocalWork};
 use crate::remote::panel::{
     self, DragPayload, EditSession, EditUpload, Fingerprint, Finish, Follow, HostBinding,
     PanelState, Row, SortColumn, Ticket,
@@ -45,6 +47,254 @@ pub fn err_text(stderr: &[u8], rc: i32) -> String {
         Some(l) => l.to_owned(),
         None => format!("failed (exit {rc})"),
     }
+}
+
+/// Resource metrics of the active host or this computer: CPU usage percent (0-100),
+/// memory used / total in GiB, free / total disk in GiB, network rates in bytes per second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResourceStats {
+    pub cpu: f64,
+    pub ram_used: f64,
+    pub ram_total: f64,
+    pub disk_free: f64,
+    pub disk_total: f64,
+    pub net_rx: f64,
+    pub net_tx: f64,
+}
+
+impl ResourceStats {
+    /// The JSON QML reads: `{cpu, ramUsed, ramTotal, diskFree, diskTotal, netRx, netTx}`.
+    pub fn json(&self) -> String {
+        serde_json::json!({
+            "cpu": self.cpu,
+            "ramUsed": self.ram_used,
+            "ramTotal": self.ram_total,
+            "diskFree": self.disk_free,
+            "diskTotal": self.disk_total,
+            "netRx": self.net_rx,
+            "netTx": self.net_tx,
+        })
+        .to_string()
+    }
+}
+
+fn round_to(v: f64, places: i32) -> f64 {
+    let factor = 10_f64.powi(places);
+    (v * factor).round() / factor
+}
+
+/// `(MemTotal, MemAvailable)` in KiB from `/proc/meminfo` lines.
+fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
+    let mut total = None;
+    let mut avail = None;
+    // Kernels before 3.14 and WSL1 report no MemAvailable: free memory and the caches instead.
+    let mut reclaimable = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = rest.split_whitespace().next()?.parse::<u64>().ok();
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail = rest.split_whitespace().next()?.parse::<u64>().ok();
+        } else if let Some(rest) = ["MemFree:", "Buffers:", "Cached:"]
+            .iter()
+            .find_map(|k| line.strip_prefix(k))
+        {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            reclaimable = Some(reclaimable.unwrap_or(0u64).saturating_add(kb));
+        }
+    }
+    Some((total?, avail.or(reclaimable)?))
+}
+
+/// Raw counters of one local read: `/proc/stat` CPU jiffies and `/proc/net/dev` byte totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceCounters {
+    pub cpu_idle: u64,
+    pub cpu_total: u64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+}
+
+/// One local resource read: its raw counters, memory, disk and the moment it was taken.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalResourceSample {
+    pub counters: ResourceCounters,
+    pub total_kb: u64,
+    pub avail_kb: u64,
+    pub disk_free: u64,
+    pub disk_total: u64,
+    pub at: Instant,
+}
+
+fn stats_from(
+    cpu: f64,
+    net_rx: f64,
+    net_tx: f64,
+    total_kb: u64,
+    avail_kb: u64,
+    disk_free: u64,
+    disk_total: u64,
+) -> ResourceStats {
+    let kib_per_gib = 1024.0 * 1024.0;
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    ResourceStats {
+        cpu: round_to(cpu, 1),
+        ram_used: round_to(total_kb.saturating_sub(avail_kb) as f64 / kib_per_gib, 1),
+        ram_total: round_to(total_kb as f64 / kib_per_gib, 1),
+        disk_free: round_to(disk_free as f64 / gib, 1),
+        disk_total: round_to(disk_total as f64 / gib, 1),
+        net_rx: round_to(net_rx, 0),
+        net_tx: round_to(net_tx, 0),
+    }
+}
+
+/// `(idle, total)` CPU jiffies from the first `cpu ` line of `/proc/stat` (idle includes
+/// iowait; guest time is already counted in user / nice).
+pub fn parse_proc_stat(text: &str) -> Option<(u64, u64)> {
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    let fields: Vec<&str> = line.split_whitespace().skip(1).collect();
+    if fields.len() < 4 {
+        return None;
+    }
+    let mut vals = [0u64; 8];
+    for (i, v) in vals.iter_mut().enumerate() {
+        if let Some(f) = fields.get(i) {
+            *v = f.parse::<u64>().ok()?;
+        }
+    }
+    let idle = vals[3].checked_add(vals[4])?;
+    let total = vals.iter().try_fold(0u64, |a, &b| a.checked_add(b))?;
+    Some((idle, total))
+}
+
+/// Summed `(rx, tx)` bytes over every interface of `/proc/net/dev`.
+pub fn parse_proc_net_dev(text: &str) -> Option<(u64, u64)> {
+    let mut rx = 0u64;
+    let mut tx = 0u64;
+    let mut any = false;
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 9 {
+            continue;
+        }
+        let r = fields[0].parse::<u64>().ok()?;
+        let t = fields[8].parse::<u64>().ok()?;
+        rx = rx.checked_add(r)?;
+        tx = tx.checked_add(t)?;
+        any = true;
+    }
+    any.then_some((rx, tx))
+}
+
+/// CPU usage percent between two samples (0 when no CPU time passed).
+fn cpu_percent(prev: &ResourceCounters, curr: &ResourceCounters) -> f64 {
+    let total = curr.cpu_total.saturating_sub(prev.cpu_total);
+    if total == 0 {
+        return 0.0;
+    }
+    let idle = curr.cpu_idle.saturating_sub(prev.cpu_idle).min(total);
+    (total - idle) as f64 * 100.0 / total as f64
+}
+
+/// Resource metrics from a local sample, with CPU and network rates against the previous one
+/// (no previous sample: 0 %, 0 B/s).
+pub fn local_resource_stats(
+    prev: Option<&LocalResourceSample>,
+    curr: &LocalResourceSample,
+) -> ResourceStats {
+    let (cpu, net_rx, net_tx) = match prev {
+        Some(prev) => {
+            let dt = curr.at.saturating_duration_since(prev.at).as_secs_f64();
+            let (rx, tx) = if dt > 0.0 {
+                (
+                    curr.counters.net_rx.saturating_sub(prev.counters.net_rx) as f64 / dt,
+                    curr.counters.net_tx.saturating_sub(prev.counters.net_tx) as f64 / dt,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            (cpu_percent(&prev.counters, &curr.counters), rx, tx)
+        }
+        None => (0.0, 0.0, 0.0),
+    };
+    stats_from(
+        cpu,
+        net_rx,
+        net_tx,
+        curr.total_kb,
+        curr.avail_kb,
+        curr.disk_free,
+        curr.disk_total,
+    )
+}
+
+/// The host resource command's output (`CPU <pct>`, `NET <rx> <tx>` bytes/s, `MemTotal:` /
+/// `MemAvailable:` lines and a `df -Pk` line); `None` when any part is missing or unreadable.
+pub fn parse_resource_output(text: &[u8]) -> Option<ResourceStats> {
+    let text = String::from_utf8_lossy(text);
+    let mut cpu = None;
+    let mut net = None;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() >= 2 && fields[0] == "CPU" {
+            cpu = fields[1]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 100.0));
+        } else if fields.len() >= 3 && fields[0] == "NET" {
+            let rx = fields[1]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0);
+            let tx = fields[2]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0);
+            net = rx.zip(tx);
+        }
+    }
+    let (net_rx, net_tx) = net?;
+    let (total_kb, avail_kb) = parse_meminfo(&text)?;
+    let (disk_free, disk_total) = parse_df_space(text.as_bytes())?;
+    Some(stats_from(
+        cpu?, net_rx, net_tx, total_kb, avail_kb, disk_free, disk_total,
+    ))
+}
+
+/// This computer's resource sample on Linux (`/proc/stat`, `/proc/net/dev`, `/proc/meminfo`,
+/// `statvfs(cwd)`); `None` elsewhere (Windows is sampled by the app, which may call its API).
+#[cfg(target_os = "linux")]
+pub fn local_resource_sample(cwd: &[u8]) -> Option<LocalResourceSample> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let (cpu_idle, cpu_total) = parse_proc_stat(&stat)?;
+    let net = std::fs::read_to_string("/proc/net/dev").ok()?;
+    let (net_rx, net_tx) = parse_proc_net_dev(&net)?;
+    let mem = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let (total_kb, avail_kb) = parse_meminfo(&mem)?;
+    let (disk_free, disk_total) = local_list::disk_space(cwd)?;
+    Some(LocalResourceSample {
+        counters: ResourceCounters {
+            cpu_idle,
+            cpu_total,
+            net_rx,
+            net_tx,
+        },
+        total_kb,
+        avail_kb,
+        disk_free,
+        disk_total,
+        at: Instant::now(),
+    })
+}
+
+/// Not Linux: no `/proc` (the footer shows "—").
+#[cfg(not(target_os = "linux"))]
+pub fn local_resource_sample(_cwd: &[u8]) -> Option<LocalResourceSample> {
+    None
 }
 
 /// The status line under a listing.
@@ -70,6 +320,27 @@ pub fn clash_question(names: &[String], place: &str) -> String {
     )
 }
 
+/// The JSON of a folder's names for Commander's collision check: hidden entries included;
+/// `ignoreCase`: names differing only by case are one file there.
+fn names_json(entries: &[RemoteEntry], ignore_case: bool) -> String {
+    let names: Vec<J> = entries
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "name": display_name(&e.name),
+                "isDir": e.is_dir,
+                "isLink": e.is_link,
+            })
+        })
+        .collect();
+    serde_json::json!({ "names": names, "ignoreCase": ignore_case }).to_string()
+}
+
+/// The failure JSON of [`FilesService::list_names`]: never an empty list.
+fn names_error(dir: &[u8]) -> String {
+    serde_json::json!({ "error": format!("Cannot list {}", display_name(dir)) }).to_string()
+}
+
 /// The bare name of a local path (`""` when it has none).
 pub fn base_name(p: &Path) -> String {
     p.file_name()
@@ -77,12 +348,62 @@ pub fn base_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Whether opening `name` with the default program is unsafe: a case-insensitive extension this
+/// computer's desktop runs or installs; `.desktop` / `.appimage` on any system.
+pub fn is_executable_name(name: &[u8]) -> bool {
+    is_executable_on(std::env::consts::OS, name)
+}
+
+fn is_executable_on(os: &str, name: &[u8]) -> bool {
+    let base = name
+        .rsplit(|b| *b == b'/' || *b == b'\\')
+        .next()
+        .unwrap_or(name);
+    let Some(dot) = base.iter().rposition(|b| *b == b'.') else {
+        return false;
+    };
+    let Ok(ext) = std::str::from_utf8(&base[dot + 1..]) else {
+        return false;
+    };
+    let list = match os {
+        "windows" => {
+            "exe com bat cmd ps1 psm1 vbs vbe js jse wsf wsh msi msp cpl scr hta jar lnk url scf \
+             reg pif dll sys py pyw pyz pyc sh msc chm inf application appref-ms msix appx \
+             appinstaller settingcontent-ms rb pl"
+        }
+        "macos" => "command tool terminal app pkg dmg scpt workflow jar",
+        // Wine takes the Windows ones; other scripts (`.sh`, `.js`) open in the editor.
+        _ => "jar exe msi lnk bat cmd url reg scr cpl",
+    };
+    let ext = ext.to_ascii_lowercase();
+    ["desktop", "appimage"]
+        .into_iter()
+        .chain(list.split_ascii_whitespace())
+        .any(|e| e == ext)
+}
+
+/// Whether names differing only by case are one file on this computer's usual disks.
+/// shortcut: by system, not by disk; ask the disk itself if a case-sensitive one must not ask.
+pub const LOCAL_IGNORES_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
 /// The base names of `paths` that `entries` (a remote folder) already has.
-pub fn upload_clash_names(paths: &[String], entries: &[RemoteEntry]) -> Vec<String> {
+pub fn upload_clash_names(
+    paths: &[String],
+    entries: &[RemoteEntry],
+    ignore_case: bool,
+) -> Vec<String> {
+    let key = |name: String| {
+        if ignore_case {
+            name.to_lowercase()
+        } else {
+            name
+        }
+    };
+    let there: HashSet<String> = entries.iter().map(|e| key(display_name(&e.name))).collect();
     paths
         .iter()
         .map(|p| base_name(Path::new(p)))
-        .filter(|b| entries.iter().any(|e| display_name(&e.name) == *b))
+        .filter(|b| there.contains(&key(b.clone())))
         .collect()
 }
 
@@ -126,6 +447,10 @@ pub enum RunPurpose {
     UploadCheck { dir: Vec<u8>, paths: Vec<String> },
 }
 
+/// The exit code an adapter reports for a resource read it did not run: no shared connection.
+pub const RESOURCES_NO_MASTER: i32 = -2;
+const RESOURCE_TRIES: u8 = 3;
+
 /// What a side command ([`FilesEffect::SideRun`]) is for: mostly a remote `stat` of an
 /// edited file.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +461,18 @@ pub enum SideStat {
     Check(EditUpload),
     /// Who runs the terminal below `root` on `host` (the terminal-user probe).
     UserProbe { root: u32, host: String },
+    /// Free space of the shown folder (`df -Pk`, Commander's status line); `generation` drops
+    /// stale answers after a newer folder or side.
+    FreeSpace { generation: u64 },
+    /// Recursive size of the folder row `name` (`du -sk --`); `generation` drops answers
+    /// from before the list was refreshed or the folder changed.
+    DirSize { generation: u64, name: Vec<u8> },
+    /// The names (hidden included) of `dir` for Commander's collision check, answered as
+    /// [`FilesEffect::NamesListed`] with `request`.
+    Names { request: u64, dir: Vec<u8> },
+    /// Resource metrics of the active target (`/proc/stat`, `/proc/net/dev`, `/proc/meminfo`,
+    /// `df -Pk .`); `generation` drops stale answers after the target changed.
+    Resources { generation: u64 },
 }
 
 /// One scp job for the adapter's transfer queue (`transfers_qobj::queue_scp`); the
@@ -148,6 +485,8 @@ pub struct TransferJob {
     pub label: Vec<u8>,
     pub recursive: bool,
     pub purpose: String,
+    /// Move instead of copy: the original is deleted once the copy is checked (`host_move`).
+    pub moving: bool,
 }
 
 /// What the adapter has to do, in order.
@@ -171,6 +510,12 @@ pub enum FilesEffect {
         token: u64,
         argv: Argv,
         purpose: RunPurpose,
+    },
+    /// Do `work` on this computer off the window's thread ([`LocalWork::run`]) and report back
+    /// with [`FilesService::local_done`].
+    RunLocal {
+        token: u64,
+        work: LocalWork,
     },
     /// Run a side command for `token` on `conn` (a remote `stat` of an edited file or the
     /// terminal-user probe): the adapter spawns it as the old `side_command` did — through
@@ -216,11 +561,54 @@ pub enum FilesEffect {
     },
     /// The user went to another folder: the local pane's `navigatedByUser` signal.
     NavigatedByUser,
+    /// A local operation (New folder, Rename, Delete) failed; the text is the reason, also
+    /// kept for the listing that follows it (the local pane's `localOpFailed` signal).
+    LocalOpFailed(String),
     /// The follow state changed: the adapter re-reads follow_on / follow_paused /
     /// terminal_dir.
     FollowChanged,
+    /// Free bytes available on the shown side's filesystem (`None` = unknown).
+    SetFreeSpace(Option<u64>),
+    /// Ask the adapter to stat the local folder's filesystem off the window thread.
+    LocalFreeSpace {
+        generation: u64,
+        path: Vec<u8>,
+    },
+    /// The active target's resource metrics (`None` = no data, the footer shows "—").
+    SetResources(Option<ResourceStats>),
+    /// Ask the adapter to read this computer's resource metrics off the window thread.
+    LocalResources {
+        generation: u64,
+        path: Vec<u8>,
+    },
+    /// Read the host's resources (`script`) through the footer's own shell there
+    /// ([`super::footer_shell`]; `shell` opens it), answered like a side command.
+    FooterRead {
+        token: u64,
+        conn: Value,
+        shell: Argv,
+        script: Argv,
+    },
+    /// Ask the adapter to walk a local folder's tree off the window thread; [`DirSizeCancel`]
+    /// stops the walk when the folder changes or the list refreshes.
+    LocalDirSize {
+        token: u64,
+        path: Vec<u8>,
+        name: Vec<u8>,
+        generation: u64,
+        cancel: DirSizeCancel,
+    },
+    /// A folder's computed size was stored or dropped: the adapter bumps `dirSizeVersion` so
+    /// the Size column and the status line re-read the rows.
+    DirSizeChanged,
     /// The target changed: the adapter retargets its Files-as-another-user state.
     AsUserRetarget,
+    /// The names of a folder asked for with [`FilesService::list_names`]: `{"names":[{"name",
+    /// "isDir"}]}` or `{"error":"Cannot list <dir>"}` (the adapter emits its `namesListed`).
+    NamesListed {
+        request: u64,
+        json: String,
+    },
 }
 
 /// What the adapter's `data()` maps onto the model roles: the content, not the Qt mapping.
@@ -254,14 +642,52 @@ pub struct FilesService {
     refresh_after: bool,
     /// The next command token (panel commands and side commands share the counter).
     next_token: u64,
-    /// Passwords typed into Files this session, by `user@host:port` (memory only).
+    /// Passwords typed into Files this session, by [`machine_key`] (memory only).
     typed_passwords: HashMap<String, Secret>,
     /// A panel command in flight: what it is for and the ticket it was started with
     /// (its cancel handle and supervisor attempt live in the adapter, same token).
     pending: HashMap<u64, (RunPurpose, Ticket)>,
+    /// The folder and the names of `rows` ("" for ".."), and the same before the last change of
+    /// the rows: how a selection finds its rows again ([`Self::carried_rows`]).
+    named: (Vec<u8>, Vec<Vec<u8>>),
+    named_before: (Vec<u8>, Vec<Vec<u8>>),
+    /// The pinned ".." row is left out.
+    no_up_row: bool,
+    /// As `pending`, for a panel that shows this computer.
+    local_pending: HashMap<u64, (LocalWork, Ticket)>,
+    /// What went wrong with the last local operation: said again after the listings that follow
+    /// it on their own, until the user goes on.
+    local_error: Option<String>,
     /// Side runs in flight (a remote `stat` or the terminal-user probe), keyed by the
     /// token their [`FilesEffect::SideRun`] carries.
     side_pending: HashMap<u64, SideStat>,
+    /// Free bytes of the shown folder; `None` until an answer for the current generation.
+    free_space: Option<u64>,
+    /// Bumped by every free-space refresh: older answers are dropped.
+    free_gen: u64,
+    /// Resource metrics of the active target; `None` = no data.
+    resources: Option<ResourceStats>,
+    /// Bumped when the target changes or resources are reset: older answers are dropped.
+    resources_gen: u64,
+    /// A resource read (local worker or host side command) is already on its way.
+    resources_inflight: bool,
+    /// Reads in a row that reached the host and gave nothing; at [`RESOURCE_TRIES`] the footer
+    /// stops asking until the target changes (a host without `/proc`).
+    resources_failures: u8,
+    /// Hosts are read through the footer's own shell: this client has no shared connections.
+    footer_shell: bool,
+    /// `window.resource_footer`: off, nothing is read and no footer connection is asked for.
+    resources_off: bool,
+    /// The previous local counters sample: CPU and network are deltas against it.
+    local_sample: Option<LocalResourceSample>,
+    /// Computed folder sizes of the shown rows, by name, until the list is refreshed.
+    dir_sizes: HashMap<Vec<u8>, u64>,
+    /// Row names whose folder size is still being computed (local walk or host `du`).
+    dir_size_inflight: HashSet<Vec<u8>>,
+    /// Local folder walks in flight, by token: their cancellation switches.
+    dir_size_local: HashMap<u64, DirSizeCancel>,
+    /// Bumped when the rows are rebuilt or the folder changes: stale answers are dropped.
+    dir_size_gen: u64,
     /// The server copy (its `stat` output) each working copy started from.
     edit_base: HashMap<PathBuf, String>,
     /// A save held back because the server copy changed; `edit_overwrite` answers it.
@@ -270,6 +696,8 @@ pub struct FilesService {
     save_targets: HashMap<PathBuf, (Value, Vec<u8>)>,
     /// `purpose` of an Edit download → (host, remote path).
     edit_pending: HashMap<String, (Value, Vec<u8>)>,
+    /// `purpose` of a View download → (host, remote path); opened once, never tracked.
+    view_pending: HashMap<String, (Value, Vec<u8>)>,
     /// The open working copies (the debounce + fingerprint state machine).
     edits: HashMap<PathBuf, EditSession>,
     /// The (mtime, size) the adapter last observed for a working copy.
@@ -302,11 +730,30 @@ impl FilesService {
             next_token: 0,
             typed_passwords: HashMap::new(),
             pending: HashMap::new(),
+            named: Default::default(),
+            named_before: Default::default(),
+            no_up_row: false,
+            local_pending: HashMap::new(),
+            local_error: None,
             side_pending: HashMap::new(),
+            free_space: None,
+            free_gen: 0,
+            resources: None,
+            resources_gen: 0,
+            resources_inflight: false,
+            resources_failures: 0,
+            footer_shell: false,
+            resources_off: false,
+            local_sample: None,
+            dir_sizes: HashMap::new(),
+            dir_size_inflight: HashSet::new(),
+            dir_size_local: HashMap::new(),
+            dir_size_gen: 0,
             edit_base: HashMap::new(),
             edit_conflicts: HashMap::new(),
             save_targets: HashMap::new(),
             edit_pending: HashMap::new(),
+            view_pending: HashMap::new(),
             edits: HashMap::new(),
             edit_seen: HashMap::new(),
             next_edit: 0,
@@ -358,6 +805,25 @@ impl FilesService {
 
     pub fn is_busy(&self) -> bool {
         self.panel.is_busy()
+    }
+
+    /// The panel shows this computer, not a host.
+    pub fn is_local(&self) -> bool {
+        self.panel.is_local()
+    }
+
+    /// Free bytes available for the shown folder (Commander's status line), if known.
+    pub fn free_space(&self) -> Option<u64> {
+        self.free_space
+    }
+
+    /// A path of the panel for showing (on Windows this computer has its own form).
+    fn shown(&self, path: &[u8]) -> String {
+        if self.is_local() {
+            local_list::shown_path(path)
+        } else {
+            display_name(path)
+        }
     }
 
     pub fn is_windows(&self) -> bool {
@@ -436,6 +902,7 @@ impl FilesService {
     /// are dropped without freeing the panel, like the old `pending.clear()`).
     pub fn forget_all_commands(&mut self) {
         self.pending.clear();
+        self.local_pending.clear();
     }
 
     /// The content behind one row, for the adapter's `data()`.
@@ -447,7 +914,7 @@ impl FilesService {
                 let mut tooltip = format!(
                     "{}  {}",
                     e.mode,
-                    display_name(&remote_join(self.panel.cwd(), &e.name))
+                    self.shown(&remote_join(self.panel.cwd(), &e.name))
                 );
                 if !e.link_target.is_empty() {
                     tooltip.push_str(&format!(" -> {}", display_name(&e.link_target)));
@@ -464,7 +931,10 @@ impl FilesService {
                         "text-x-generic"
                     },
                     size_text: if e.is_dir {
-                        String::new()
+                        self.dir_sizes
+                            .get(&e.name)
+                            .map(|b| human_size(i64::try_from(*b).unwrap_or(i64::MAX)))
+                            .unwrap_or_default()
                     } else {
                         human_size(e.size)
                     },
@@ -477,20 +947,41 @@ impl FilesService {
         }
     }
 
-    /// `{kind: up|entry|none, name, path, isDir, isLink}` of a row.
+    /// `{kind: up|entry|none, name, path, isDir, isLink, size}` of a row.
     pub fn row_info(&self, row: i32) -> String {
         let idx = usize::try_from(row).ok();
         let none = serde_json::json!({"kind": "none"});
         let v = match idx.and_then(|r| self.rows.get(r).copied()) {
             Some(Row::Up) => serde_json::json!({"kind": "up"}),
             Some(Row::Entry(_)) => match idx.and_then(|r| self.entry_at(r)) {
-                Some(e) => serde_json::json!({
-                    "kind": "entry",
-                    "name": display_name(&e.name),
-                    "path": display_name(&remote_join(self.panel.cwd(), &e.name)),
-                    "isDir": e.is_dir,
-                    "isLink": e.is_link,
-                }),
+                Some(e) => {
+                    let dir_size = if e.is_dir {
+                        self.dir_sizes.get(&e.name).copied()
+                    } else {
+                        None
+                    };
+                    let size = if e.is_dir {
+                        dir_size.map_or(0, |b| i64::try_from(b).unwrap_or(i64::MAX))
+                    } else {
+                        e.size
+                    };
+                    let size_text = if e.is_dir {
+                        dir_size
+                            .map(|b| human_size(i64::try_from(b).unwrap_or(i64::MAX)))
+                            .unwrap_or_default()
+                    } else {
+                        human_size(e.size)
+                    };
+                    serde_json::json!({
+                        "kind": "entry",
+                        "name": display_name(&e.name),
+                        "path": self.shown(&remote_join(self.panel.cwd(), &e.name)),
+                        "isDir": e.is_dir,
+                        "isLink": e.is_link,
+                        "size": size,
+                        "sizeText": size_text,
+                    })
+                }
                 None => none,
             },
             None => none,
@@ -512,19 +1003,14 @@ impl FilesService {
         ctx: &FilesCtx<'_>,
     ) -> Vec<FilesEffect> {
         let mut fx = vec![FilesEffect::SetListingError(String::new())];
-        // The folder Files shows belongs to the tab being left (R21): remember it before the
-        // target is cleared or switched (activate_tab would only see the fresh state).
-        let shown = self.panel.cwd().to_vec();
-        if !shown.is_empty() {
-            let shown = String::from_utf8_lossy(&shown).into_owned();
-            self.follow_book.leaving(&shown);
-        }
+        self.leave_folder();
         let Some(conn) = conn else {
             self.panel.set_target(None, b"");
             fx.push(FilesEffect::AsUserRetarget);
             self.refresh_after = false;
             fx.push(FilesEffect::SetHasTarget(false));
             fx.push(FilesEffect::SetLabel(String::new()));
+            fx.extend(self.reset_resources());
             fx.extend(self.repopulate_effects());
             fx.push(FilesEffect::SetCwd(String::new()));
             fx.push(FilesEffect::Say(NO_TARGET_TEXT.to_owned()));
@@ -532,7 +1018,7 @@ impl FilesService {
         };
         let key = host_key(conn);
         // A password typed for this host earlier in the session (the entry has none saved).
-        let conn = match self.typed_passwords.get(&key) {
+        let conn = match self.typed_passwords.get(&machine_key(conn)) {
             Some(pw) if conn.get("password").is_none_or(|v| !truthy(v)) => {
                 with_typed_password(conn, &String::from_utf8_lossy(pw.expose()))
             }
@@ -540,15 +1026,63 @@ impl FilesService {
         };
         let last = panel::last_folder(store, &key);
         let reset = self.panel.set_target(Some(&conn), &last);
+        fx.extend(self.target_set(ctx, label, active, reset));
+        fx
+    }
+
+    /// Show this computer instead of a host, from the panel path `start` (empty: home).
+    pub fn set_local_target(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        start: &[u8],
+        label: &str,
+        active: bool,
+    ) -> Vec<FilesEffect> {
+        self.leave_folder();
+        let start = if start.is_empty() {
+            Vec::new()
+        } else {
+            local_path(ctx, start)
+        };
+        let reset = self.panel.set_local(&start);
+        let mut fx = vec![
+            FilesEffect::SetListingError(String::new()),
+            FilesEffect::SetAuthRequired(false),
+        ];
+        fx.extend(self.target_set(ctx, label, active, reset));
+        fx
+    }
+
+    /// The folder Files shows belongs to the tab being left (R21): remember it before the
+    /// target is cleared or switched (activate_tab would only see the fresh state).
+    fn leave_folder(&mut self) {
+        let shown = self.panel.cwd();
+        if !shown.is_empty() {
+            let shown = String::from_utf8_lossy(shown).into_owned();
+            self.follow_book.leaving(&shown);
+        }
+        let _ = self.reset_dir_sizes();
+    }
+
+    /// The panel has a target; `reset`: another one than before, nothing listed yet.
+    fn target_set(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        label: &str,
+        active: bool,
+        reset: bool,
+    ) -> Vec<FilesEffect> {
         self.label = label.to_owned();
-        fx.push(FilesEffect::SetHasTarget(true));
-        fx.push(FilesEffect::SetLabel(label.to_owned()));
-        if reset {
-            fx.push(FilesEffect::AsUserRetarget);
-        }
+        let mut fx = vec![
+            FilesEffect::SetHasTarget(true),
+            FilesEffect::SetLabel(label.to_owned()),
+        ];
         if !reset {
-            return fx; // same host — keep the directory the user navigated to
+            self.resources_failures = 0; // a new session to the same host: ask again
+            return fx; // same target — keep the directory the user navigated to
         }
+        fx.extend(self.reset_resources());
+        fx.push(FilesEffect::AsUserRetarget);
         fx.extend(self.repopulate_effects());
         fx.push(FilesEffect::SetCwd(String::new()));
         fx.push(FilesEffect::Say(format!("{label}: ready.")));
@@ -560,7 +1094,7 @@ impl FilesService {
 
     /// The panel was shown: list a stale target (hidden: nothing).
     pub fn set_active(&mut self, ctx: &FilesCtx<'_>, on: bool) -> Vec<FilesEffect> {
-        if on && self.panel.is_stale() && self.panel.host_key().is_some() && !self.panel.is_busy() {
+        if on && self.panel.is_stale() && self.panel.has_target() && !self.panel.is_busy() {
             return self.refresh(ctx);
         }
         Vec::new()
@@ -570,6 +1104,322 @@ impl FilesService {
     pub fn refresh(&mut self, ctx: &FilesCtx<'_>) -> Vec<FilesEffect> {
         let path = self.panel.refresh_path();
         self.navigate_to(ctx, path)
+    }
+
+    /// Whether the rows start with the pinned "..".
+    pub fn set_up_row(&mut self, on: bool) -> Vec<FilesEffect> {
+        self.no_up_row = !on;
+        self.repopulate_effects()
+    }
+
+    /// Where `rows` of the model before its last reset are now, by the exact name; what is gone
+    /// is left out, and everything once another folder is shown.
+    pub fn carried_rows(&self, rows: &[usize]) -> Vec<usize> {
+        let ((old_dir, old), (dir, names)) = (&self.named_before, &self.named);
+        if old_dir != dir {
+            return Vec::new();
+        }
+        let now: HashMap<&[u8], usize> = names
+            .iter()
+            .enumerate()
+            .map(|(row, name)| (name.as_slice(), row))
+            .collect();
+        let mut out: Vec<usize> = rows
+            .iter()
+            .filter_map(|r| old.get(*r))
+            .filter_map(|name| now.get(name.as_slice()).copied())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Asks for the free space of the shown folder (Commander's status line): local `statvfs`
+    /// off the window thread or `df -Pk` on the host through a side command. Any older answer
+    /// is dropped; no target or folder clears it.
+    pub fn refresh_free_space(&mut self, ctx: &FilesCtx<'_>) -> Vec<FilesEffect> {
+        self.free_gen += 1;
+        let generation = self.free_gen;
+        self.free_space = None;
+        let mut fx = vec![FilesEffect::SetFreeSpace(None)];
+        let cwd = self.panel.cwd().to_vec();
+        if !self.panel.has_target() || cwd.is_empty() {
+            return fx;
+        }
+        if self.is_local() {
+            fx.push(FilesEffect::LocalFreeSpace {
+                generation,
+                path: cwd,
+            });
+            return fx;
+        }
+        let Some(conn) = self.panel.conn().cloned() else {
+            return fx;
+        };
+        fx.extend(
+            self.side_start(ctx, &conn, SideStat::FreeSpace { generation }, |o| {
+                o.free_space_argv(&cwd)
+            }),
+        );
+        fx
+    }
+
+    /// Lists the immediate names (hidden included) of `dir` for Commander's collision
+    /// check: the local folder synchronously ([`FilesEffect::NamesListed`]), a host folder
+    /// through a side command (never the panel's command, so `busy` is untouched).
+    pub fn list_names(&mut self, ctx: &FilesCtx<'_>, request: u64, dir: &[u8]) -> Vec<FilesEffect> {
+        if self.is_local() {
+            let json = match local_list::list_dir(dir, &|_| String::new()) {
+                Ok(entries) => names_json(&entries, LOCAL_IGNORES_CASE),
+                Err(_) => names_error(dir),
+            };
+            return vec![FilesEffect::NamesListed { request, json }];
+        }
+        let Some(conn) = self.panel.conn().cloned() else {
+            return vec![FilesEffect::NamesListed {
+                request,
+                json: names_error(dir),
+            }];
+        };
+        self.side_start(
+            ctx,
+            &conn,
+            SideStat::Names {
+                request,
+                dir: dir.to_vec(),
+            },
+            |o| o.list_dir_argv(dir),
+        )
+    }
+
+    /// A local `statvfs` answered (`generation` drops stale answers).
+    pub fn free_space_done(&mut self, generation: u64, bytes: Option<u64>) -> Vec<FilesEffect> {
+        if generation != self.free_gen {
+            return Vec::new();
+        }
+        self.free_space = bytes;
+        vec![FilesEffect::SetFreeSpace(bytes)]
+    }
+
+    /// The active target's resource metrics, if known.
+    pub fn resources(&self) -> Option<ResourceStats> {
+        self.resources
+    }
+
+    /// Which way a host's resources are read: over the shared connection only (the default), or
+    /// through the footer's own shell ([`super::footer_shell`]).
+    pub fn set_footer_shell(&mut self, on: bool) {
+        self.footer_shell = on;
+    }
+
+    /// Forgets the resource metrics and drops any answer in flight.
+    fn reset_resources(&mut self) -> Vec<FilesEffect> {
+        self.resources_gen += 1;
+        self.resources_inflight = false;
+        self.resources_failures = 0;
+        self.local_sample = None;
+        if self.resources.take().is_some() {
+            vec![FilesEffect::SetResources(None)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// No resource data (no target, or a command that could not start).
+    fn no_resource_data(&mut self) -> Vec<FilesEffect> {
+        self.resources_inflight = false;
+        self.resources = None;
+        vec![FilesEffect::SetResources(None)]
+    }
+
+    /// The resource footer's setting; see [`Self::refresh_resources`].
+    pub fn set_resources_enabled(&mut self, on: bool) {
+        self.resources_off = !on;
+    }
+
+    /// Asks for the active target's resource metrics: this computer's through the adapter, off
+    /// the window thread, a host's through one side command or the footer's own shell. One request is in flight at a time; no target clears them.
+    pub fn refresh_resources(&mut self, ctx: &FilesCtx<'_>) -> Vec<FilesEffect> {
+        if self.resources_off || !self.panel.has_target() {
+            return self.reset_resources();
+        }
+        if self.resources_inflight || self.resources_failures >= RESOURCE_TRIES {
+            return Vec::new();
+        }
+        if self.is_local() {
+            let cwd = if !self.panel.cwd().is_empty() {
+                self.panel.cwd().to_vec()
+            } else if !self.panel.start_dir().is_empty() {
+                self.panel.start_dir().to_vec()
+            } else {
+                local_path(ctx, b"")
+            };
+            let generation = self.resources_gen;
+            self.resources_inflight = true;
+            return vec![FilesEffect::LocalResources {
+                generation,
+                path: cwd,
+            }];
+        }
+        let Some(conn) = self.panel.conn().cloned() else {
+            return self.no_resource_data();
+        };
+        let cwd = self.panel.cwd().to_vec();
+        let shell = self
+            .footer_shell
+            .then(|| ctx.build(&conn, |o| o.footer_argv()))
+            .transpose();
+        let argv = ctx.build(&conn, |o| {
+            if self.footer_shell {
+                Ok(vec![o.resources_script(&cwd)?])
+            } else {
+                o.resources_argv(&cwd)
+            }
+        });
+        let (Ok(shell), Ok(argv)) = (shell, argv) else {
+            return self.no_resource_data();
+        };
+        let token = self.take_token();
+        let generation = self.resources_gen;
+        self.resources_inflight = true;
+        let what = SideStat::Resources { generation };
+        self.side_pending.insert(token, what.clone());
+        vec![match shell {
+            Some(shell) => FilesEffect::FooterRead {
+                token,
+                conn,
+                shell,
+                script: argv,
+            },
+            None => FilesEffect::SideRun {
+                token,
+                conn,
+                argv,
+                what,
+            },
+        }]
+    }
+
+    /// A local resource sample finished: CPU and network are deltas against the previous one
+    /// kept here (`generation` drops stale answers).
+    pub fn local_resources_done(
+        &mut self,
+        generation: u64,
+        sample: Option<LocalResourceSample>,
+    ) -> Vec<FilesEffect> {
+        if generation != self.resources_gen {
+            return Vec::new();
+        }
+        self.resources_inflight = false;
+        let Some(curr) = sample else {
+            // A failed read keeps the last good stats (and sample) on screen.
+            return Vec::new();
+        };
+        let stats = local_resource_stats(self.local_sample.as_ref(), &curr);
+        self.local_sample = Some(curr);
+        self.resources = Some(stats);
+        vec![FilesEffect::SetResources(Some(stats))]
+    }
+
+    /// Asks for the recursive size of the folder row `row` (Commander's Space on a folder):
+    /// a local tree walk off the window thread or `du -sk --` on the host through a side
+    /// command. A cached or already running row asks for nothing; a file row asks for nothing.
+    pub fn request_dir_size(&mut self, ctx: &FilesCtx<'_>, row: i32) -> Vec<FilesEffect> {
+        let Some(row) = usize::try_from(row).ok() else {
+            return Vec::new();
+        };
+        let Some(entry) = self.entry_at(row).cloned() else {
+            return Vec::new();
+        };
+        if !entry.is_dir
+            || self.dir_sizes.contains_key(&entry.name)
+            || self.dir_size_inflight.contains(&entry.name)
+        {
+            return Vec::new();
+        }
+        let cwd = self.panel.cwd().to_vec();
+        if cwd.is_empty() {
+            return Vec::new();
+        }
+        let path = remote_join(&cwd, &entry.name);
+        let generation = self.dir_size_gen;
+        if self.is_local() {
+            let token = self.take_token();
+            let cancel = DirSizeCancel::new();
+            self.dir_size_inflight.insert(entry.name.clone());
+            self.dir_size_local.insert(token, cancel.clone());
+            return vec![FilesEffect::LocalDirSize {
+                token,
+                path,
+                name: entry.name,
+                generation,
+                cancel,
+            }];
+        }
+        let Some(conn) = self.panel.conn().cloned() else {
+            return Vec::new();
+        };
+        self.dir_size_inflight.insert(entry.name.clone());
+        self.side_start(
+            ctx,
+            &conn,
+            SideStat::DirSize {
+                generation,
+                name: entry.name,
+            },
+            |o| o.dir_size_argv(&path),
+        )
+    }
+
+    /// A local folder-size walk finished; `None` is a cancelled or unusable walk.
+    pub fn dir_size_done(
+        &mut self,
+        token: u64,
+        generation: u64,
+        name: Vec<u8>,
+        bytes: Option<u64>,
+    ) -> Vec<FilesEffect> {
+        self.dir_size_local.remove(&token);
+        if generation != self.dir_size_gen {
+            return Vec::new();
+        }
+        self.dir_size_inflight.remove(&name);
+        let Some(bytes) = bytes else {
+            return Vec::new();
+        };
+        self.dir_sizes.insert(name, bytes);
+        vec![FilesEffect::DirSizeChanged]
+    }
+
+    /// Forgets computed folder sizes and stops local walks in flight; true when anything shown
+    /// was cleared (the adapter then bumps `dirSizeVersion`).
+    fn reset_dir_sizes(&mut self) -> bool {
+        let had = !self.dir_sizes.is_empty();
+        self.dir_size_gen += 1;
+        for (_, cancel) in self.dir_size_local.drain() {
+            cancel.cancel();
+        }
+        self.dir_sizes.clear();
+        self.dir_size_inflight.clear();
+        had
+    }
+
+    /// The folder on this computer changed on the disk: list it again, without a word. A busy
+    /// panel does it afterwards.
+    pub fn folder_changed(&mut self) -> Vec<FilesEffect> {
+        if !self.is_local() || self.panel.cwd().is_empty() {
+            return Vec::new();
+        }
+        if self.panel.is_busy() {
+            self.refresh_after = true;
+            return Vec::new();
+        }
+        self.panel.listing_started();
+        let had = self.reset_dir_sizes();
+        let mut fx = self.start_local(LocalWork::List(self.panel.cwd().to_vec()));
+        if had {
+            fx.push(FilesEffect::DirSizeChanged);
+        }
+        fx
     }
 
     /// A password typed for the current host (kept in memory for this session); lists again.
@@ -588,8 +1438,10 @@ impl FilesService {
         let key = host_key(&conn);
         let typed = with_typed_password(&conn, password);
         let last = panel::last_folder(store, &key);
-        self.typed_passwords
-            .insert(key, Secret::new(password.as_bytes().to_vec()));
+        self.typed_passwords.insert(
+            machine_key(&conn),
+            Secret::new(password.as_bytes().to_vec()),
+        );
         self.panel.set_target(Some(&typed), &last);
         let mut fx = vec![FilesEffect::SetAuthRequired(false)];
         fx.extend(self.refresh(ctx));
@@ -631,7 +1483,8 @@ impl FilesService {
                 let Some(e) = self.entry_at(r) else {
                     return (Vec::new(), false);
                 };
-                if !(e.is_dir || e.is_link) {
+                // A local link says itself whether it is a folder.
+                if !(e.is_dir || (e.is_link && !self.is_local())) {
                     return (Vec::new(), true);
                 }
                 // Links: try to enter; if it is a file the cd fails and the status says so.
@@ -729,6 +1582,12 @@ impl FilesService {
         if self.panel.cwd().is_empty() || name.is_empty() || name.contains('/') {
             return Vec::new();
         }
+        if self.is_local() {
+            return self.start_local(LocalWork::Mkdir {
+                dir: self.panel.cwd().to_vec(),
+                name: name.to_owned(),
+            });
+        }
         let path = remote_join(self.panel.cwd(), name.as_bytes());
         self.operation(ctx, "Could not create the folder", move |o| {
             o.mkdir_argv(&path)
@@ -753,9 +1612,57 @@ impl FilesService {
             return Vec::new();
         }
         let old_path = remote_join(self.panel.cwd(), &e.name);
+        if self.is_local() {
+            return self.start_local(LocalWork::Rename {
+                path: old_path,
+                name: new.to_owned(),
+            });
+        }
         let new_path = remote_join(self.panel.cwd(), new.as_bytes());
         self.operation(ctx, "Could not rename", move |o| {
             o.rename_argv(&old_path, &new_path)
+        })
+    }
+
+    /// Copy or move full host paths `sources` into the folder `target` on this panel's
+    /// host (Commander C4.1): one `cp` / `mv` command; the panel refreshes when it ends.
+    pub fn host_transfer(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        moving: bool,
+        sources: Vec<Vec<u8>>,
+        target: Vec<u8>,
+    ) -> Vec<FilesEffect> {
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let prefix = if moving {
+            "Could not move"
+        } else {
+            "Could not copy"
+        };
+        self.operation(ctx, prefix, move |o| {
+            if moving {
+                o.move_many_argv(&sources, &target)
+            } else {
+                o.copy_many_argv(&sources, &target)
+            }
+        })
+    }
+
+    /// Copy `source` to the full path `target` on this panel's host (Commander Shift+F5):
+    /// one `cp -R -p` that refuses an existing target.
+    pub fn host_copy_as(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        source: Vec<u8>,
+        target: Vec<u8>,
+    ) -> Vec<FilesEffect> {
+        if source.is_empty() || target.is_empty() {
+            return Vec::new();
+        }
+        self.operation(ctx, "Could not copy", move |o| {
+            o.copy_as_argv(&source, &target)
         })
     }
 
@@ -768,6 +1675,9 @@ impl FilesService {
             .collect();
         if paths.is_empty() {
             return Vec::new();
+        }
+        if self.is_local() {
+            return self.start_local(LocalWork::Delete(paths));
         }
         self.operation(ctx, "Could not delete", move |o| o.delete_many_argv(&paths))
     }
@@ -835,16 +1745,9 @@ impl FilesService {
         let Some((purpose, ticket)) = self.pending.remove(&token) else {
             return Vec::new(); // late completion of an unknown token: ignored
         };
-        let mut fx = vec![FilesEffect::SetBusy(false)];
-        let pending_follow = match self.panel.finish_command(&ticket) {
-            Finish::Stale { relist } => {
-                // Host A's result, panel on host B now: drop it, list B if it waits.
-                if relist && active {
-                    fx.extend(self.refresh(ctx));
-                }
-                return fx;
-            }
-            Finish::Accepted { pending_follow } => pending_follow,
+        let (mut fx, pending_follow) = match self.command_over(ctx, &ticket, active) {
+            Ok(accepted) => accepted,
+            Err(fx) => return fx,
         };
         match purpose {
             RunPurpose::List(path) => {
@@ -896,6 +1799,91 @@ impl FilesService {
                 }
             }
         }
+        fx.extend(self.after_command(ctx, pending_follow));
+        fx
+    }
+
+    /// A [`FilesEffect::RunLocal`] is done: the counterpart of [`Self::command_done`].
+    pub fn local_done(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        token: u64,
+        done: LocalDone,
+        active: bool,
+    ) -> Vec<FilesEffect> {
+        let Some((work, ticket)) = self.local_pending.remove(&token) else {
+            return Vec::new();
+        };
+        let (mut fx, pending_follow) = match self.command_over(ctx, &ticket, active) {
+            Ok(accepted) => accepted,
+            Err(fx) => {
+                self.local_error = None;
+                return fx;
+            }
+        };
+        match (done, work) {
+            (LocalDone::Listed(listed), LocalWork::List(path)) => match listed {
+                Ok(entries) => {
+                    let same = self.panel.cwd() == path && self.panel.entries() == entries;
+                    if self.panel.apply_listing(&ticket, path, entries) {
+                        let mut shown = self.repopulate_effects();
+                        if same {
+                            // Only the watcher's touch: the list on screen is left in peace.
+                            shown.retain(|e| *e != FilesEffect::Repopulate);
+                        }
+                        fx.extend(shown);
+                    }
+                    fx.extend(self.local_error.clone().map(FilesEffect::Say));
+                }
+                Err(text) => match self.panel.listing_failed(&ticket, &path) {
+                    Some(home) => fx.extend(self.navigate_to(ctx, home)),
+                    None => fx.push(FilesEffect::Say(text)),
+                },
+            },
+            // Also after a failure: a delete may have got through half of the names.
+            (LocalDone::Changed(result), _) => {
+                let error = result.err();
+                if let Some(text) = &error {
+                    fx.push(FilesEffect::LocalOpFailed(text.clone()));
+                }
+                fx.extend(self.refresh(ctx));
+                self.local_error = error;
+            }
+            (LocalDone::Listed(_), _) => {}
+        }
+        fx.extend(self.after_command(ctx, pending_follow));
+        fx
+    }
+
+    /// Frees the panel after a command. `Err`: the panel has another target now, the result is
+    /// dropped (and the new target listed if it waits). `Ok`: the folder a follow asked for
+    /// meanwhile.
+    #[allow(clippy::type_complexity)]
+    fn command_over(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        ticket: &Ticket,
+        active: bool,
+    ) -> Result<(Vec<FilesEffect>, Option<Vec<u8>>), Vec<FilesEffect>> {
+        let mut fx = vec![FilesEffect::SetBusy(false)];
+        match self.panel.finish_command(ticket) {
+            Finish::Stale { relist } => {
+                if relist && active {
+                    fx.extend(self.refresh(ctx));
+                }
+                Err(fx)
+            }
+            Finish::Accepted { pending_follow } => Ok((fx, pending_follow)),
+        }
+    }
+
+    /// What waited for the command: a follow, a refresh after an upload.
+    fn after_command(
+        &mut self,
+        ctx: &FilesCtx<'_>,
+        pending_follow: Option<Vec<u8>>,
+    ) -> Vec<FilesEffect> {
+        let mut fx = Vec::new();
         if let Some(p) = pending_follow
             && let Some(path) = self.panel.follow_after(p)
         {
@@ -903,7 +1891,11 @@ impl FilesService {
         }
         if self.refresh_after && !self.panel.is_busy() {
             self.refresh_after = false;
-            fx.extend(self.refresh(ctx));
+            fx.extend(if self.is_local() {
+                self.folder_changed()
+            } else {
+                self.refresh(ctx)
+            });
         }
         fx
     }
@@ -932,6 +1924,7 @@ impl FilesService {
                 label: display_name(&e.name).into_bytes(),
                 recursive: e.is_link,
                 purpose: String::new(),
+                moving: false,
             },
         }]
     }
@@ -987,10 +1980,16 @@ impl FilesService {
                     label: label.into_bytes(),
                     recursive: e.is_dir || e.is_link,
                     purpose: String::new(),
+                    moving: false,
                 },
             });
         }
         fx
+    }
+
+    /// Whether the panel's host takes names differing only by case for one file.
+    fn ignores_case(&self) -> bool {
+        self.panel.conn().is_some_and(is_windows)
     }
 
     /// The question about remote names that exist in the target folder, "" when none.
@@ -999,16 +1998,7 @@ impl FilesService {
         if target != self.panel.cwd() {
             return String::new(); // only the listed folder is known (no extra round-trip)
         }
-        let names: Vec<String> = paths
-            .iter()
-            .map(|p| base_name(Path::new(p)))
-            .filter(|b| {
-                self.panel
-                    .entries()
-                    .iter()
-                    .any(|e| display_name(&e.name) == *b)
-            })
-            .collect();
+        let names = upload_clash_names(paths, self.panel.entries(), self.ignores_case());
         if names.is_empty() {
             String::new()
         } else {
@@ -1035,16 +2025,7 @@ impl FilesService {
             return self.check_upload(ctx, target, paths);
         }
         let skip: Vec<String> = if skip_clashes {
-            paths
-                .iter()
-                .map(|p| base_name(Path::new(p)))
-                .filter(|b| {
-                    self.panel
-                        .entries()
-                        .iter()
-                        .any(|e| display_name(&e.name) == *b)
-                })
-                .collect()
+            upload_clash_names(&paths, self.panel.entries(), self.ignores_case())
         } else {
             Vec::new()
         };
@@ -1110,7 +2091,7 @@ impl FilesService {
                 ))];
             }
         };
-        let clashes = upload_clash_names(&paths, &entries);
+        let clashes = upload_clash_names(&paths, &entries, self.ignores_case());
         if clashes.is_empty() {
             return self.enqueue_uploads(dir, &paths, &[], |_| false);
         }
@@ -1153,8 +2134,82 @@ impl FilesService {
                     label: format!("{base}{}", if dir_flag { "/" } else { "" }).into_bytes(),
                     recursive: false,
                     purpose: format!("upload:{tag}"),
+                    moving: false,
                 },
             });
+            let ticket = self.ticket();
+            self.upload_tickets.insert(tag, ticket);
+        }
+        fx
+    }
+
+    /// Queues the steps of a Commander transfer (upload or download). Each upload step uses
+    /// the destination folder with a trailing `/` (like [`Self::enqueue_uploads`]); a download
+    /// step downloads to the full local path and goes recursively for a folder. The ticket
+    /// refreshes the host side when an upload ends. `is_dir` is the adapter's file-system
+    /// check for a local upload path's label.
+    pub fn enqueue_steps(
+        &mut self,
+        upload: bool,
+        steps: &[crate::remote::commander::Step],
+        moving: bool,
+        is_dir: impl Fn(&Path) -> bool,
+    ) -> Vec<FilesEffect> {
+        let mut fx = Vec::new();
+        for step in steps {
+            self.next_tag += 1;
+            let tag = self.next_tag;
+            let job = if upload {
+                let local = PathBuf::from(crate::platform::os_str_from_bytes(&step.source));
+                let base = base_name(&local);
+                let dir_flag = is_dir(&local) || step.is_dir;
+                let mut remote = remote_parent(&step.target);
+                while remote.len() > 1 && remote.ends_with(b"/") {
+                    remote.pop();
+                }
+                if !remote.ends_with(b"/") {
+                    remote.push(b'/');
+                }
+                TransferJob {
+                    upload: true,
+                    local,
+                    remote,
+                    label: format!("{base}{}", if dir_flag { "/" } else { "" }).into_bytes(),
+                    recursive: false,
+                    purpose: format!("upload:{tag}"),
+                    moving,
+                }
+            } else {
+                let mut local = PathBuf::from(crate::platform::os_str_from_bytes(&step.target));
+                let name = step
+                    .source
+                    .rsplit(|b| *b == b'/')
+                    .next()
+                    .unwrap_or_default();
+                // A folder goes into its parent: `scp -r` onto an existing folder would nest
+                // it (`x/x`), into the parent it merges or creates it.
+                if step.is_dir
+                    && local.file_name().map(|n| n.as_encoded_bytes()) == Some(name)
+                    && let Some(parent) = local.parent()
+                {
+                    local = parent.to_path_buf();
+                }
+                TransferJob {
+                    upload: false,
+                    local,
+                    remote: step.source.clone(),
+                    label: format!(
+                        "{}{}",
+                        display_name(name),
+                        if step.is_dir { "/" } else { "" }
+                    )
+                    .into_bytes(),
+                    recursive: step.is_dir,
+                    purpose: format!("upload:{tag}"),
+                    moving,
+                }
+            };
+            fx.push(FilesEffect::Enqueue { conn: None, job });
             let ticket = self.ticket();
             self.upload_tickets.insert(tag, ticket);
         }
@@ -1192,6 +2247,17 @@ impl FilesService {
                 .unwrap_or_default()
                 .to_owned()
         };
+        if let Some(operation) = job.get("onComputer").and_then(J::as_str) {
+            if text("state") != "failed" {
+                return Vec::new();
+            }
+            let what = if operation == "move" { "Move" } else { "Copy" };
+            return vec![FilesEffect::Say(format!(
+                "{what} of {} failed: {}",
+                text("plainLabel"),
+                text("error")
+            ))];
+        }
         let upload = job.get("upload").and_then(J::as_bool).unwrap_or(false);
         let (state, label, purpose) = (text("state"), text("plainLabel"), text("purpose"));
         let mut fx = Vec::new();
@@ -1206,6 +2272,22 @@ impl FilesService {
                 &fingerprint,
                 &metadata,
             ));
+        }
+        if let Some((conn, remote)) = self.view_pending.remove(&purpose)
+            && state == "done"
+        {
+            let base = remote.rsplit(|b| *b == b'/').next().unwrap_or_default();
+            let host = conn.get("host").map(value_str).unwrap_or_default();
+            let local = PathBuf::from(text("local"));
+            let _ = crate::platform::set_private_file(&local);
+            fx.push(FilesEffect::OpenEditor {
+                path: local,
+                ready: format!(
+                    "Viewing {} — read-only; nothing is uploaded back to {host}:{}",
+                    display_name(base),
+                    display_name(&remote)
+                ),
+            });
         }
         let ticket = purpose
             .strip_prefix("upload:")
@@ -1235,9 +2317,11 @@ impl FilesService {
                 text("local")
             )));
         }
-        // Refresh after an upload only if the panel still shows that host + directory.
-        if upload
-            && state == "done"
+        // Refresh after an upload (or a moving download, whose source on the host is gone)
+        // only if the panel still shows that host + directory.
+        let moving = job.get("moving").and_then(J::as_bool).unwrap_or(false);
+        if state == "done"
+            && (upload || moving)
             && let Some(t) = ticket
         {
             fx.extend(self.note_upload_done(ctx, &t));
@@ -1248,7 +2332,9 @@ impl FilesService {
     /// A queued job never made it into the transfer queue: its bookkeeping goes, and a
     /// failed save is retried by the next poll.
     pub fn enqueue_failed(&mut self, purpose: &str, now: u64) -> Vec<FilesEffect> {
-        if let Some(edit) = purpose.strip_prefix("edit:") {
+        if purpose.starts_with("view:") {
+            self.view_pending.remove(purpose);
+        } else if let Some(edit) = purpose.strip_prefix("edit:") {
             self.edit_pending.remove(edit);
         } else if let Some(local) = purpose.strip_prefix("save:").map(PathBuf::from) {
             self.save_targets.remove(&local);
@@ -1263,6 +2349,47 @@ impl FilesService {
     /// [`Self::poll_edits`]).
     pub fn edit_paths(&self) -> Vec<PathBuf> {
         self.edits.keys().cloned().collect()
+    }
+
+    /// View (read-only): `row` is downloaded into the private `local` copy and opened;
+    /// nothing is tracked, polled or uploaded back.
+    pub fn view_entry(&mut self, row: i32, local: PathBuf) -> Vec<FilesEffect> {
+        let Some(e) = usize::try_from(row)
+            .ok()
+            .and_then(|r| self.entry_at(r))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let Some(conn) = self.panel.conn().cloned() else {
+            return Vec::new();
+        };
+        if e.is_dir {
+            return Vec::new();
+        }
+        if is_executable_name(&e.name) {
+            return vec![FilesEffect::Say(
+                "Not opened: executable file type".to_owned(),
+            )];
+        }
+        let remote = remote_join(self.panel.cwd(), &e.name);
+        self.next_edit += 1;
+        let purpose = format!("view:{}", self.next_edit);
+        self.view_pending
+            .insert(purpose.clone(), (conn.clone(), remote.clone()));
+        let label = format!("👁 {}", display_name(&e.name));
+        vec![FilesEffect::Enqueue {
+            conn: Some(conn),
+            job: TransferJob {
+                upload: false,
+                local,
+                remote,
+                label: label.into_bytes(),
+                recursive: false,
+                purpose,
+                moving: false,
+            },
+        }]
     }
 
     /// Edit (auto-upload on save): the working copy of `row` is downloaded into `local` —
@@ -1298,6 +2425,7 @@ impl FilesService {
                 label: label.into_bytes(),
                 recursive: false,
                 purpose,
+                moving: false,
             },
         }]
     }
@@ -1396,6 +2524,7 @@ impl FilesService {
             display_name(base),
             display_name(&remote)
         );
+        let _ = crate::platform::set_private_file(&local);
         fx.push(FilesEffect::OpenEditor { path: local, ready });
         fx
     }
@@ -1418,6 +2547,7 @@ impl FilesService {
                 label: label.into_bytes(),
                 recursive: false,
                 purpose: format!("save:{}", local.display()),
+                moving: false,
             },
         }]
     }
@@ -1475,7 +2605,13 @@ impl FilesService {
                 argv,
                 what,
             }],
-            Err(_) => self.side_stat_done(token, 1, &[]),
+            Err(e) => {
+                let mut fx = self.side_stat_done(token, 1, &[]);
+                if !e.is_empty() {
+                    fx.push(FilesEffect::Say(e));
+                }
+                fx
+            }
         }
     }
 
@@ -1491,6 +2627,58 @@ impl FilesService {
             .filter(|t| rc == 0 && !t.is_empty());
         match what {
             SideStat::UserProbe { root, host } => self.user_probe_done(root, &host, rc, out),
+            SideStat::FreeSpace { generation } => {
+                if generation != self.free_gen {
+                    return Vec::new();
+                }
+                let bytes = (rc == 0).then(|| parse_df_output(out)).flatten();
+                self.free_space = bytes;
+                vec![FilesEffect::SetFreeSpace(bytes)]
+            }
+            SideStat::DirSize { generation, name } => {
+                if generation != self.dir_size_gen {
+                    return Vec::new();
+                }
+                self.dir_size_inflight.remove(&name);
+                let Some(bytes) = parse_du_output(out) else {
+                    return Vec::new();
+                };
+                self.dir_sizes.insert(name, bytes);
+                vec![FilesEffect::DirSizeChanged]
+            }
+            SideStat::Names { request, dir } => {
+                let json = if rc == 0 {
+                    match parse_ls_output(out) {
+                        Ok((_, entries)) => names_json(&entries, self.ignores_case()),
+                        Err(_) => names_error(&dir),
+                    }
+                } else {
+                    names_error(&dir)
+                };
+                vec![FilesEffect::NamesListed { request, json }]
+            }
+            SideStat::Resources { generation } => {
+                if generation != self.resources_gen {
+                    return Vec::new();
+                }
+                self.resources_inflight = false;
+                // No shared connection (not logged in yet, or closed): nothing to show.
+                if rc == RESOURCES_NO_MASTER {
+                    return self.no_resource_data();
+                }
+                let Some(stats) = (rc == 0).then(|| parse_resource_output(out)).flatten() else {
+                    // A failed read (cd/df hiccup, race with the session): keep the last good
+                    // stats, until it keeps failing.
+                    self.resources_failures += 1;
+                    if self.resources_failures >= RESOURCE_TRIES {
+                        return self.no_resource_data();
+                    }
+                    return Vec::new();
+                };
+                self.resources_failures = 0;
+                self.resources = Some(stats);
+                vec![FilesEffect::SetResources(Some(stats))]
+            }
             SideStat::Base(local) => match now {
                 Some(n) => {
                     self.edit_base.insert(local, n);
@@ -1526,7 +2714,7 @@ impl FilesService {
 
     /// The answer to a terminal-user probe; one for a host the panel left is dropped.
     fn user_probe_done(&mut self, root: u32, host: &str, rc: i32, out: &[u8]) -> Vec<FilesEffect> {
-        if self.panel.conn().map(host_key).as_deref() != Some(host) {
+        if self.panel.conn().map(machine_key).as_deref() != Some(host) {
             return Vec::new();
         }
         let found = (rc == 0)
@@ -1556,11 +2744,21 @@ impl FilesService {
     /// The rows are rebuilt and the path bar / status line follow — the effects of today's
     /// `repopulate()` (the adapter's `Repopulate` handler only resets the model).
     fn repopulate_effects(&mut self) -> Vec<FilesEffect> {
+        let had_sizes = self.reset_dir_sizes();
         self.rows = self.panel.rows();
+        if self.no_up_row {
+            self.rows.retain(|r| *r != Row::Up);
+        }
         let cwd = self.panel.cwd().to_vec();
+        let names = self.rows.iter().map(|r| match r {
+            Row::Up => Vec::new(),
+            Row::Entry(i) => self.panel.entries()[*i].name.clone(),
+        });
+        let named = (cwd.clone(), names.collect());
+        self.named_before = std::mem::replace(&mut self.named, named);
         let mut fx = vec![
             FilesEffect::Repopulate,
-            FilesEffect::SetCwd(display_name(&cwd)),
+            FilesEffect::SetCwd(self.shown(&cwd)),
         ];
         if !cwd.is_empty() {
             let shown = self
@@ -1575,6 +2773,9 @@ impl FilesService {
                 self.panel.entries(),
             )));
         }
+        if had_sizes {
+            fx.push(FilesEffect::DirSizeChanged);
+        }
         fx
     }
 
@@ -1586,9 +2787,25 @@ impl FilesService {
 
     /// List `path` (the raw report and every navigation land here).
     pub fn navigate_to(&mut self, ctx: &FilesCtx<'_>, path: Vec<u8>) -> Vec<FilesEffect> {
+        if self.is_local() {
+            if self.panel.is_busy() {
+                return Vec::new();
+            }
+            let path = local_path(ctx, &path);
+            self.local_error = None;
+            let had_sizes = self.reset_dir_sizes();
+            self.panel.listing_started();
+            let mut fx = vec![FilesEffect::Say(format!("Listing {}…", self.shown(&path)))];
+            if had_sizes {
+                fx.push(FilesEffect::DirSizeChanged);
+            }
+            fx.extend(self.start_local(LocalWork::List(path)));
+            return fx;
+        }
         if self.panel.conn().is_none() || self.panel.is_busy() {
             return Vec::new();
         }
+        let had_sizes = self.reset_dir_sizes();
         let Some(conn) = self.panel.conn().cloned() else {
             return Vec::new();
         };
@@ -1610,8 +2827,24 @@ impl FilesService {
             display_name(&path)
         };
         let mut fx = vec![FilesEffect::Say(format!("Listing {shown}…"))];
+        if had_sizes {
+            fx.push(FilesEffect::DirSizeChanged);
+        }
         fx.extend(self.start_command(argv, RunPurpose::List(path)));
         fx
+    }
+
+    /// Starts `work` on this computer: the busy slot, the token and the `RunLocal` effect.
+    fn start_local(&mut self, work: LocalWork) -> Vec<FilesEffect> {
+        let Some(ticket) = self.panel.begin_command() else {
+            return Vec::new();
+        };
+        let token = self.take_token();
+        self.local_pending.insert(token, (work.clone(), ticket));
+        vec![
+            FilesEffect::SetBusy(true),
+            FilesEffect::RunLocal { token, work },
+        ]
     }
 
     /// Starts `argv`: the busy slot, the token, the pending entry and the `Run` effect.
@@ -1748,6 +2981,12 @@ impl FilesService {
             ))],
         }
     }
+}
+
+/// `path` as a full panel path on this computer.
+fn local_path(ctx: &FilesCtx<'_>, path: &[u8]) -> Vec<u8> {
+    let home = ctx.env.home.as_deref().unwrap_or("/");
+    local_list::full_path(path, Path::new(home))
 }
 
 /// The QML header index as the sort column.

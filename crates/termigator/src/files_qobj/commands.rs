@@ -14,21 +14,34 @@ use cxx_qt::{CxxQtType, Threading};
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::strip_space;
 use termigator_core::proc::runner::{CancelHandle, Command};
-use termigator_core::proc::supervisor::{AttemptId, Supervisor};
-use termigator_core::proto::ssh_master::with_control_master_no;
-use termigator_core::remote::files::{RunPurpose, SideStat, TransferJob};
-use termigator_core::remote::listing::{Argv, RemoteEntry};
+use termigator_core::proc::supervisor::SshClass;
+use termigator_core::proc::supervisor::{AttemptId, Observed, Supervised, Supervisor};
+use termigator_core::proto::ssh_master::{
+    ControlQuery, MasterCheck, parse_master_check, query_argv, with_control_master_no,
+};
+use termigator_core::remote::as_user::Shell;
+use termigator_core::remote::files::{
+    LocalResourceSample, RESOURCES_NO_MASTER, RunPurpose, SideStat, TransferJob,
+};
+use termigator_core::remote::footer_shell;
+use termigator_core::remote::listing::{Argv, RemoteEntry, machine_key};
+use termigator_core::remote::local_list::{DirSizeCancel, LocalDone, LocalWork};
 use termigator_core::shell::split;
 
 use crate::app::gates::Released;
-use crate::gate_start::{Begun, begin_gated, settle};
-use crate::transfers_qobj::{QueueError, ScpRequest, queue_scp};
+use crate::gate_start::{Begun, begin_attempt, begin_gated, probe_env, settle};
+use crate::transfers_qobj::{LOCKED_TEXT, QueueError, ScpRequest, queue_scp};
 
 use super::helpers::{
     LIST_TIMEOUT, SupervisedError, classify_ssh, command_env, credentials, qs, report_exit,
-    spawn_attempt,
+    shown_time, spawn_attempt,
 };
 use super::qobject;
+
+/// How long `ssh -O check` may take before the footer's read is skipped.
+const MASTER_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+/// Delete / copy / move on the host.
+const OP_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where a gate-held command goes once the gate lets it through (Stage 2.2c): the panel's
 /// own command (its purpose and ticket live in the [`FilesService`], under the same token)
@@ -89,18 +102,27 @@ impl qobject::FilesCore {
         mut self: Pin<&mut Self>,
         token: u64,
         argv: Argv,
-        _purpose: RunPurpose,
+        purpose: RunPurpose,
     ) {
         let Some(conn) = self.service.conn().cloned() else {
             return;
         };
         let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
-        let env = match command_env(&conn, &creds, &self.host_label()) {
-            Ok(env) => env,
+        let label = self.host_label();
+        let env = match command_env(&conn, &creds, &label) {
+            Ok(env) => {
+                self.as_mut().set_vault_locked(false);
+                env
+            }
             Err(text) => {
                 // Nothing ran: free the slot and say why, before any busy property was set.
+                self.as_mut()
+                    .set_vault_locked(text == format!("{label}: {LOCKED_TEXT}"));
                 let fx = self.as_mut().rust_mut().service.abandon(token, &text);
                 self.as_mut().apply(fx);
+                // A relist that never started must not leave the flag of the command before it.
+                let busy = self.service.is_busy();
+                self.as_mut().set_busy(busy);
                 return;
             }
         };
@@ -121,7 +143,11 @@ impl qobject::FilesCore {
                 .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
         );
         cmd.env = env;
-        cmd.timeout = Some(Duration::from_secs(LIST_TIMEOUT));
+        // A copy or move on the host takes as long as it takes; only a read is cut off early.
+        cmd.timeout = Some(match purpose {
+            RunPurpose::Op("Could not copy" | "Could not move" | "Could not delete") => OP_TIMEOUT,
+            _ => Duration::from_secs(LIST_TIMEOUT),
+        });
         // Worker threads get owned data plus this `Arc` clone — never a borrow of the state.
         let supervisor = self.deps.supervisor("FilesCore").clone();
         // The gate decides: a listing waits for the terminal's login (G5), and the
@@ -204,6 +230,7 @@ impl qobject::FilesCore {
         attempt: AttemptId,
         cmd: Command,
     ) {
+        let timeout = cmd.timeout;
         let running = match spawn_attempt(&supervisor, attempt, cmd) {
             Ok(running) => running,
             Err(e) => {
@@ -218,6 +245,7 @@ impl qobject::FilesCore {
             .pending
             .insert(token, (cancel, Some(attempt)));
         let thread = self.qt_thread();
+        let secs = timeout.map_or(0, |t| t.as_secs());
         let spawned = std::thread::Builder::new()
             .name("termigator-files-cmd".to_owned())
             .spawn(move || {
@@ -232,7 +260,7 @@ impl qobject::FilesCore {
                     (
                         124,
                         Vec::new(),
-                        format!("Timed out after {LIST_TIMEOUT}s.").into_bytes(),
+                        format!("Timed out after {secs}s.").into_bytes(),
                     )
                 } else {
                     (out.code(), out.stdout, out.stderr)
@@ -324,6 +352,129 @@ impl qobject::FilesCore {
         self.as_mut().apply(fx);
     }
 
+    // ---- the RunLocal effects (this computer, no process)
+
+    /// Does `work` on a worker thread and hands the outcome back to the service.
+    pub(super) fn run_local(mut self: Pin<&mut Self>, token: u64, work: LocalWork) {
+        let thread = self.qt_thread();
+        let job = work.clone();
+        let spawned = std::thread::Builder::new()
+            .name("termigator-files-local".to_owned())
+            .spawn(move || {
+                let done = job.run(&shown_time);
+                let _ =
+                    thread.queue(move |c: Pin<&mut qobject::FilesCore>| c.local_done(token, done));
+            });
+        if spawned.is_err() {
+            let done = work.not_started("Could not start a thread.");
+            self.as_mut().local_done(token, done);
+        }
+    }
+
+    fn local_done(mut self: Pin<&mut Self>, token: u64, done: LocalDone) {
+        let active = self.active;
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.local_done(ctx, token, done, active));
+        self.as_mut().apply(fx);
+    }
+
+    /// Stats the local filesystem of `path` on a worker thread (never blocks the window).
+    pub(super) fn run_local_free_space(mut self: Pin<&mut Self>, generation: u64, path: Vec<u8>) {
+        let thread = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("termigator-files-free".to_owned())
+            .spawn(move || {
+                let bytes = local_free_space(&path);
+                let _ = thread.queue(move |c: Pin<&mut qobject::FilesCore>| {
+                    c.free_space_done(generation, bytes);
+                });
+            });
+        if spawned.is_err() {
+            self.as_mut().free_space_done(generation, None);
+        }
+    }
+
+    pub(super) fn free_space_done(mut self: Pin<&mut Self>, generation: u64, bytes: Option<u64>) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.free_space_done(generation, bytes));
+        self.as_mut().apply(fx);
+    }
+
+    /// Reads this computer's resource sample on a worker thread (never blocks the window).
+    pub(super) fn run_local_resources(mut self: Pin<&mut Self>, generation: u64, path: Vec<u8>) {
+        let thread = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("termigator-files-res".to_owned())
+            .spawn(move || {
+                #[cfg(windows)]
+                let sample = crate::resources_windows::sample(&path);
+                #[cfg(not(windows))]
+                let sample = termigator_core::remote::files::local_resource_sample(&path);
+                let _ = thread.queue(move |c: Pin<&mut qobject::FilesCore>| {
+                    c.local_resources_done(generation, sample);
+                });
+            });
+        if spawned.is_err() {
+            self.as_mut().local_resources_done(generation, None);
+        }
+    }
+
+    pub(super) fn local_resources_done(
+        mut self: Pin<&mut Self>,
+        generation: u64,
+        sample: Option<LocalResourceSample>,
+    ) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.local_resources_done(generation, sample));
+        self.as_mut().apply(fx);
+    }
+
+    /// Walks the local folder tree of `path` on a worker thread (cancellable when the folder
+    /// changes or the list refreshes); the result goes back to the service.
+    pub(super) fn run_local_dir_size(
+        mut self: Pin<&mut Self>,
+        token: u64,
+        path: Vec<u8>,
+        name: Vec<u8>,
+        generation: u64,
+        cancel: DirSizeCancel,
+    ) {
+        let thread = self.qt_thread();
+        let err_name = name.clone();
+        let spawned = std::thread::Builder::new()
+            .name("termigator-files-size".to_owned())
+            .spawn(move || {
+                let bytes = termigator_core::remote::local_list::dir_size(&path, &cancel);
+                let _ = thread.queue(move |c: Pin<&mut qobject::FilesCore>| {
+                    c.dir_size_done(token, generation, name, bytes);
+                });
+            });
+        if spawned.is_err() {
+            self.as_mut()
+                .dir_size_done(token, generation, err_name, None);
+        }
+    }
+
+    pub(super) fn dir_size_done(
+        mut self: Pin<&mut Self>,
+        token: u64,
+        generation: u64,
+        name: Vec<u8>,
+        bytes: Option<u64>,
+    ) {
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.dir_size_done(token, generation, name, bytes));
+        self.as_mut().apply(fx);
+    }
+
     // ---- the Enqueue effects (the transfer queue, exactly as before)
 
     /// Executes an `Enqueue` effect: queues one scp job against `conn` (default: the
@@ -342,9 +493,11 @@ impl qobject::FilesCore {
             label,
             recursive,
             purpose,
+            moving,
         } = job;
         let queue = self.transfers_id.to_string();
         let host_label = self.host_label();
+        let owner = self.transfers_owner.to_string();
         let app = self.deps.handle("FilesCore").clone();
         let result = queue_scp(
             ScpRequest {
@@ -357,7 +510,9 @@ impl qobject::FilesCore {
                 label,
                 recursive,
                 preserve: false,
+                moving,
                 purpose: purpose.clone(),
+                owner: &owner,
             },
             &app,
         );
@@ -398,7 +553,9 @@ impl qobject::FilesCore {
         what: SideStat,
     ) {
         // The terminal-user probe asks as the login user over the terminal's own connection.
-        let shell = if matches!(what, SideStat::UserProbe { .. }) {
+        // The footer's poll stays out of the as-user shell (its `sleep 1` would hold up listings).
+        let resources = matches!(what, SideStat::Resources { .. });
+        let shell = if resources || matches!(what, SideStat::UserProbe { .. }) {
             None
         } else {
             self.as_mut().as_user_shell()
@@ -427,6 +584,10 @@ impl qobject::FilesCore {
         };
         // Worker threads get owned data plus this `Arc` clone — never a borrow of the state.
         let supervisor = self.deps.supervisor("FilesCore").clone();
+        if resources {
+            self.as_mut().run_over_live_master(supervisor, token, cmd);
+            return;
+        }
         // A side command waits at the gate like a listing, but says nothing: it
         // is a background stat, not a panel action (C6 is only for `run()`).
         let thread = self.qt_thread();
@@ -466,6 +627,97 @@ impl qobject::FilesCore {
             Begun::Failed => {
                 self.as_mut().side_stat_done(token, 1, Vec::new());
             }
+        }
+    }
+
+    /// Reads the resources through the footer's own shell on the machine, which this starts once
+    /// someone is logged in there: a terminal session (it has its own hold), or this panel when
+    /// it has listed a folder. No shell (yet) is "no shared connection", never a failed read.
+    pub(super) fn run_footer_read(
+        mut self: Pin<&mut Self>,
+        token: u64,
+        conn: Value,
+        argv: Argv,
+        script: Argv,
+    ) {
+        let key = machine_key(&conn);
+        if self.footer_hold.is_none() && !self.service.cwd().is_empty() {
+            self.as_mut().rust_mut().footer_hold = Some(footer_shell::hold(key.clone()));
+        }
+        let shell = footer_shell::shell(&key, || {
+            let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
+            // A locked vault: not now.
+            let env = command_env(&conn, &creds, &self.host_label()).ok()?;
+            let argv: Vec<_> = argv
+                .into_iter()
+                .map(termigator_core::platform::os_string_from_vec)
+                .collect();
+            let supervisor = self.deps.supervisor("FilesCore").clone();
+            let sup = Supervised {
+                attempt: begin_attempt(&supervisor, SshClass::Helper)?,
+                supervisor,
+                observed: Observed::Foreground,
+            };
+            // Past the gate, so never a master of its own.
+            Some(Shell::spawn(&with_control_master_no(&argv), env, Some(sup)))
+        });
+        let Some(shell) = shell else {
+            self.side_stat_done(token, RESOURCES_NO_MASTER, Vec::new());
+            return;
+        };
+        let used = Arc::clone(&shell);
+        self.as_user_exec(shell, &script, move |c, rc, out, _| {
+            let rc = if used.is_dead() {
+                RESOURCES_NO_MASTER
+            } else {
+                rc
+            };
+            c.side_stat_done(token, rc, out);
+        });
+    }
+
+    /// Runs `cmd` only when its ControlMaster is already up, and never opens one: no gate, no
+    /// login of its own (a master that dies between the check and the run is the one gap).
+    fn run_over_live_master(
+        mut self: Pin<&mut Self>,
+        supervisor: Arc<Supervisor>,
+        token: u64,
+        mut cmd: Command,
+    ) {
+        let thread = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("termigator-files-resources".to_owned())
+            .spawn(move || {
+                // Both children are supervised, so quitting the app stops them.
+                let run = |cmd: Command| {
+                    let attempt = begin_attempt(&supervisor, SshClass::Helper)?;
+                    let o = spawn_attempt(&supervisor, attempt, cmd).ok()?.wait()?;
+                    report_exit(&supervisor, attempt, &o);
+                    (!o.cancelled && !o.timed_out).then_some(o)
+                };
+                // `master=no` everywhere: neither command may ever open a connection to keep.
+                cmd.argv = with_control_master_no(&cmd.argv);
+                let mut done = (RESOURCES_NO_MASTER, Vec::new());
+                if let Some(query) = query_argv(&cmd.argv, ControlQuery::Check) {
+                    let mut check = Command::new(query);
+                    check.env = probe_env(&cmd.env);
+                    check.timeout = Some(MASTER_CHECK_TIMEOUT);
+                    let running = run(check).is_some_and(|o| {
+                        matches!(
+                            parse_master_check(o.code(), &o.stderr),
+                            MasterCheck::Running { .. }
+                        )
+                    });
+                    if running {
+                        done = run(cmd).map_or((1, Vec::new()), |o| (o.code(), o.stdout));
+                    }
+                }
+                let _ = thread.queue(move |c: Pin<&mut qobject::FilesCore>| {
+                    c.side_stat_done(token, done.0, done.1);
+                });
+            });
+        if spawned.is_err() {
+            self.as_mut().side_stat_done(token, 1, Vec::new());
         }
     }
 
@@ -545,6 +797,17 @@ impl qobject::FilesCore {
             .map(termigator_core::config::model::value_str)
             .map(|e| strip_space(&e).to_owned())
             .unwrap_or_default();
+        if editor.is_empty()
+            && path.file_name().is_some_and(|n| {
+                termigator_core::remote::files::is_executable_name(
+                    &termigator_core::platform::os_str_bytes(n),
+                )
+            })
+        {
+            self.as_mut().say("Not opened: executable file type");
+            return;
+        }
+        let _ = termigator_core::platform::set_private_file(&path);
         if editor.is_empty() {
             self.as_mut().open_url(qs(&path.to_string_lossy()));
         } else {
@@ -583,4 +846,15 @@ impl qobject::FilesCore {
         }
         self.as_mut().say(&ready);
     }
+}
+
+/// Free bytes for the current user on the filesystem of a local panel path.
+#[cfg(not(windows))]
+fn local_free_space(path: &[u8]) -> Option<u64> {
+    termigator_core::remote::local_list::free_space(path)
+}
+
+#[cfg(windows)]
+fn local_free_space(path: &[u8]) -> Option<u64> {
+    crate::resources_windows::disk_space(path).map(|(free, _)| free)
 }

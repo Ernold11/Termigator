@@ -11,15 +11,18 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
+use termigator_core::credentials::apply_credential;
 use termigator_core::proc::pty::SessionSpec as PtySpec;
 use termigator_core::proc::supervisor::AttemptId;
 use termigator_core::proc::tab_start::{
     GateAnswer, StartStep, TabStart, after_gate, gate_argv, session_spec, tab_start, ungate,
 };
+use termigator_core::remote::listing::machine_key;
 use termigator_core::session_state::{Effect, Event, Session};
 use termigator_core::text::session_log::auto_log_path_with_home;
 
 use crate::app::gates::Released;
+use crate::files_qobj::credentials;
 use crate::gate_start::{Begun, begin_gated, settle};
 use crate::platform;
 use crate::shell_qobj::AppState;
@@ -320,6 +323,11 @@ impl qobject::TerminalCore {
         let plain_seen = self.with_state(|app| needs_plain_shell(app, &inner));
         let state_spec = session_spec(&req, conn.as_ref(), plain_inner, plain_seen);
         self.as_mut().rust_mut().inner = inner;
+        // As Files resolves the entry: the credential may bring the user name.
+        let machine = conn.as_ref().map(|c| {
+            self.with_state(|app| machine_key(&apply_credential(c, credentials(&app.cfg))))
+        });
+        self.as_mut().rust_mut().footer_machine = machine;
         // Registered before attach: the bridge may deliver the first bytes right after
         // attach_pty(), and the registration already holds this core's delivery address.
         if let Err(e) = platform::attach(handle, &mut pty) {

@@ -389,6 +389,16 @@ fn sidebar_keep_tab_defaults_off_and_round_trips() {
 }
 
 #[test]
+fn commander_experimental_defaults_off_and_round_trips() {
+    let mut c = cfg("{}");
+    let mut draft = page_values(&c);
+    assert_eq!(draft["commander_experimental"], false);
+    draft["commander_experimental"] = json!(true);
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["commander_experimental"], true);
+}
+
+#[test]
 fn new_tab_picker_defaults_to_windows_only_and_is_stored_only_when_changed() {
     let mut c = cfg("{}");
     let shown = page_values(&c);

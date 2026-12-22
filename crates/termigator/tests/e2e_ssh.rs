@@ -1,5 +1,7 @@
 //! End-to-end checks against a real OpenSSH server: the tg-e2e container of
-//! `scripts/e2e-sshd.sh` (start it first). Ignored by default; run with
+//! `scripts/e2e-sshd.sh` (start it first), or a local sshd from `scripts/e2e-sshd-local.sh`
+//! with `TERMIGATOR_E2E_LOCAL=1` (runs as the current user, so tests log in as that user
+//! instead of the container's `alice`). Ignored by default; run with
 //! `cargo test -p termigator --test e2e_ssh -- --ignored --test-threads=1`.
 //!
 //! The app (`qml/shell/E2eCheck.qml`, offscreen) connects through a TCP proxy in this test,
@@ -41,6 +43,11 @@ impl Proxy {
 
     /// [`Proxy::start`] with the server-bound direction limited to `rate` bytes per second.
     fn throttled(delay: Duration, rate: Option<u64>) -> Self {
+        Self::throttled_both(delay, rate, None)
+    }
+
+    /// [`Proxy::start`] with each direction limited separately (client→server, server→client).
+    fn throttled_both(delay: Duration, up: Option<u64>, down: Option<u64>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("proxy bind");
         let port = listener.local_addr().expect("proxy addr").port();
         let connections = Arc::new(AtomicUsize::new(0));
@@ -51,7 +58,7 @@ impl Proxy {
                 thread::spawn(move || {
                     thread::sleep(delay);
                     if let Ok(server) = TcpStream::connect(SERVER) {
-                        pipe(client, server, rate);
+                        pipe(client, server, up, down);
                     }
                 });
             }
@@ -64,17 +71,24 @@ impl Proxy {
     }
 }
 
-fn pipe(a: TcpStream, b: TcpStream, rate: Option<u64>) {
+fn pipe(a: TcpStream, b: TcpStream, up_rate: Option<u64>, down_rate: Option<u64>) {
     let (mut a2, mut b2) = (a.try_clone().expect("clone"), b.try_clone().expect("clone"));
     let up = thread::spawn(move || {
-        let _ = match rate {
+        let _ = match up_rate {
             None => io::copy(&mut a2, &mut b2),
             Some(rate) => copy_at(&mut a2, &mut b2, rate),
         };
         let _ = b2.shutdown(Shutdown::Write);
     });
     let (mut a, mut b) = (a, b);
-    let _ = io::copy(&mut b, &mut a);
+    match down_rate {
+        None => {
+            let _ = io::copy(&mut b, &mut a);
+        }
+        Some(rate) => {
+            let _ = copy_at(&mut b, &mut a, rate);
+        }
+    }
     let _ = a.shutdown(Shutdown::Write);
     let _ = up.join();
 }
@@ -102,12 +116,33 @@ fn key() -> PathBuf {
     cache.join("termigator-e2e/key")
 }
 
-/// Runs `sh -c script` in the container as alice; its stdout.
+/// Whether the e2e server is a local sshd (started on 127.0.0.1:22300) instead of tg-e2e.
+fn local_e2e() -> bool {
+    std::env::var_os("TERMIGATOR_E2E_LOCAL").is_some_and(|v| !v.is_empty())
+}
+
+/// The login name of a local sshd run: the current user (the container's `alice` does not exist).
+fn local_user() -> String {
+    let out = Command::new("id").arg("-un").output().expect("id -un");
+    assert!(out.status.success(), "id -un: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Runs `sh -c script` in the container as alice (or locally for `TERMIGATOR_E2E_LOCAL`);
+/// its stdout.
 fn remote(script: &str) -> String {
-    let out = Command::new("podman")
-        .args(["exec", "-u", "alice", CONTAINER, "sh", "-c", script])
-        .output()
-        .expect("podman exec");
+    let out = if local_e2e() {
+        Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("local sh")
+    } else {
+        Command::new("podman")
+            .args(["exec", "-u", "alice", CONTAINER, "sh", "-c", script])
+            .output()
+            .expect("podman exec")
+    };
     assert!(out.status.success(), "{script}: {out:?}");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -118,7 +153,7 @@ fn require_server() {
         && key().is_file();
     assert!(
         ok,
-        "the tg-e2e server is not running: start it with scripts/e2e-sshd.sh"
+        "the tg-e2e server is not running: start it with scripts/e2e-sshd.sh (or scripts/e2e-sshd-local.sh)"
     );
 }
 
@@ -139,6 +174,8 @@ fn leftovers(dir: &Path) -> Vec<String> {
 struct Run {
     log: String,
     runtime: PathBuf,
+    home: PathBuf,
+    app_dir: PathBuf,
 }
 
 /// Starts the app on `scenario` with an entry through `proxy`; waits for `E2E_DONE` and the exit.
@@ -170,23 +207,16 @@ fn run_full(
     config_extra: &str,
     check_args: &[String],
 ) -> Run {
-    require_server();
-    // A short private runtime dir (the ControlMaster sockets live there; sun_path is 108 bytes).
-    let runtime = std::env::temp_dir().join(format!("tge2e-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&runtime);
-    fs::create_dir_all(&runtime).expect("runtime dir");
-    let mut perms = fs::metadata(&runtime).expect("meta").permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
-    fs::set_permissions(&runtime, perms).expect("chmod runtime");
-    let home =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("termigator-e2e-{name}-home"));
-    fs::create_dir_all(&home).expect("home");
-
+    let user = if local_e2e() {
+        local_user()
+    } else {
+        "alice".to_owned()
+    };
     let mut entry = serde_json::json!({
         "label": "e2e",
         "host": "127.0.0.1",
         "port": proxy.port,
-        "user": "alice",
+        "user": user,
         "identity_file": key().to_string_lossy(),
         "terminal": "embedded",
         "extra_ssh_args": "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
@@ -197,20 +227,40 @@ fn run_full(
     let config = format!(
         "window:\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n{config_extra}"
     );
-    let mut args = vec![
-        "--smoke-check=shell/E2eCheck.qml".to_owned(),
-        format!("--e2e={scenario}"),
-        format!("--e2e-entry={entry}"),
-    ];
+    let mut args = vec![format!("--e2e={scenario}"), format!("--e2e-entry={entry}")];
     args.extend(check_args.iter().cloned());
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = [
+    run_prepared(name, "shell/E2eCheck.qml", &config, &args)
+}
+
+/// Starts `check` with `config.yaml` = `config` and `args` in a private HOME/runtime/cache.
+fn run_prepared(name: &str, check: &str, config: &str, args: &[String]) -> Run {
+    require_server();
+    // A short private runtime dir (the ControlMaster sockets live there; sun_path is 108 bytes).
+    let runtime = std::env::temp_dir().join(format!("tge2e-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&runtime);
+    fs::create_dir_all(&runtime).expect("runtime dir");
+    let mut perms = fs::metadata(&runtime).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
+    fs::set_permissions(&runtime, perms).expect("chmod runtime");
+    let home =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("termigator-e2e-{name}-home"));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).expect("home");
+    let cache_home = home.join(".cache");
+    let mut all = vec![format!("--smoke-check={check}")];
+    all.extend(args.iter().cloned());
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut env = vec![
         ("XDG_RUNTIME_DIR", runtime.to_str().expect("utf-8")),
         ("HOME", home.to_str().expect("utf-8")),
+        ("XDG_CACHE_HOME", cache_home.to_str().expect("utf-8")),
         ("SSH_AUTH_SOCK", ""),
     ];
-    let mut app = common::launch_env(&format!("e2e-{name}"), &config, &args, &env);
-    let status = app.wait(120, |_| {});
+    if args.iter().any(|a| a == "--e2e=footer_shell") {
+        env.push(("TERMIGATOR_FOOTER_SHELL", "1"));
+    }
+    let mut app = common::launch_env(&format!("e2e-{name}"), config, &all, &env);
+    let status = app.wait(180, |_| {});
     let log = app.log();
     assert!(status.success(), "exit {status}, stderr:\n{log}");
     assert!(log.contains("E2E_DONE"), "the check did not finish:\n{log}");
@@ -219,7 +269,13 @@ fn run_full(
     while leftovers(&runtime).iter().any(|l| !l.contains("[mux]")) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
     }
-    Run { log, runtime }
+    let app_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("termigator-e2e-{name}"));
+    Run {
+        log,
+        runtime,
+        home,
+        app_dir,
+    }
 }
 
 impl Drop for Run {
@@ -231,6 +287,8 @@ impl Drop for Run {
             }
         }
         let _ = fs::remove_dir_all(&self.runtime);
+        let _ = fs::remove_dir_all(&self.home);
+        let _ = fs::remove_dir_all(&self.app_dir);
     }
 }
 
@@ -456,13 +514,40 @@ fn control_without_master_each_tab_logs_in() {
     let proxy = Proxy::start(Duration::from_millis(500));
     let run = run_with(
         "nomaster",
-        "two_tabs",
+        "two_tabs_apart",
         &proxy,
         &[],
         "launch:\n  ssh_control_master: false\n",
     );
     assert!(proxy.connections() >= 2, "logins: {}", proxy.connections());
     assert_clean(&run);
+}
+
+/// The footer without a shared connection, as on Windows: two tabs, one of them moved to its own
+/// window, share one extra login; closing both ends it, a new tab makes one of its own, and quitting
+/// leaves no ssh.
+#[test]
+#[ignore = "needs the tg-e2e server: scripts/e2e-sshd.sh"]
+fn the_footer_opens_one_connection_per_host() {
+    let proxy = Proxy::start(Duration::from_millis(200));
+    let run = run_with(
+        "footer",
+        "footer_shell",
+        &proxy,
+        &[],
+        "  sidebar_keep_tab: true\nlaunch:\n  ssh_control_master: false\n",
+    );
+    assert_eq!(
+        proxy.connections(),
+        7,
+        "two tabs, their footer and the Files panel's listing, then the same for one tab:\n{}",
+        run.log
+    );
+    // Without a ControlPath in argv `leftovers` sees nothing: the proxy's port names the run.
+    let port = format!("ssh.*-p {} ", proxy.port);
+    let left = Command::new("pgrep").args(["-af", &port]).output();
+    let left = String::from_utf8_lossy(&left.expect("pgrep").stdout).into_owned();
+    assert!(left.is_empty(), "ssh left after quit: {left}");
 }
 
 /// Local files for an upload: `count` files of `size` bytes in a fresh dir; their names.
@@ -570,5 +655,370 @@ fn follow_per_tab_shown_folders() {
     let proxy = Proxy::start(Duration::from_millis(300));
     let run = run("fpt", "follow_per_tab", &proxy, &[]);
     assert_eq!(proxy.connections(), 1, "logins through the proxy");
+    assert_clean(&run);
+}
+
+/// Removes a test folder in the tg-e2e container however the test ends.
+struct RemoteCleanup(String);
+
+impl Drop for RemoteCleanup {
+    fn drop(&mut self) {
+        if local_e2e() {
+            let _ = fs::remove_dir_all(&self.0);
+        } else {
+            let _ = Command::new("podman")
+                .args(["exec", "-u", "alice", CONTAINER, "rm", "-rf", &self.0])
+                .status();
+        }
+    }
+}
+
+/// Runs `sh -c script` in the container as `user`; its stdout. No local fallback: the checks
+/// using it need the container's password accounts.
+fn remote_as(user: &str, script: &str) -> String {
+    let out = Command::new("podman")
+        .args(["exec", "-u", user, CONTAINER, "sh", "-c", script])
+        .output()
+        .expect("podman exec");
+    assert!(out.status.success(), "{user}: {script}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Removes a test folder owned by `user` in the tg-e2e container however the test ends.
+struct UserCleanup {
+    user: String,
+    path: String,
+}
+
+impl Drop for UserCleanup {
+    fn drop(&mut self) {
+        let _ = Command::new("podman")
+            .args(["exec", "-u", &self.user, CONTAINER, "rm", "-rf", &self.path])
+            .status();
+    }
+}
+
+/// Config with two saved entries that reach the same sshd through two proxy ports, so the
+/// Commander sees them as different hosts and routes host-to-host through the relay.
+fn c4_config(port_a: u16, port_b: u16, user: &str) -> String {
+    let key = key();
+    let key = key.to_string_lossy();
+    format!(
+        "window:\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n  commander_experimental: true\n\
+         launch:\n  ssh_control_master: false\n\
+         connections:\n\
+         - label: e2e-c4-a\n  host: 127.0.0.1\n  port: {port_a}\n  user: {user}\n  identity_file: '{key}'\n  terminal: embedded\n  extra_ssh_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n\
+         - label: e2e-c4-b\n  host: 127.0.0.1\n  port: {port_b}\n  user: {user}\n  identity_file: '{key}'\n  terminal: embedded\n  extra_ssh_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n"
+    )
+}
+
+fn assert_relay_empty(run: &Run) {
+    let relay = run.home.join(".cache/termigator/relay");
+    let left: Vec<_> = fs::read_dir(&relay)
+        .unwrap_or_else(|e| panic!("relay dir {}: {e}", relay.display()))
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "relay leftovers: {left:?}");
+}
+
+/// No sftp resume batch file left in the app's private runtime directory.
+fn assert_no_resume_batches(run: &Run) {
+    let dir = run.runtime.join("termigator");
+    if !dir.is_dir() {
+        return;
+    }
+    let left: Vec<String> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("runtime dir {}: {e}", dir.display()))
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        left.iter().all(|n| !n.starts_with("termigator-resume-")),
+        "sftp batch leftovers: {left:?}"
+    );
+}
+
+/// C4 host-to-host on a real OpenSSH server: two saved entries for the same sshd through two
+/// proxies (F5/F6 relay, file/folder clashes, folder with a symlink moved, 200 MB copy with
+/// matching sha256) and the same saved entry on both sides (F5/F6 on the host).
+#[test]
+#[ignore = "needs the tg-e2e server: scripts/e2e-sshd.sh"]
+fn commander_c4_host_to_host_and_same_host() {
+    let home = remote("echo $HOME").trim().to_owned();
+    let user = remote("id -un").trim().to_owned();
+    let root = format!("{home}/c4-{}-main", std::process::id());
+    let _cleanup = RemoteCleanup(root.clone());
+    remote(&format!(
+        "set -e\n\
+         rm -rf {root}\n\
+         mkdir -p {root}/a/linkdir {root}/a/clashdir {root}/b/clashdir {root}/same-src/samecopydir {root}/same-dst\n\
+         printf 'copy-from-a' > {root}/a/copy.txt\n\
+         printf 'move-from-a' > {root}/a/move.txt\n\
+         printf 'left-clash' > {root}/a/clash.txt\n\
+         printf 'right-clash' > {root}/b/clash.txt\n\
+         printf 'new' > {root}/a/clashdir/new.txt\n\
+         printf 'old' > {root}/b/clashdir/old.txt\n\
+         printf 'inside' > {root}/a/linkdir/inside.txt\n\
+         ln -s inside.txt {root}/a/linkdir/sym\n\
+         dd if=/dev/urandom of={root}/a/big.bin bs=1M count=200 status=none\n\
+         printf 'same-copy' > {root}/same-src/samecopy.txt\n\
+         printf 'same-dir' > {root}/same-src/samecopydir/in.txt\n\
+         printf 'same-move' > {root}/same-src/samemove.txt\n\
+         touch -d '2020-01-02 03:04:05 UTC' {root}/same-src/samecopy.txt\n\
+         chmod 640 {root}/same-src/samecopy.txt"
+    ));
+    let port_a = Proxy::start(Duration::from_millis(100));
+    let port_b = Proxy::start(Duration::from_millis(100));
+    let config = c4_config(port_a.port, port_b.port, &user);
+    let args = vec!["--e2e=main".to_owned(), format!("--e2e-root={root}")];
+    let run = run_prepared("c4main", "shell/E2eCommander.qml", &config, &args);
+    let read = |path: &str| remote(&format!("cat {root}/{path}"));
+    // F5 relay copy: both sides have the file.
+    assert_eq!(read("a/copy.txt"), "copy-from-a");
+    assert_eq!(read("b/copy.txt"), "copy-from-a");
+    // F6 relay move: the source is gone and the target has the file.
+    remote(&format!("test ! -e {root}/a/move.txt"));
+    assert_eq!(read("b/move.txt"), "move-from-a");
+    // F6 folder with a symlink: the copy arrives; the original folder and its link stay.
+    remote(&format!(
+        "test -f {root}/a/linkdir/inside.txt && test -L {root}/a/linkdir/sym && test \"$(readlink {root}/a/linkdir/sym)\" = inside.txt"
+    ));
+    assert_eq!(read("b/linkdir/inside.txt"), "inside");
+    // File clash asked and was skipped; F5 folder clash was cancelled (copied nothing); F6
+    // folder move Overwrite merged the target and removed the source on host A.
+    assert_eq!(read("b/clash.txt"), "right-clash");
+    assert_eq!(read("b/clashdir/old.txt"), "old");
+    assert_eq!(read("b/clashdir/new.txt"), "new");
+    remote(&format!(
+        "test ! -e {root}/a/clashdir && test ! -e {root}/b/clashdir/clashdir"
+    ));
+    // 200 MB relay copy: same sha256 and size.
+    let sums = remote(&format!("sha256sum {root}/a/big.bin {root}/b/big.bin"));
+    let sums: Vec<&str> = sums
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(sums.len(), 2, "sha256sum output: {sums:?}");
+    assert_eq!(sums[0], sums[1], "big.bin sha256");
+    assert_eq!(
+        remote(&format!("stat -c %s {root}/b/big.bin")).trim(),
+        "209715200"
+    );
+    // Same host F5: cp -R -p copied the file and folder, originals stay, mtime/mode preserved.
+    assert_eq!(read("same-src/samecopy.txt"), "same-copy");
+    assert_eq!(read("same-dst/samecopy.txt"), "same-copy");
+    assert_eq!(read("same-dst/samecopydir/in.txt"), "same-dir");
+    let stats = remote(&format!(
+        "stat -c '%Y %a' {root}/same-src/samecopy.txt {root}/same-dst/samecopy.txt"
+    ));
+    let stats: Vec<&str> = stats.lines().collect();
+    assert_eq!(stats.len(), 2, "stat output: {stats:?}");
+    assert_eq!(stats[0], stats[1], "cp -R -p kept mtime and mode");
+    // Same host F6: mv moved the file, source gone.
+    remote(&format!("test ! -e {root}/same-src/samemove.txt"));
+    assert_eq!(read("same-dst/samemove.txt"), "same-move");
+    assert_relay_empty(&run);
+    assert_clean(&run);
+}
+
+/// C4 relay cancelled while running: a throttled 50 MB copy is cancelled in flight and the
+/// private relay folder is empty afterwards.
+#[test]
+#[ignore = "needs the tg-e2e server: scripts/e2e-sshd.sh"]
+fn commander_c4_relay_cancel_cleans_up() {
+    let home = remote("echo $HOME").trim().to_owned();
+    let user = remote("id -un").trim().to_owned();
+    let root = format!("{home}/c4-{}-cancel", std::process::id());
+    let _cleanup = RemoteCleanup(root.clone());
+    remote(&format!(
+        "set -e\n\
+         rm -rf {root}\n\
+         mkdir -p {root}/a {root}/b\n\
+         dd if=/dev/urandom of={root}/a/cancel.bin bs=1M count=50 status=none"
+    ));
+    let port_a = Proxy::throttled(Duration::from_millis(100), Some(1024 * 1024));
+    let port_b = Proxy::throttled(Duration::from_millis(100), Some(512 * 1024));
+    let config = c4_config(port_a.port, port_b.port, &user);
+    let args = vec!["--e2e=cancel".to_owned(), format!("--e2e-root={root}")];
+    let run = run_prepared("c4cancel", "shell/E2eCommander.qml", &config, &args);
+    assert!(
+        run.log.contains("E2E_SAW_RUNNING"),
+        "the relay job never ran:\n{}",
+        run.log
+    );
+    assert!(run.log.contains("E2E_STEP cancelled"), "{}", run.log);
+    assert_relay_empty(&run);
+    assert_eq!(
+        remote(&format!("stat -c %s {root}/a/cancel.bin")).trim(),
+        "52428800"
+    );
+    assert_clean(&run);
+}
+
+/// Upload (scp), download (scp) and F6 moves cancelled while running on a real OpenSSH server:
+/// the originals stay whole, the relay folder is empty, and no sftp resume batch is left.
+#[test]
+#[ignore = "needs the tg-e2e server: scripts/e2e-sshd.sh"]
+fn commander_scp_cancels_clean_up() {
+    let home = remote("echo $HOME").trim().to_owned();
+    let user = remote("id -un").trim().to_owned();
+    let root = format!("{home}/c4-{}-cancel-scp", std::process::id());
+    let _cleanup = RemoteCleanup(root.clone());
+    remote(&format!(
+        "set -e\n\
+         rm -rf {root}\n\
+         mkdir -p {root}/a {root}/b\n\
+         dd if=/dev/zero of={root}/a/down.bin bs=1M count=20 status=none\n\
+         dd if=/dev/zero of={root}/a/move.bin bs=1M count=20 status=none"
+    ));
+    let app_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("termigator-e2e-c4scp-files");
+    let local = app_dir.join("local");
+    let _ = fs::remove_dir_all(&app_dir);
+    fs::create_dir_all(&local).expect("local dir");
+    let up = vec![0u8; 20 * 1024 * 1024];
+    fs::write(local.join("up.bin"), &up).expect("local up.bin");
+    fs::write(local.join("upmove.bin"), &up).expect("local upmove.bin");
+    let port_a = Proxy::throttled_both(
+        Duration::from_millis(100),
+        Some(1024 * 1024),
+        Some(1024 * 1024),
+    );
+    let port_b = Proxy::start(Duration::from_millis(100));
+    let config = c4_config(port_a.port, port_b.port, &user);
+    let args = vec![
+        "--e2e=cancel_scp".to_owned(),
+        format!("--e2e-root={root}"),
+        format!("--e2e-local={}", local.display()),
+    ];
+    let run = run_prepared("c4scp", "shell/E2eCommander.qml", &config, &args);
+    for marker in [
+        "E2E_SAW_RUNNING_UPLOAD",
+        "E2E_SAW_RUNNING_DOWNLOAD",
+        "E2E_SAW_RUNNING_UPMOVE",
+        "E2E_SAW_RUNNING_MOVE",
+    ] {
+        assert!(run.log.contains(marker), "{marker} missing:\n{}", run.log);
+    }
+    // The cancelled upload and upload move kept their local originals whole.
+    assert_eq!(fs::read(local.join("up.bin")).expect("up.bin"), up);
+    assert_eq!(fs::read(local.join("upmove.bin")).expect("upmove.bin"), up);
+    // The cancelled download and relay move kept their host originals whole.
+    assert_eq!(
+        remote(&format!("stat -c %s {root}/a/down.bin")).trim(),
+        "20971520"
+    );
+    assert_eq!(
+        remote(&format!("stat -c %s {root}/a/move.bin")).trim(),
+        "20971520"
+    );
+    // The relay move never reached host B and left no relay folder or batch file behind.
+    remote(&format!("test ! -e {root}/b/move.bin"));
+    assert_relay_empty(&run);
+    assert_no_resume_batches(&run);
+    assert_clean(&run);
+    let _ = fs::remove_dir_all(&app_dir);
+}
+
+/// Two saved entries with passwords (sshpass) for two different users: host-to-host relay copy
+/// and file clashes during the relay (Skip keeps the target, Overwrite replaces it).
+fn c5_config(port_a: u16, port_b: u16) -> String {
+    let entry = |label: &str, port: u16, user: &str, password: &str| {
+        format!(
+            "- label: {label}\n  host: 127.0.0.1\n  port: {port}\n  user: {user}\n  password: {password}\n  identity_file: ''\n  terminal: embedded\n  extra_ssh_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o IdentitiesOnly=yes'\n"
+        )
+    };
+    format!(
+        "window:\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1000\n  height: 700\n  commander_experimental: true\n\
+         launch:\n  ssh_control_master: false\n\
+         connections:\n{}{}",
+        entry("e2e-c5-a", port_a, "bob", "bob-pw"),
+        entry("e2e-c5-b", port_b, "carol", "carol-pw")
+    )
+}
+
+#[test]
+#[ignore = "needs the tg-e2e server: scripts/e2e-sshd.sh"]
+fn commander_password_relay_two_users_and_clash() {
+    require_sshpass();
+    if local_e2e() {
+        eprintln!("skipped: needs the tg-e2e container with the bob and carol password accounts");
+        return;
+    }
+    let home_a = remote_as("bob", "echo $HOME").trim().to_owned();
+    let home_b = remote_as("carol", "echo $HOME").trim().to_owned();
+    let root_a = format!("{home_a}/c5-{}-a", std::process::id());
+    let root_b = format!("{home_b}/c5-{}-b", std::process::id());
+    let _cleanup_a = UserCleanup {
+        user: "bob".to_owned(),
+        path: root_a.clone(),
+    };
+    let _cleanup_b = UserCleanup {
+        user: "carol".to_owned(),
+        path: root_b.clone(),
+    };
+    remote_as(
+        "bob",
+        &format!(
+            "set -e\n\
+             rm -rf {root_a}\n\
+             mkdir -p {root_a}\n\
+             printf 'pw-copy' > {root_a}/copy.txt\n\
+             printf 'bob-skip' > {root_a}/clash_skip.txt\n\
+             printf 'bob-over' > {root_a}/clash_over.txt"
+        ),
+    );
+    remote_as(
+        "carol",
+        &format!(
+            "set -e\n\
+             rm -rf {root_b}\n\
+             mkdir -p {root_b}\n\
+             printf 'carol-old-skip' > {root_b}/clash_skip.txt\n\
+             printf 'carol-old-over' > {root_b}/clash_over.txt"
+        ),
+    );
+    let port_a = Proxy::start(Duration::from_millis(100));
+    let port_b = Proxy::start(Duration::from_millis(100));
+    let config = c5_config(port_a.port, port_b.port);
+    let args = vec![
+        "--e2e=password_relay".to_owned(),
+        format!("--e2e-src={root_a}"),
+        format!("--e2e-dst={root_b}"),
+    ];
+    let run = run_prepared("c5pw", "shell/E2eCommander.qml", &config, &args);
+    assert!(
+        !run.log.contains("bob-pw") && !run.log.contains("carol-pw"),
+        "a saved password reached the app's output:\n{}",
+        run.log
+    );
+    // Relay copy across two different password users.
+    assert_eq!(
+        remote_as("bob", &format!("cat {root_a}/copy.txt")),
+        "pw-copy"
+    );
+    assert_eq!(
+        remote_as("carol", &format!("cat {root_b}/copy.txt")),
+        "pw-copy"
+    );
+    // Clash during the relay: Skip kept the target, Overwrite replaced it; sources stayed.
+    assert_eq!(
+        remote_as("bob", &format!("cat {root_a}/clash_skip.txt")),
+        "bob-skip"
+    );
+    assert_eq!(
+        remote_as("carol", &format!("cat {root_b}/clash_skip.txt")),
+        "carol-old-skip"
+    );
+    assert_eq!(
+        remote_as("bob", &format!("cat {root_a}/clash_over.txt")),
+        "bob-over"
+    );
+    assert_eq!(
+        remote_as("carol", &format!("cat {root_b}/clash_over.txt")),
+        "bob-over"
+    );
+    assert_relay_empty(&run);
+    assert_no_resume_batches(&run);
     assert_clean(&run);
 }

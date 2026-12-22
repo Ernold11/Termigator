@@ -18,7 +18,7 @@ use termigator_core::config::doc::Value;
 use termigator_core::proto::ssh::Env;
 use termigator_core::remote::listing::{
     LS_MARKER, RemoteEntry, RemoteOps, browse_conn, display_name, edit_cache_path, host_key,
-    human_size, is_auth_failure, mode_bits, parse_ls_output, quote_bytes, remote_join,
+    human_size, is_auth_failure, machine_key, mode_bits, parse_ls_output, quote_bytes, remote_join,
     remote_parent,
 };
 
@@ -129,6 +129,17 @@ fn argv_matches_golden() {
             ),
             other => panic!("{n}: unknown fn {other}"),
         };
+        // Deliberately changed after the Python oracle: a backslash in a path run through the
+        // login shell is refused (fish reads it as an escape inside quotes).
+        let is_delete = matches!(case["fn"].as_str(), Some("delete" | "delete_many"));
+        if is_delete && case.get("error").is_none() && args.iter().any(|a| a.contains(&b'\\')) {
+            assert_eq!(
+                got,
+                Err(termigator_core::remote::listing::BACKSLASH_MSG.to_owned()),
+                "{n}"
+            );
+            continue;
+        }
         if case.get("error").is_some() {
             let msg = case["message"].as_str().expect("message");
             if common::sshpass_error(msg) {
@@ -156,6 +167,7 @@ fn entry_from_golden(e: &J) -> RemoteEntry {
         mtime: text("mtime"),
         link_target: common::bytes(&e["link_target"]),
         owner: text("owner"),
+        hidden: common::bytes(&e["name"]).starts_with(b"."),
     }
 }
 
@@ -258,6 +270,14 @@ fn os(b: &[u8]) -> OsString {
 
 fn path_bytes(dir: &Path, name: &[u8]) -> Vec<u8> {
     [dir.as_os_str().as_bytes(), b"/", name].concat()
+}
+
+fn at(dir: &Path, parts: &[&[u8]]) -> PathBuf {
+    let mut p = dir.to_path_buf();
+    for part in parts {
+        p.push(os(part));
+    }
+    p
 }
 
 fn ops_env() -> Env {
@@ -542,6 +562,327 @@ fn delete_guard_refuses_placeholders() {
     assert!(ops.delete_argv(b"/t/a b").is_ok());
 }
 
+/// One private address behind two jump hosts is two machines; the stored key does not change.
+#[test]
+fn machine_key_tells_jump_hosts_apart() {
+    let conn = |jump: &str| {
+        termigator_core::config::doc::load(&format!("{{host: 10.0.0.5, user: u{jump}}}"))
+            .expect("yaml")
+    };
+    let (plain, a, b) = (conn(""), conn(", proxy_jump: a"), conn(", jumphost: 'b,c'"));
+    assert_eq!(machine_key(&plain), host_key(&plain));
+    assert_ne!(machine_key(&a), machine_key(&plain));
+    assert_ne!(machine_key(&a), machine_key(&b));
+    assert_eq!(host_key(&a), host_key(&b));
+}
+
+#[test]
+fn copy_and_move_many_argv_quote_and_guard() {
+    let (conn, launch, env) = (conn(), Value::Null, ops_env());
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &env,
+    };
+    let last = |argv: Vec<Vec<u8>>| argv.into_iter().last().expect("remote command");
+    let copy = ops
+        .copy_many_argv(&[b"/t/a b".as_slice(), b"/t/it's".as_slice()], b"/t/dst")
+        .expect("copy");
+    assert_eq!(
+        last(copy),
+        b"cp -R -p -- '/t/a b' '/t/it'\"'\"'s' /t/dst/".to_vec()
+    );
+    let mv = ops
+        .move_many_argv(&[b"/t/a".as_slice()], b"/t/it's dir")
+        .expect("move");
+    let cmd = last(mv);
+    let cmd_s = String::from_utf8_lossy(&cmd);
+    assert!(cmd.starts_with(b"exec sh -c "), "{cmd_s}");
+    assert!(cmd.ends_with(b" sh '/t/it'\"'\"'s dir' /t/a"), "{cmd_s}");
+    // Refused sources and empty targets.
+    for bad in [&b""[..], b"/", b"//", b".", b"./", b"..", b"../"] {
+        assert!(
+            ops.copy_many_argv(&[b"/ok".as_slice(), bad], b"/dst")
+                .is_err(),
+            "{bad:?}"
+        );
+        assert!(ops.move_many_argv(&[bad], b"/dst").is_err(), "{bad:?}");
+    }
+    assert!(ops.copy_many_argv::<&[u8], _>(&[], b"/dst").is_err());
+    assert!(
+        ops.move_many_argv::<&[u8], _>(&[b"/ok".as_slice()], b"")
+            .is_err()
+    );
+    // A folder into itself (also with trailing slashes) is refused.
+    for (src, dst) in [
+        (b"/t/a".as_slice(), b"/t/a".as_slice()),
+        (b"/t/a/".as_slice(), b"/t/a".as_slice()),
+        (b"/t/a".as_slice(), b"/t/a/b".as_slice()),
+        (b"/t/a/".as_slice(), b"/t/a/b/".as_slice()),
+    ] {
+        assert_eq!(
+            ops.copy_many_argv(&[b"/other".as_slice(), src], dst),
+            Err("A folder cannot go into itself.".to_owned()),
+            "{src:?} -> {dst:?}"
+        );
+        assert_eq!(
+            ops.move_many_argv(&[src], dst),
+            Err("A folder cannot go into itself.".to_owned()),
+            "{src:?} -> {dst:?}"
+        );
+    }
+    // A sibling sharing the prefix is fine.
+    assert!(ops.copy_many_argv(&[b"/t/a".as_slice()], b"/t/ab").is_ok());
+    // Copy under a new name: one cp onto the full target path, refusing an existing one.
+    let script = String::from_utf8(last(
+        ops.copy_as_argv(b"/t/a b", b"/t/new's name")
+            .expect("copy as"),
+    ))
+    .expect("utf8");
+    assert!(
+        script.contains("cp -R -p --")
+            && script.contains("exit 17")
+            && script.contains("already exists"),
+        "{script}"
+    );
+    for (src, dst) in [
+        (b"/t/a".as_slice(), b"/t/a".as_slice()),
+        (b"/t/a".as_slice(), b"/t/a/b".as_slice()),
+        (b"/".as_slice(), b"/t/b".as_slice()),
+    ] {
+        assert!(ops.copy_as_argv(src, dst).is_err(), "{src:?} -> {dst:?}");
+    }
+    // Windows hosts are refused whole.
+    let win =
+        Value::from_json(&serde_json::json!({"host": "h", "user": "u", "remote_os": "windows"}));
+    let win_ops = RemoteOps {
+        conn: &win,
+        launch: &launch,
+        env: &env,
+    };
+    assert_eq!(
+        win_ops.copy_many_argv(&[b"/C:/a".as_slice()], b"/C:/b"),
+        Err("Copying within a Windows host is not available yet.".to_owned())
+    );
+    assert_eq!(
+        win_ops.move_many_argv(&[b"/C:/a".as_slice()], b"/C:/b"),
+        Err("Copying within a Windows host is not available yet.".to_owned())
+    );
+    assert_eq!(
+        win_ops.copy_as_argv(b"/C:/a", b"/C:/b"),
+        Err("Copying within a Windows host is not available yet.".to_owned())
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn real_move_many_merges_folders_and_overwrites_files() {
+    let d = scratch("move_merge");
+    std::fs::create_dir_all(at(&d, &[b"src", b"x"])).expect("src");
+    std::fs::create_dir_all(at(&d, &[b"dst", b"x"])).expect("dst");
+    std::fs::write(at(&d, &[b"src", b"x", b"a"]), b"new").expect("a");
+    std::fs::write(at(&d, &[b"src", b"x", b"b"]), b"B").expect("b");
+    std::fs::write(at(&d, &[b"src", b"x", b".h"]), b"H").expect(".h");
+    std::fs::write(at(&d, &[b"dst", b"x", b"a"]), b"old").expect("old a");
+    std::fs::write(at(&d, &[b"dst", b"x", b"c"]), b"C").expect("c");
+
+    let (conn, launch, env) = (conn(), Value::Null, ops_env());
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &env,
+    };
+    let argv = ops
+        .move_many_argv(&[path_bytes(&d, b"src/x")], path_bytes(&d, b"dst"))
+        .expect("argv");
+    let (_, err, ok) = run_remote(&argv, b"", &[]);
+    assert!(ok, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(
+        std::fs::read(at(&d, &[b"dst", b"x", b"a"])).expect("a"),
+        b"new"
+    );
+    assert_eq!(
+        std::fs::read(at(&d, &[b"dst", b"x", b"b"])).expect("b"),
+        b"B"
+    );
+    assert_eq!(
+        std::fs::read(at(&d, &[b"dst", b"x", b".h"])).expect(".h"),
+        b"H"
+    );
+    assert_eq!(
+        std::fs::read(at(&d, &[b"dst", b"x", b"c"])).expect("c"),
+        b"C"
+    );
+    assert!(!at(&d, &[b"src", b"x"]).exists(), "src/x must be gone");
+}
+
+/// The target is the source's own folder, seen through a link: nothing moves, nothing is lost.
+#[test]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn real_move_many_onto_itself_stops() {
+    let d = scratch("move_itself");
+    std::fs::create_dir_all(at(&d, &[b"src", b"x"])).expect("src");
+    std::fs::write(at(&d, &[b"src", b"x", b"a"]), b"A").expect("a");
+    std::fs::write(at(&d, &[b"src", b"f"]), b"F").expect("f");
+    std::os::unix::fs::symlink("src", at(&d, &[b"alias"])).expect("alias");
+
+    let (conn, launch, env) = (conn(), Value::Null, ops_env());
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &env,
+    };
+    let argv = ops
+        .move_many_argv(
+            &[path_bytes(&d, b"src/x"), path_bytes(&d, b"src/f")],
+            path_bytes(&d, b"alias"),
+        )
+        .expect("argv");
+    let (_, err, ok) = run_remote(&argv, b"", &[]);
+    let err = String::from_utf8_lossy(&err);
+    assert!(!ok && err.matches("are the same").count() == 2, "{err}");
+    let read = |p: &[&[u8]]| std::fs::read(at(&d, p)).expect("still there");
+    assert_eq!(read(&[b"src", b"x", b"a"]), b"A");
+    assert_eq!(read(&[b"src", b"f"]), b"F");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn real_move_many_conflict_leaves_entry_and_continues() {
+    let d = scratch("move_conflict");
+    std::fs::create_dir_all(at(&d, &[b"src", b"x"])).expect("src");
+    std::fs::create_dir_all(at(&d, &[b"dst", b"x", b"conflict"])).expect("dst conflict dir");
+    std::fs::write(at(&d, &[b"src", b"x", b"conflict"]), b"file").expect("src conflict");
+    std::fs::write(at(&d, &[b"src", b"x", b"ok"]), b"K").expect("ok");
+
+    let (conn, launch, env) = (conn(), Value::Null, ops_env());
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &env,
+    };
+    let argv = ops
+        .move_many_argv(&[path_bytes(&d, b"src/x")], path_bytes(&d, b"dst"))
+        .expect("argv");
+    let (_, err, ok) = run_remote(&argv, b"", &[]);
+    assert!(!ok, "conflict must fail");
+    assert!(!err.is_empty(), "conflict must report on stderr");
+    assert_eq!(
+        std::fs::read(at(&d, &[b"src", b"x", b"conflict"])).expect("stays"),
+        b"file"
+    );
+    assert!(at(&d, &[b"dst", b"x", b"conflict"]).is_dir());
+    assert_eq!(
+        std::fs::read(at(&d, &[b"dst", b"x", b"ok"])).expect("moved"),
+        b"K"
+    );
+    assert!(!at(&d, &[b"src", b"x", b"ok"]).exists());
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn real_move_many_does_not_enter_symlinked_folder_in_target() {
+    let d = scratch("move_link_dir");
+    std::fs::create_dir_all(at(&d, &[b"src", b"x"])).expect("src");
+    std::fs::create_dir_all(at(&d, &[b"dst", b"x"])).expect("dst");
+    std::fs::create_dir_all(at(&d, &[b"real"])).expect("real");
+    std::os::unix::fs::symlink("../../real", at(&d, &[b"dst", b"x", b"link"])).expect("symlink");
+    std::fs::write(at(&d, &[b"src", b"x", b"link"]), b"new").expect("src link");
+
+    let (conn, launch, env) = (conn(), Value::Null, ops_env());
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &env,
+    };
+    let argv = ops
+        .move_many_argv(&[path_bytes(&d, b"src/x")], path_bytes(&d, b"dst"))
+        .expect("argv");
+    let (_, err, ok) = run_remote(&argv, b"", &[]);
+    assert!(!ok, "link to folder in target must fail");
+    assert!(!err.is_empty(), "must report on stderr");
+    assert!(
+        std::fs::read_dir(at(&d, &[b"real"]))
+            .expect("real")
+            .next()
+            .is_none(),
+        "nothing may be written through the link"
+    );
+    assert_eq!(
+        std::fs::read(at(&d, &[b"src", b"x", b"link"])).expect("stays"),
+        b"new"
+    );
+    assert!(
+        std::fs::symlink_metadata(at(&d, &[b"dst", b"x", b"link"]))
+            .expect("meta")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn real_move_many_quotes_awkward_names() {
+    let d = scratch("move_quotes");
+    std::fs::create_dir_all(at(&d, &[b"src", b"x"])).expect("src");
+    let names: [&[u8]; 4] = [b"a b", b"-x", b"it's", b"new\nline"];
+    for (i, n) in names.iter().enumerate() {
+        std::fs::write(at(&d, &[b"src", b"x", n]), format!("{i}")).expect("write");
+    }
+    std::fs::create_dir_all(at(&d, &[b"dst"])).expect("dst");
+
+    let (conn, launch, env) = (conn(), Value::Null, ops_env());
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &launch,
+        env: &env,
+    };
+    let argv = ops
+        .move_many_argv(&[path_bytes(&d, b"src/x")], path_bytes(&d, b"dst"))
+        .expect("argv");
+    let (_, err, ok) = run_remote(&argv, b"", &[]);
+    assert!(ok, "{}", String::from_utf8_lossy(&err));
+    for (i, n) in names.iter().enumerate() {
+        assert_eq!(
+            std::fs::read(at(&d, &[b"dst", b"x", n])).expect("moved"),
+            format!("{i}").as_bytes()
+        );
+        assert!(!at(&d, &[b"src", b"x", n]).exists(), "{n:?}");
+    }
+    assert!(!at(&d, &[b"src", b"x"]).exists());
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn real_move_many_into_empty_or_missing_target_like_mv() {
+    let d = scratch("move_plain");
+    for (tag, make_target) in [(&b"empty"[..], true), (&b"missing"[..], false)] {
+        let base = at(&d, &[tag]);
+        std::fs::create_dir_all(at(&base, &[b"src", b"x"])).expect("src");
+        std::fs::write(at(&base, &[b"src", b"x", b"f"]), b"F").expect("f");
+        std::fs::create_dir_all(at(&base, &[b"dst"])).expect("dst");
+        if make_target {
+            std::fs::create_dir_all(at(&base, &[b"dst", b"x"])).expect("dst/x");
+        }
+        let (conn, launch, env) = (conn(), Value::Null, ops_env());
+        let ops = RemoteOps {
+            conn: &conn,
+            launch: &launch,
+            env: &env,
+        };
+        let argv = ops
+            .move_many_argv(&[path_bytes(&base, b"src/x")], path_bytes(&base, b"dst"))
+            .expect("argv");
+        let (_, err, ok) = run_remote(&argv, b"", &[]);
+        assert!(ok, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(
+            std::fs::read(at(&base, &[b"dst", b"x", b"f"])).expect("moved"),
+            b"F"
+        );
+        assert!(!at(&base, &[b"src", b"x"]).exists());
+    }
+}
+
 #[test]
 fn argv_shape() {
     let (conn, launch, env) = (conn(), Value::Null, ops_env());
@@ -623,6 +964,7 @@ fn a_typed_password_lifts_batch_mode() {
 
     let typed = termigator_core::remote::listing::with_typed_password(&plain, "s3cret");
     assert_eq!(host_key(&typed), host_key(&plain));
+    assert_eq!(machine_key(&typed), machine_key(&plain));
     let ops = RemoteOps {
         conn: &typed,
         launch: &launch,

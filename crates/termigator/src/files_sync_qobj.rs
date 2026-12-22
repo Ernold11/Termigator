@@ -640,7 +640,9 @@ impl qobject::FileSyncCore {
                     label: c.label.clone(),
                     recursive: false,
                     preserve: true,
-                    purpose: String::new(),
+                    moving: false,
+                    purpose: "sync".to_owned(),
+                    owner: "",
                 },
                 &app,
             );

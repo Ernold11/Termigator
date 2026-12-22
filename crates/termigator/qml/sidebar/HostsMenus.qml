@@ -234,6 +234,8 @@ Item {
                 if (i.protocol === "ssh") {
                     sep(m);
                     add(m, qsTr("Open files (SFTP)"), () => panel.shell.openFilesTab(panel.hosts.entryJson("connection", i.index)), panel.shell.openFilesTab !== null);
+                    if (panel.shell.commanderOn)
+                        add(m, qsTr("Open in Commander"), () => panel.shell.openCommanderTab(panel.hosts.entryJson("connection", i.index)), panel.shell.openCommanderTab !== null);
                     add(m, qsTr("Upload file to host…"), () => panel.shell.scpTransfer(panel.hosts.entryJson("connection", i.index), true), panel.shell.scpTransfer !== null);
                     add(m, qsTr("Download file from host…"), () => panel.shell.scpTransfer(panel.hosts.entryJson("connection", i.index), false), panel.shell.scpTransfer !== null);
                 }

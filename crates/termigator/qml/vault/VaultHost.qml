@@ -28,9 +28,12 @@ Item {
     property var sshKeys: null
     property var lastGenerate: null
     property var lastChoice: null
+    property var lastPlain: null
     property int sequence: 0
     property var waiting: ({})
     property bool sealing: false
+    // The callers waiting for the open unlock question: [{done, cancelled}].
+    property var unlockWaiters: []
 
     function openMessage(title, text, parentWindow, texts, yes, croc) {
         const dlg = messageComponent.createObject(shell, {
@@ -94,26 +97,88 @@ Item {
 
     // Ensures the vault is unlocked: done() when sealed passwords can be used (no vault, the key
     // is in memory, or the right master was just typed), else cancelled() (Cancel; also when the
-    // vault itself is unusable, which is reported).
-    function ensureUnlocked(reason, done, cancelled, parentWindow, error) {
+    // vault itself is unusable, which is reported). A call while the question is open (or its
+    // answer is being checked) joins it: one dialog, the same answer for everybody.
+    function ensureUnlocked(reason, done, cancelled, parentWindow) {
         if (!vaultBackend.needsUnlock()) {
             done();
             return;
         }
+        unlockWaiters.push({
+            "done": done,
+            "cancelled": cancelled
+        });
+        if (unlockWaiters.length === 1)
+            askUnlock(reason, parentWindow, "");
+    }
+
+    function askUnlock(reason, parentWindow, error) {
         const prompt = (reason ? reason + "\n\n" : "") + qsTr("Master password:");
         askPassword(qsTr("Unlock saved passwords"), prompt, false, parentWindow, master => {
             start(t => vaultBackend.startUnlock(t, master), r => {
                 if (r.ok) {
-                    done();
+                    unlockAnswered(true);
                 } else if (r.fatal) {
                     message(qsTr("Termigator"), r.error, parentWindow);
-                    if (cancelled)
-                        cancelled();
+                    unlockAnswered(false);
                 } else {
-                    ensureUnlocked(reason, done, cancelled, parentWindow, r.error);
+                    askUnlock(reason, parentWindow, r.error);
                 }
             });
-        }, cancelled, error);
+        }, () => unlockAnswered(false), error);
+    }
+
+    // The list is emptied first: a callback may ask again (the next restored tab after Cancel).
+    function unlockAnswered(ok) {
+        const all = unlockWaiters;
+        unlockWaiters = [];
+        for (const w of all) {
+            const f = ok ? w.done : w.cancelled;
+            if (f)
+                f();
+        }
+    }
+
+    // Asks for a new master password (twice), then creates the vault and seals every saved
+    // password; done(result) as `masterFinished` gives it, saving is the caller's.
+    function setMaster(parentWindow, started, done, cancelled) {
+        askPassword(qsTr("Set master password"), qsTr("New master password:"), true, parentWindow, master => {
+            started();
+            start(t => vaultBackend.startSet(t, master), done);
+        }, cancelled);
+    }
+
+    // What the editors and the Credentials dialog do with an answer of checkEntry /
+    // checkCredentials that is not "ready": asks the user, then answered(null) to check again, or
+    // answered(reason) to keep the form open ("" after Cancel). A new master password is set and
+    // saved before the entry is, so the entry's password never reaches the disk in plain text.
+    function resolvePassword(check, parentWindow, answered) {
+        if (check.state === "error") {
+            answered(check.text);
+            return;
+        }
+        if (check.state === "locked") {
+            ensureUnlocked(qsTr("This change needs the saved password."), () => answered(null), () => answered(check.text), parentWindow);
+            return;
+        }
+        const dlg = lastPlain = plainComponent.createObject(shell, {
+            "host": host,
+            "transientParent": parentWindow
+        });
+        dlg.rejected.connect(() => answered(""));
+        dlg.accepted.connect(() => {
+            if (dlg.plain) {
+                shell.controller.setWindowBool("plain_passwords_ok", true);
+                answered(null);
+                return;
+            }
+            setMaster(parentWindow, () => {}, r => {
+                if (!r.ok)
+                    message(qsTr("Termigator"), r.warning, parentWindow);
+                answered(r.ok && shell.controller.persist() ? null : "");
+            }, () => answered(""));
+        });
+        dlg.show();
     }
 
     // The environment (SSHPASS) for a command that needs the entry's saved password, after the
@@ -185,7 +250,7 @@ Item {
             "creds": JSON.parse(vaultBackend.credentialsJson())
         });
         dlg.accepted.connect(() => {
-            vaultBackend.applyCredentials(JSON.stringify(dlg.credentials()), JSON.stringify(dlg.renames()));
+            vaultBackend.applyCredentials(dlg.checked, JSON.stringify(dlg.renames()));
             shell.controller.persist();
         });
         dlg.show();
@@ -223,6 +288,11 @@ Item {
         id: masterComponent
 
         MasterPasswordDialog {}
+    }
+    Component {
+        id: plainComponent
+
+        PlainPasswordDialog {}
     }
     Component {
         id: credentialsComponent

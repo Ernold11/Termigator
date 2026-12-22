@@ -28,6 +28,8 @@ take "target/deb/termigator_${ver}_mint22.3_amd64.deb" "termigator_${ver}_mint22
 take "target/arch/termigator-${ver}-1-x86_64.pkg.tar.zst" "termigator-${ver}-1-x86_64.pkg.tar.zst"
 take "target/fedora/termigator-${ver}-1.fc45.x86_64.rpm" "termigator-${ver}-1.fc45.x86_64.rpm"
 take target/appimage/Termigator-x86_64.AppImage "Termigator-${ver}-x86_64.AppImage"
+# AppImageUpdate: the update information in the AppImage looks for this file in the latest release.
+(cd "$out" && zsyncmake -u "Termigator-${ver}-x86_64.AppImage" "Termigator-${ver}-x86_64.AppImage")
 take "target/windows/termigator-${ver}-setup.exe" "termigator-${ver}-setup.exe"
 # The updater's signature (scripts/sign-windows-update.sh): without it Windows installations do
 # not offer the update.

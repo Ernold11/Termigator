@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
+// qmllint disable import
 import Termigator
 import Termigator.Terminal
 
@@ -26,6 +27,35 @@ FocusScope {
     // The user looks at it: the tab is current in its pane / window and the window is active.
     readonly property bool seen: visible && Window.window !== null && Window.window.active
     readonly property var area: host ? host.panes : null
+    // The footer's own FilesCore (this tab's host, or this computer for a local shell).
+    property var resourceConn: null
+    property string resourceLocalDir: "-"
+
+    function configureResourceCore() {
+        if (!view.session)
+            return;
+        const conn = view.tab.conn;
+        if (conn !== null && typeof conn === "object") {
+            // `tab.conn` re-serializes to a fresh object on every read, so compare the JSON
+            // value, not the object identity — otherwise we re-target (and blank the footer)
+            // on every 5 s refresh.
+            const json = JSON.stringify(conn);
+            if (view.resourceConn !== json) {
+                view.resourceConn = json;
+                if (resourceHelper.isSsh(json))
+                    resourceCore.setTarget(json, view.tab.text || "");
+                else
+                    resourceCore.setTarget("", ""); // not SSH: no data, the footer shows "—"
+            }
+        } else {
+            const dir = view.session.localCwd();
+            if (view.resourceLocalDir !== dir || view.resourceConn !== null) {
+                view.resourceConn = null;
+                view.resourceLocalDir = dir;
+                resourceCore.setLocalTarget(dir, qsTr("This computer"));
+            }
+        }
+    }
 
     function copy() {
         if (term)
@@ -90,6 +120,7 @@ FocusScope {
     function confirmPaste(text, appendReturn) {
         pasteDialog.text = text;
         pasteDialog.appendReturn = appendReturn;
+        pasteDialog.unanswered = true;
         pasteDialog.open();
     }
 
@@ -275,7 +306,12 @@ FocusScope {
         host.ensureSession(tab);
         if (seen && session)
             session.core.tabSeen();
+        view.configureResourceCore();
+        if (resourceFooter.live)
+            resourceFooter.refresh();
     }
+
+    Component.onDestruction: resourceCore.shutdown()
 
     Connections {
         target: view.session
@@ -421,6 +457,14 @@ FocusScope {
             term: view.term
             onClosed: view.focusTerminal()
         }
+
+        ResourceFooter {
+            id: resourceFooter
+
+            core: resourceCore
+            visible: on && view.session !== null && view.session.finished !== true
+            prepare: () => view.configureResourceCore()
+        }
     }
 
     // A marked session is framed in its environment's colour.
@@ -480,6 +524,18 @@ FocusScope {
 
     QQC2.Menu {
         id: menu
+
+        // No fade-out: a closing menu still takes a second click (a double-click pasted twice).
+        exit: null
+    }
+
+    // qmllint disable unresolved-type
+    FilesCore {
+        id: resourceCore
+    }
+
+    FilesHelper {
+        id: resourceHelper
     }
 
     Component {
@@ -510,6 +566,9 @@ FocusScope {
 
         property string text
         property bool appendReturn
+        // One question, one answer: the closing dialog still takes a second click or Enter and
+        // emits accepted again (a double-click on Paste pasted twice).
+        property bool unanswered
         // Preview is a read-only TextArea (not the button box): width from content, not the window.
         readonly property int pasteColumnWidth: Math.min(
             Math.max(Math.ceil(Math.max(pastePreview.contentWidth, pasteQuestion.implicitWidth)),
@@ -522,8 +581,12 @@ FocusScope {
         anchors.centerIn: parent
         width: Math.max(pasteColumnWidth + padding * 2, Kirigami.Units.gridUnit * 30)
         padding: Kirigami.Units.largeSpacing
-        onAccepted: if (view.term)
-            view.term.pasteText(text, appendReturn)
+        onAccepted: {
+            if (view.term && unanswered)
+                view.term.pasteText(text, appendReturn);
+            unanswered = false;
+        }
+        onRejected: unanswered = false
         onClosed: view.focusTerminal()
         // The popup takes the focus as it starts to show, long before `opened` (the enter
         // transition): the body must already be the focus inside it, so Enter answers Yes right

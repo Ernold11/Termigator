@@ -38,8 +38,8 @@ use regex::bytes::Regex;
 use sha1::{Digest, Sha1};
 
 use crate::config::doc::Value;
-use crate::config::model::{truthy, value_int, value_str};
-use crate::proto::ssh::{Env, build_ssh_command_with, quote_repr};
+use crate::config::model::{proxy_jump, truthy, value_int, value_str};
+use crate::proto::ssh::{Env, build_ssh_command_with, normalize_proxy_jump_hops, quote_repr};
 use crate::shell::split;
 
 use super::windows;
@@ -80,6 +80,8 @@ pub struct RemoteEntry {
     pub link_target: Vec<u8>,
     /// `user:group` (names via find, numeric ids via the ls fallback).
     pub owner: String,
+    /// A leading dot; on this computer under Windows the hidden attribute.
+    pub hidden: bool,
 }
 
 /// `str(v)` of a mapping value; absent (`None`) is `"None"`.
@@ -240,12 +242,16 @@ pub fn marked_windows(conn: &Value) -> Value {
     Value::Map(out)
 }
 
+/// The host of `conn` is Windows ([`REMOTE_OS_KEY`]).
+pub fn is_windows(conn: &Value) -> bool {
+    conn.get(REMOTE_OS_KEY)
+        .is_some_and(|v| value_str(v) == "windows")
+}
+
 impl RemoteOps<'_> {
     /// The host is Windows ([`REMOTE_OS_KEY`]).
     pub fn windows(&self) -> bool {
-        self.conn
-            .get(REMOTE_OS_KEY)
-            .is_some_and(|v| value_str(v) == "windows")
+        is_windows(self.conn)
     }
 
     /// argv running `remote_cmd` on the connection's host, sharing the session's ControlMaster
@@ -326,8 +332,100 @@ impl RemoteOps<'_> {
         Ok(argv)
     }
 
+    /// The resource footer's own `sh` ([`super::footer_shell`]): it lives as long as the sessions,
+    /// so it must not hold the port forwardings of `~/.ssh/config` or of the connection, and a
+    /// refused password is not sent again.
+    pub fn footer_argv(&self) -> Result<Argv, String> {
+        let mut argv = self.as_user_argv(b"sh")?;
+        let i = argv
+            .iter()
+            .position(|a| a == b"ssh")
+            .ok_or("Unexpected ssh command shape.")?;
+        let options = [
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "NumberOfPasswordPrompts=1",
+        ];
+        argv.splice(i + 1..i + 1, options.map(|o| o.as_bytes().to_vec()));
+        Ok(argv)
+    }
+
     fn exec_sh(&self, script: &[u8]) -> Result<Argv, String> {
         self.exec_argv(&[b"exec sh -c ".as_slice(), &quote_bytes(script)].concat())
+    }
+
+    /// `df -Pk` of `path` (POSIX format); [`parse_df_output`] reads the available 1024-byte
+    /// blocks from its single data line.
+    pub fn free_space_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return Err("A Windows host has no df.".to_owned());
+        }
+        let target: &[u8] = if path.is_empty() { b"." } else { path };
+        no_backslash(target)?;
+        self.exec_argv(&words(b"df -Pk", &[target]))
+    }
+
+    /// `du -sk --` of `path` in the background (Commander's folder size); [`parse_du_output`]
+    /// reads the 1024-byte blocks of its single data line.
+    pub fn dir_size_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        if self.windows() {
+            return Err("A Windows host has no du.".to_owned());
+        }
+        let target: &[u8] = if path.is_empty() { b"." } else { path };
+        no_backslash(target)?;
+        self.exec_argv(&words(b"du -sk --", &[target]))
+    }
+
+    /// One shell command reporting the host's resources: CPU usage (two `/proc/stat` reads
+    /// 1 s apart), network rates (two `/proc/net/dev` reads), memory (MemTotal /
+    /// MemAvailable) and free/total space of `path` (`df -Pk .`), read by
+    /// [`crate::remote::files::parse_resource_output`]. Windows has no /proc or df.
+    pub fn resources_script(&self, path: &[u8]) -> Result<Vec<u8>, String> {
+        if self.windows() {
+            return Err("A Windows host has no /proc.".to_owned());
+        }
+        let target: &[u8] = if path.is_empty() { b"." } else { path };
+        no_backslash(target)?;
+        Ok([
+            b"cd -- ".as_slice(),
+            &cd_target(target),
+            b" || exit 1; { S1=$(head -n 1 /proc/stat); N1=$(cat /proc/net/dev); sleep 1; \
+S2=$(head -n 1 /proc/stat); N2=$(cat /proc/net/dev); \
+printf 'S1 %s\\nN1\\n%s\\nS2 %s\\nN2\\n%s\\nEND\\n' \"$S1\" \"$N1\" \"$S2\" \"$N2\"; \
+grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo; df -Pk . | tail -1; } | \
+awk 'function cpu_total(line,   a, n, i, t) { n = split(line, a, \" \"); t = 0; \
+for (i = 2; i <= 9 && i <= n; i++) t += a[i] + 0; return t } \
+function cpu_idle(line,   a) { split(line, a, \" \"); return (a[5] + 0) + (a[6] + 0) } \
+function net_add(block, sum,   lines, n, i, p, f) { n = split(block, lines, \"\\n\"); \
+for (i = 1; i <= n; i++) { if (index(lines[i], \":\") == 0) continue; \
+split(lines[i], p, \":\"); split(p[2], f, \" \"); sum[\"rx\"] += f[1] + 0; sum[\"tx\"] += f[9] + 0 } } \
+BEGIN { phase = \"\" } \
+$0 == \"END\" { phase = \"tail\"; next } \
+phase == \"tail\" { print; next } \
+/^S1 / { s1 = substr($0, 4); phase = \"\"; next } \
+/^S2 / { s2 = substr($0, 4); phase = \"\"; next } \
+$0 == \"N1\" { phase = \"n1\"; next } \
+$0 == \"N2\" { phase = \"n2\"; next } \
+phase == \"n1\" { n1 = n1 $0 \"\\n\"; next } \
+phase == \"n2\" { n2 = n2 $0 \"\\n\"; next } \
+END { dt = cpu_total(s2) - cpu_total(s1); di = cpu_idle(s2) - cpu_idle(s1); \
+cpu = (dt > 0) ? 100 * (dt - di) / dt : 0; if (cpu < 0) cpu = 0; if (cpu > 100) cpu = 100; \
+a[\"rx\"] = 0; a[\"tx\"] = 0; b[\"rx\"] = 0; b[\"tx\"] = 0; net_add(n1, a); net_add(n2, b); \
+rx = b[\"rx\"] - a[\"rx\"]; if (rx < 0) rx = 0; tx = b[\"tx\"] - a[\"tx\"]; if (tx < 0) tx = 0; \
+printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
+        ]
+        .concat())
+    }
+
+    /// [`Self::resources_script`] over the shared connection.
+    pub fn resources_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        let argv = self.exec_sh(&self.resources_script(path)?)?;
+        // Polled every few seconds: only over the shared connection, never a login of its own.
+        if !argv.iter().any(|a| a.starts_with(b"ControlPath=")) {
+            return Err("No shared connection to read resources through.".to_owned());
+        }
+        Ok(argv)
     }
 
     /// `<size> <mtime seconds>` of a remote file (GNU / BusyBox `stat`), the base an
@@ -336,7 +434,7 @@ impl RemoteOps<'_> {
         if self.windows() {
             return self.exec_argv(&windows::stat(path));
         }
-        self.exec_argv(&[b"stat -c '%s %Y' -- ".as_slice(), &quote_bytes(path)].concat())
+        self.exec_argv(&[b"stat -L -c '%s %Y' -- ".as_slice(), &quote_bytes(path)].concat())
     }
 
     pub fn mkdir_argv(&self, path: &[u8]) -> Result<Argv, String> {
@@ -380,17 +478,151 @@ impl RemoteOps<'_> {
         if paths.is_empty() {
             return Err("Nothing to delete.".to_owned());
         }
-        let placeholder = |p: &P| {
-            let t = rstrip_slashes(p.as_ref());
-            t.is_empty() || t == b"." || t == b".."
-        };
+        let placeholder = |p: &P| placeholder_path(p.as_ref());
         if paths.iter().any(placeholder) {
             return Err("Refusing to delete the root or a relative placeholder path.".to_owned());
+        }
+        for p in paths {
+            no_backslash(p.as_ref())?;
         }
         if self.windows() {
             return self.exec_argv(&windows::delete_many(paths));
         }
         self.exec_argv(&words(b"rm -rf --", paths))
+    }
+
+    /// One `cp -R -p` of a multi-selection into `target`. Same path guards as
+    /// [`Self::delete_many_argv`], plus a folder cannot go into itself.
+    pub fn copy_many_argv<P: AsRef<[u8]>, T: AsRef<[u8]>>(
+        &self,
+        sources: &[P],
+        target: T,
+    ) -> Result<Argv, String> {
+        self.transfer_many_argv(b"cp -R -p --", sources, target.as_ref())
+    }
+
+    /// One `cp -R -p` of `source` onto the full path `target` (Commander Shift+F5). Never
+    /// replaces an existing entry: a POSIX check refuses with a readable message and exit 17.
+    pub fn copy_as_argv<S: AsRef<[u8]>, T: AsRef<[u8]>>(
+        &self,
+        source: S,
+        target: T,
+    ) -> Result<Argv, String> {
+        let (source, target) = (source.as_ref(), target.as_ref());
+        if placeholder_path(source) || placeholder_path(target) {
+            return Err("Refusing to copy the root or a relative placeholder path.".to_owned());
+        }
+        no_backslash(source)?;
+        no_backslash(target)?;
+        if self.windows() {
+            return Err("Copying within a Windows host is not available yet.".to_owned());
+        }
+        let source_norm = normalized_remote_path(source);
+        let target_norm = normalized_remote_path(target);
+        if target_norm == source_norm
+            || (target_norm.starts_with(source_norm)
+                && target_norm.get(source_norm.len()) == Some(&b'/'))
+        {
+            return Err("A folder cannot go into itself.".to_owned());
+        }
+        let (s, t) = (quote_bytes(source), quote_bytes(target));
+        let base = target_norm
+            .rsplit(|b| *b == b'/')
+            .next()
+            .unwrap_or(target_norm);
+        let msg = quote_bytes(&[b"'".as_slice(), base, b"' already exists"].concat());
+        let script = [
+            b"if [ -e ".as_slice(),
+            &t,
+            b" ] || [ -L ",
+            &t,
+            b" ]; then echo ",
+            &msg,
+            b" >&2; exit 17; fi; cp -R -p -- ",
+            &s,
+            b" ",
+            &t,
+        ]
+        .concat();
+        self.exec_sh(&script)
+    }
+    /// One `mv` of a multi-selection into `target`; the same guards as [`Self::copy_many_argv`].
+    /// Merges folders like mc/Total Commander: entry by entry and recursively; a file over a
+    /// file is replaced (`mv -f`), a folder over a folder is entered and the emptied source
+    /// `rmdir`ed. A file↔folder clash (or a symlink to a folder in the target) reports on
+    /// stderr, leaves that entry in the source and continues with the rest; non-zero status. So
+    /// does an entry that is its own target (the target folder reached through a link).
+    pub fn move_many_argv<P: AsRef<[u8]>, T: AsRef<[u8]>>(
+        &self,
+        sources: &[P],
+        target: T,
+    ) -> Result<Argv, String> {
+        let target = target.as_ref();
+        self.transfer_many_guards(sources, target)?;
+        let script = quote_bytes(MOVE_MANY_SCRIPT);
+        let target_q = quote_bytes(target);
+        let mut cmd = [
+            b"exec sh -c ".as_slice(),
+            &script,
+            b" sh ".as_slice(),
+            &target_q,
+        ]
+        .concat();
+        for source in sources {
+            cmd.push(b' ');
+            cmd.extend(quote_bytes(source.as_ref()));
+        }
+        self.exec_argv(&cmd)
+    }
+
+    fn transfer_many_guards<P: AsRef<[u8]>>(
+        &self,
+        sources: &[P],
+        target: &[u8],
+    ) -> Result<(), String> {
+        if sources.is_empty() {
+            return Err("Nothing to copy or move.".to_owned());
+        }
+        if sources.iter().any(|p| placeholder_path(p.as_ref())) {
+            return Err(
+                "Refusing to copy or move the root or a relative placeholder path.".to_owned(),
+            );
+        }
+        if target.is_empty() {
+            return Err("Refusing to copy or move onto an empty path.".to_owned());
+        }
+        for source in sources {
+            no_backslash(source.as_ref())?;
+        }
+        no_backslash(target)?;
+        if self.windows() {
+            return Err("Copying within a Windows host is not available yet.".to_owned());
+        }
+        let target_norm = normalized_remote_path(target);
+        for source in sources {
+            let source_norm = normalized_remote_path(source.as_ref());
+            if source_norm == target_norm
+                || (target_norm.starts_with(source_norm)
+                    && target_norm.get(source_norm.len()) == Some(&b'/'))
+            {
+                return Err("A folder cannot go into itself.".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    fn transfer_many_argv<P: AsRef<[u8]>>(
+        &self,
+        head: &[u8],
+        sources: &[P],
+        target: &[u8],
+    ) -> Result<Argv, String> {
+        self.transfer_many_guards(sources, target)?;
+        let mut cmd = words(head, sources);
+        cmd.push(b' ');
+        cmd.extend(quote_bytes(target));
+        cmd.push(b'/');
+        self.exec_argv(&cmd)
     }
 
     pub fn chmod_argv<P: AsRef<[u8]>>(
@@ -412,6 +644,81 @@ impl RemoteOps<'_> {
         self.exec_argv(&words(head.as_bytes(), paths))
     }
 }
+
+/// A login shell (fish included) reads a backslash in a path differently from POSIX `sh`;
+/// commands run by the login shell refuse such paths rather than quote them.
+pub const BACKSLASH_MSG: &str = "Name contains a backslash — not supported on this host";
+
+fn no_backslash(path: &[u8]) -> Result<(), String> {
+    if path.contains(&b'\\') {
+        return Err(BACKSLASH_MSG.to_owned());
+    }
+    Ok(())
+}
+
+/// `""`, `/`, `.`, `..` (also with trailing slashes): refused as a destructive path.
+fn placeholder_path(p: &[u8]) -> bool {
+    let t = rstrip_slashes(p);
+    t.is_empty() || t == b"." || t == b".."
+}
+
+/// `p` without trailing `/`, keeping `/` itself.
+fn normalized_remote_path(p: &[u8]) -> &[u8] {
+    let t = rstrip_slashes(p);
+    if t.is_empty() && p.first() == Some(&b'/') {
+        b"/"
+    } else {
+        t
+    }
+}
+
+/// Merge-move one entry at a time over real folders. Between `[ -e "$d" ]` and `mv`, someone
+/// may create folder `d`; `mv` then puts the entry inside it, nothing is lost.
+const MOVE_MANY_SCRIPT: &[u8] = br#"t=$1; shift
+m() (
+s=$1; d=$2
+if [ ! -e "$d" ] && [ ! -L "$d" ]; then
+  mv -- "$s" "$d"
+  exit $?
+fi
+if [ "$s" -ef "$d" ] 2>/dev/null; then
+  printf "termigator: %s and %s are the same\\n" "$s" "$d" >&2
+  exit 1
+fi
+if [ -L "$d" ] && [ -d "$d" ]; then
+  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2
+  exit 1
+fi
+if [ -d "$s" ] && [ ! -L "$s" ]; then
+  if [ -d "$d" ] && [ ! -L "$d" ]; then
+    status=0
+    for x in "$s"/* "$s"/.[!.]* "$s"/..?*; do
+      [ -e "$x" ] || [ -L "$x" ] || continue
+      c=${x##*/}
+      m "$x" "$d/$c" || status=1
+    done
+    rmdir -- "$s" || status=1
+    exit "$status"
+  fi
+  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2
+  exit 1
+fi
+if [ -d "$d" ] && [ ! -L "$d" ]; then
+  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2
+  exit 1
+fi
+mv -f -- "$s" "$d"
+exit $?
+)
+status=0
+for s do
+  b=$s
+  while [ "${b%/}" != "$b" ]; do b=${b%/}; done
+  b=${b##*/}
+  m "$s" "$t/$b" || status=1
+done
+exit "$status"
+"#;
 
 /// `head` followed by every path, quoted, each after a space.
 fn words<P: AsRef<[u8]>>(head: &[u8], paths: &[P]) -> Vec<u8> {
@@ -441,6 +748,50 @@ pub fn mode_bits(mode: &str) -> u32 {
         }
     }
     bits
+}
+
+/// `(available, total)` bytes from `df -Pk` output: the first data line's `Available` and
+/// `1024-blocks` columns are in 1024-byte blocks, and the mount point (the last column) may
+/// contain spaces. `None` on no data line, a header only or garbage.
+pub fn parse_df_space(text: &[u8]) -> Option<(u64, u64)> {
+    let text = String::from_utf8_lossy(text);
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 6 || fields[0] == "Filesystem" {
+            continue;
+        }
+        let Ok(total) = fields[1].parse::<u64>() else {
+            continue;
+        };
+        let Ok(used) = fields[2].parse::<u64>() else {
+            continue;
+        };
+        let Ok(available) = fields[3].parse::<u64>() else {
+            continue;
+        };
+        let capacity = fields[4]
+            .strip_suffix('%')
+            .and_then(|v| v.parse::<u64>().ok());
+        if capacity.is_none() || total < used {
+            continue;
+        }
+        return Some((available.checked_mul(1024)?, total.checked_mul(1024)?));
+    }
+    None
+}
+
+/// Free bytes from `df -Pk` output; [`parse_df_space`] also gives the total.
+pub fn parse_df_output(text: &[u8]) -> Option<u64> {
+    parse_df_space(text).map(|(available, _)| available)
+}
+
+/// Folder size in bytes from `du -sk`: the first data line's block count (1024-byte blocks),
+/// with the path after it; `None` on empty output or garbage.
+pub fn parse_du_output(text: &[u8]) -> Option<u64> {
+    let text = String::from_utf8_lossy(text);
+    let line = text.lines().find(|l| !l.trim().is_empty())?;
+    let blocks = line.split_whitespace().next()?.parse::<u64>().ok()?;
+    blocks.checked_mul(1024)
 }
 
 /// `1536` gives `1.5 K`; bytes are whole numbers.
@@ -474,6 +825,19 @@ pub fn host_key(conn: &Value) -> String {
     )
 }
 
+/// Which machine `conn` reaches, for choosing a route, typed passwords and checks before a
+/// transfer: [`host_key`] with the jump hosts, since one private address behind two of them is
+/// two machines. Never stored: the remembered folders and bookmarks stay under [`host_key`].
+pub fn machine_key(conn: &Value) -> String {
+    let hops =
+        normalize_proxy_jump_hops(conn).map_or_else(|_| proxy_jump(conn), |hops| hops.join(","));
+    if hops.is_empty() {
+        host_key(conn)
+    } else {
+        format!("{} via {hops}", host_key(conn))
+    }
+}
+
 /// Whether an ssh run failed because the server wanted a password (or key) it did not get:
 /// the background commands of Files run with `BatchMode`, so without a saved password and
 /// before the terminal's own login has created the shared connection they end like this.
@@ -503,17 +867,40 @@ fn default_edit_root() -> PathBuf {
     base.join("termigator").join("edit")
 }
 
+fn default_view_root() -> PathBuf {
+    let base = platform::cache_home().unwrap_or_else(|| PathBuf::from(".cache"));
+    base.join("termigator").join("view")
+}
+
 /// At start: working copies of earlier runs are gone with their sessions, so they are deleted
 /// (their content came from servers).
 pub fn clear_edit_cache() {
     let _ = std::fs::remove_dir_all(default_edit_root());
+    let _ = std::fs::remove_dir_all(default_view_root());
 }
 
 /// Local working copy for "Edit": one stable folder per host + remote path under
 /// `$XDG_CACHE_HOME/termigator/edit` (or `cache_root`), named after the remote file.
 pub fn edit_cache_path(conn: &Value, remote_path: &[u8], cache_root: Option<&Path>) -> PathBuf {
-    let root = cache_root.map_or_else(default_edit_root, Path::to_path_buf);
-    let key = [
+    cache_path(
+        conn,
+        remote_path,
+        cache_root.map_or_else(default_edit_root, Path::to_path_buf),
+    )
+}
+
+/// Local read-only copy for "View": one stable folder per host + remote path under
+/// `$XDG_CACHE_HOME/termigator/view` (or `cache_root`), named after the remote file.
+pub fn view_cache_path(conn: &Value, remote_path: &[u8], cache_root: Option<&Path>) -> PathBuf {
+    cache_path(
+        conn,
+        remote_path,
+        cache_root.map_or_else(default_view_root, Path::to_path_buf),
+    )
+}
+
+fn cache_path(conn: &Value, remote_path: &[u8], root: PathBuf) -> PathBuf {
+    let mut key = [
         str_or_none(conn.get("user")).as_bytes(),
         b"@",
         str_or_none(conn.get("host")).as_bytes(),
@@ -523,6 +910,12 @@ pub fn edit_cache_path(conn: &Value, remote_path: &[u8], cache_root: Option<&Pat
         remote_path,
     ]
     .concat();
+    // Behind other jump hosts it is another machine; without hops the path stays as it was.
+    let machine = machine_key(conn);
+    if machine != host_key(conn) {
+        key.push(0);
+        key.extend_from_slice(machine.as_bytes());
+    }
     let digest: String = Sha1::digest(&key)
         .iter()
         .take(6)
@@ -530,8 +923,13 @@ pub fn edit_cache_path(conn: &Value, remote_path: &[u8], cache_root: Option<&Pat
         .collect();
     let trimmed = rstrip_slashes(remote_path);
     let base = trimmed.rsplit(|b| *b == b'/').next().unwrap_or(trimmed);
-    // `.` / `..` from a hostile server would climb out of the digest folder.
-    let name = if base.is_empty() || base == b"." || base == b".." {
+    // `.` / `..` or a name unsafe on any system (separators, colon, control bytes, a trailing
+    // dot or space) from a hostile server would climb out or hide a file type.
+    let unsafe_name = base
+        .iter()
+        .any(|b| matches!(*b, b'\\' | b':' | 0..=0x1f | 0x7f))
+        || matches!(base.last(), Some(b'.' | b' '));
+    let name = if base.is_empty() || base == b"." || base == b".." || unsafe_name {
         b"file".to_vec()
     } else {
         base.to_vec()
@@ -710,6 +1108,7 @@ fn parse_find_records(body: &[u8]) -> Vec<RemoteEntry> {
         }
         let kind = mode[0];
         entries.push(RemoteEntry {
+            hidden: name.starts_with(b"."),
             name: name.to_vec(),
             is_dir: kind == b'd',
             is_link: kind == b'l',
@@ -785,6 +1184,7 @@ pub fn parse_ls_output(text: &[u8]) -> Result<(Vec<u8>, Vec<RemoteEntry>), Strin
             name.truncate(i);
         }
         entries.push(RemoteEntry {
+            hidden: name.starts_with(b"."),
             name,
             is_dir: mode[0] == b'd',
             is_link,
@@ -796,4 +1196,155 @@ pub fn parse_ls_output(text: &[u8]) -> Result<(Vec<u8>, Vec<RemoteEntry>), Strin
         });
     }
     Ok((cwd.to_vec(), entries))
+}
+
+#[cfg(test)]
+mod df_tests {
+    use super::parse_df_output;
+
+    #[test]
+    fn parses_available_blocks_including_spaces_and_garbage() {
+        let normal = b"Filesystem     1024-blocks    Used Available Capacity Mounted on\n\
+                       /dev/sda1          1000000  400000    600000      40% /\n";
+        assert_eq!(parse_df_output(normal), Some(600000 * 1024));
+
+        let spaced = b"Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                       /dev/sdb1 2048 1024 1024 50% /mnt/my drive\n";
+        assert_eq!(parse_df_output(spaced), Some(1024 * 1024));
+
+        assert_eq!(parse_df_output(b""), None);
+        assert_eq!(
+            parse_df_output(b"Filesystem 1024-blocks Used Available Capacity Mounted on\n"),
+            None
+        );
+        assert_eq!(parse_df_output(b"garbage\nnot a df line\n"), None);
+        assert_eq!(parse_df_output(b"bad 10 20 nope 30% /\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod du_tests {
+    use super::{RemoteOps, parse_du_output};
+    use crate::config::doc::Value;
+    use crate::proto::ssh::Env;
+
+    fn fake_env() -> Env {
+        Env {
+            which: Box::new(|n| Some(format!("/usr/bin/{n}"))),
+            control_dir: None,
+            home: None,
+        }
+    }
+
+    #[test]
+    fn dir_size_argv_runs_du_with_a_quoted_path() {
+        let conn = Value::from_json(&serde_json::json!({"host": "h", "user": "u"}));
+        let launch = Value::Null;
+        let env = fake_env();
+        let ops = RemoteOps {
+            conn: &conn,
+            launch: &launch,
+            env: &env,
+        };
+        let argv = ops.dir_size_argv(b"/srv/my drive").expect("argv");
+        assert_eq!(
+            argv.last().map(Vec::as_slice),
+            Some(b"du -sk -- '/srv/my drive'".as_slice())
+        );
+        let windows = Value::from_json(
+            &serde_json::json!({"host": "h", "user": "u", "remote_os": "windows"}),
+        );
+        let ops = RemoteOps {
+            conn: &windows,
+            launch: &launch,
+            env: &env,
+        };
+        assert!(ops.dir_size_argv(b"/srv").is_err());
+    }
+
+    #[test]
+    fn parse_du_output_reads_kilobyte_blocks() {
+        assert_eq!(parse_du_output(b"1536\t/srv/my drive\n"), Some(1536 * 1024));
+        assert_eq!(parse_du_output(b"\n2048\t/srv\n"), Some(2048 * 1024));
+        assert_eq!(parse_du_output(b""), None);
+        assert_eq!(parse_du_output(b"du: cannot access\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod cache_path_tests {
+    use super::{edit_cache_path, view_cache_path};
+    use crate::config::doc::Value;
+    use std::path::PathBuf;
+
+    #[test]
+    fn cache_path_replaces_unsafe_file_names() {
+        let conn = Value::from_json(&serde_json::json!({"host": "h", "user": "u"}));
+        let root = PathBuf::from("/tmp/tg-cache-root");
+        for name in [&b"..\\..\\x.bat"[..], b"C:x", b"a:b", b"x\x01y", b"x."] {
+            let p = view_cache_path(&conn, name, Some(&root));
+            assert_eq!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("file"),
+                "{name:?} -> {}",
+                p.display()
+            );
+            assert!(
+                p.starts_with(&root),
+                "escaped the cache root: {}",
+                p.display()
+            );
+        }
+        let p = edit_cache_path(&conn, b"/srv/a.txt", Some(&root));
+        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("a.txt"));
+    }
+
+    #[test]
+    fn cache_path_tells_machines_behind_jump_hosts_apart() {
+        let conn = |jump: &str| {
+            Value::from_json(&serde_json::json!({"host": "h", "user": "u", "proxy_jump": jump}))
+        };
+        let at = |jump| edit_cache_path(&conn(jump), b"/a", Some(&PathBuf::from("/r")));
+        assert_ne!(at("bastion-a"), at("bastion-b"));
+        assert_ne!(at(""), at("bastion-a"));
+    }
+}
+
+#[cfg(test)]
+mod backslash_path_tests {
+    use super::RemoteOps;
+    use crate::config::doc::Value;
+    use crate::proto::ssh::Env;
+
+    fn fake_env() -> Env {
+        Env {
+            which: Box::new(|n| Some(format!("/usr/bin/{n}"))),
+            control_dir: None,
+            home: None,
+        }
+    }
+
+    #[test]
+    fn backslash_paths_are_refused_for_login_shell_commands() {
+        let conn = Value::from_json(&serde_json::json!({"host": "h", "user": "u"}));
+        let launch = Value::Null;
+        let env = fake_env();
+        let ops = RemoteOps {
+            conn: &conn,
+            launch: &launch,
+            env: &env,
+        };
+        let bad: &[u8] = b"A\\'X\";echo PWNED #";
+        let msg = "Name contains a backslash — not supported on this host";
+        assert_eq!(ops.dir_size_argv(bad).unwrap_err(), msg);
+        assert_eq!(ops.free_space_argv(bad).unwrap_err(), msg);
+        assert!(ops.copy_many_argv(&[bad], b"/dst").is_err());
+        assert!(ops.move_many_argv(&[bad], b"/dst").is_err());
+        assert!(ops.copy_as_argv(bad, b"/dst").is_err());
+        assert!(ops.delete_many_argv(&[bad]).is_err());
+        assert!(ops.copy_many_argv(&[b"/src"], bad).is_err());
+        assert!(ops.move_many_argv(&[b"/src"], bad).is_err());
+        assert!(ops.copy_as_argv(b"/src", bad).is_err());
+        assert!(ops.delete_many_argv(&[b"/ok", bad]).is_err());
+    }
 }

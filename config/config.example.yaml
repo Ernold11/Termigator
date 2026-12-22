@@ -17,6 +17,9 @@ window:
   # Keep that panel on the tab you chose: opening a session does not bring Files to the front
   # (Settings > Appearance, or right-click the Hosts / Files tabs).
   # sidebar_keep_tab: false
+  # Show the experimental Commander tab (two file columns); off by default. Also in
+  # Settings > Application > Experimental.
+  # commander_experimental: false
   # Also pop up a window when an embedded session ends on its own (dropped link, remote
   # logout, failed connect). Off by default: the dead tab itself shows a
   # "Session stopped" prompt (R = restart, Enter = close tab, S = save output).
@@ -31,6 +34,9 @@ window:
   # At startup and every 3 hours ask GitHub for the latest release and show a banner when it is
   # newer (nothing is downloaded). Also in Settings > Configure Termigator > Application.
   check_updates: true
+  # The CPU / RAM / disk / network row under terminals and file lists. false: nothing is read and,
+  # on Windows, no extra connection is opened. Also in Settings > Appearance.
+  # resource_footer: true
   # Starting Termigator again brings the running window forward (also from the tray) instead of
   # opening a second one. Off: independent instances. Also in Settings > Application.
   # single_instance: true
@@ -75,11 +81,11 @@ favorites:
     command: bash
     terminal: external
 
-# Saved-password encryption — written by Settings → Master password…, do not edit
+# Saved-password encryption — written by Tools → Master password…, do not edit
 # by hand. Holds only the KDF parameters, salt and a check value, never the master:
 # vault:
 #   kdf: scrypt
-#   n: 32768
+#   n: 131072
 #   r: 8
 #   p: 1
 #   salt: …

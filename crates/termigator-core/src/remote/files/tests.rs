@@ -3,7 +3,7 @@
 //! processes).
 
 use std::cell::Cell;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
 
@@ -66,12 +66,17 @@ fn enqueues(fx: &[FilesEffect]) -> Vec<&TransferJob> {
 /// A service bound to `conn("h")` and listed into `/srv` (one folder `sub`, one file
 /// `a.txt`): the rows are `..`, `sub` (1), `a.txt` (2).
 fn listed_service(ctx: &FilesCtx<'_>, store: &mut Value) -> FilesService {
+    listed_with(ctx, store, LS_OUT)
+}
+
+/// Like [`listed_service`], with the listing output chosen by the test.
+fn listed_with(ctx: &FilesCtx<'_>, store: &mut Value, out: &[u8]) -> FilesService {
     let mut svc = FilesService::new();
     let fx = svc.set_target(store, Some(&conn("h")), "box", true, ctx);
     let [(token, _)] = runs(&fx)[..] else {
         panic!("{fx:?}")
     };
-    let _ = svc.command_done(ctx, store, token, 0, LS_OUT, b"", true, "", "");
+    let _ = svc.command_done(ctx, store, token, 0, out, b"", true, "", "");
     svc
 }
 
@@ -116,12 +121,186 @@ fn listing_status_counts_shown_total_and_folders() {
         mtime: "2026-01-01 00:00".to_owned(),
         link_target: Vec::new(),
         owner: "u:g".to_owned(),
+        hidden: name.starts_with('.'),
     };
     let entries = [entry("a", true), entry("b", false), entry(".c", false)];
     assert_eq!(
         listing_status("box", b"/srv", 2, &entries),
         "box · /srv — 2 shown (3 total, 1 dir(s))"
     );
+}
+
+/// The host resource command's output (CPU %, network, meminfo, df) becomes the footer's JSON.
+#[test]
+fn host_resource_output_is_parsed_into_json() {
+    let out = b"MemTotal:        8388608 kB\nMemAvailable:    4194304 kB\n/dev/sda1 100000000 50000000 25165824 67% /\nCPU 23.42\nNET 1258291 314573\n";
+    let stats = parse_resource_output(out).expect("stats");
+    assert_eq!(
+        stats,
+        ResourceStats {
+            cpu: 23.4,
+            ram_used: 4.0,
+            ram_total: 8.0,
+            disk_free: 24.0,
+            disk_total: 95.4,
+            net_rx: 1258291.0,
+            net_tx: 314573.0,
+        }
+    );
+    let json: serde_json::Value = serde_json::from_str(&stats.json()).expect("json");
+    assert_eq!(json["cpu"], 23.4);
+    assert_eq!(json["ramUsed"], 4.0);
+    assert_eq!(json["ramTotal"], 8.0);
+    assert_eq!(json["diskFree"], 24.0);
+    assert_eq!(json["diskTotal"], 95.4);
+    assert_eq!(json["netRx"], 1258291.0);
+    assert_eq!(json["netTx"], 314573.0);
+    assert!(parse_resource_output(b"not a resource report\n").is_none());
+}
+
+/// Local `/proc/stat` and `/proc/net/dev` parsing, and CPU / network deltas against the
+/// previous sample.
+#[test]
+fn local_resource_sample_parses_proc_and_deltas() {
+    assert_eq!(
+        parse_proc_stat("cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4\n"),
+        Some((800, 1000))
+    );
+    assert!(parse_proc_stat("cpu 1 2\n").is_none());
+    let net = "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n    lo: 100 1 0 0 0 0 0 0 50 1 0 0 0 0 0 0\n  eth0: 1000 2 0 0 0 0 0 0 500 2 0 0 0 0 0 0\n";
+    assert_eq!(parse_proc_net_dev(net), Some((1100, 550)));
+
+    let t0 = Instant::now();
+    let sample = |at: Instant, cpu_idle, cpu_total, net_rx, net_tx| LocalResourceSample {
+        counters: ResourceCounters {
+            cpu_idle,
+            cpu_total,
+            net_rx,
+            net_tx,
+        },
+        total_kb: 8 * 1024 * 1024,
+        avail_kb: 4 * 1024 * 1024,
+        disk_free: 20 * 1024 * 1024 * 1024,
+        disk_total: 100 * 1024 * 1024 * 1024,
+        at,
+    };
+    let prev = sample(t0, 800, 1000, 1100, 550);
+    let curr = sample(t0 + Duration::from_secs(2), 880, 1300, 4100, 1550);
+    let stats = local_resource_stats(Some(&prev), &curr);
+    assert_eq!(stats.cpu, 73.3);
+    assert_eq!(stats.net_rx, 1500.0);
+    assert_eq!(stats.net_tx, 500.0);
+    assert_eq!(stats.ram_used, 4.0);
+    assert_eq!(stats.ram_total, 8.0);
+    assert_eq!(stats.disk_free, 20.0);
+    assert_eq!(stats.disk_total, 100.0);
+    let first = local_resource_stats(None, &curr);
+    assert_eq!((first.cpu, first.net_rx, first.net_tx), (0.0, 0.0, 0.0));
+}
+
+/// The service keeps the previous local sample: the next answer is a delta against it.
+#[test]
+fn local_resources_keep_previous_sample_in_the_service() {
+    let mut svc = FilesService::new();
+    let t0 = Instant::now();
+    let sample = |at: Instant, net_rx: u64| LocalResourceSample {
+        counters: ResourceCounters {
+            cpu_idle: 800,
+            cpu_total: 1000,
+            net_rx,
+            net_tx: 0,
+        },
+        total_kb: 8 * 1024 * 1024,
+        avail_kb: 4 * 1024 * 1024,
+        disk_free: 20 * 1024 * 1024 * 1024,
+        disk_total: 100 * 1024 * 1024 * 1024,
+        at,
+    };
+    let first = svc.local_resources_done(0, Some(sample(t0, 0)));
+    assert!(matches!(
+        first.as_slice(),
+        [FilesEffect::SetResources(Some(_))]
+    ));
+    let next = svc.local_resources_done(0, Some(sample(t0 + Duration::from_secs(1), 1024)));
+    match next.as_slice() {
+        [FilesEffect::SetResources(Some(stats))] => assert_eq!(stats.net_rx, 1024.0),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A failed resource read (no sample, or a host command that fails / prints garbage) keeps the
+/// last good stats on screen instead of flashing "—"; a target change still clears them.
+#[test]
+fn failed_resource_refresh_keeps_the_last_stats() {
+    // The footer reads only over a shared connection.
+    let env = Env {
+        control_dir: Some("/run/user/1/termigator".to_owned()),
+        ..fake_env()
+    };
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut svc = FilesService::new();
+    let mut store = Value::Map(Vec::new());
+    let _ = svc.set_target(&mut store, Some(&conn("h")), "box", false, &ctx);
+    let out = b"MemTotal:        8388608 kB\nMemAvailable:    4194304 kB\n/dev/sda1 100000000 50000000 25165824 67% /\nCPU 23.42\nNET 1258291 314573\n";
+    let fx = svc.refresh_resources(&ctx);
+    let [(token, _)] = side_runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.side_stat_done(token, 0, out);
+    assert!(matches!(
+        fx.as_slice(),
+        [FilesEffect::SetResources(Some(_))]
+    ));
+    let first = svc.resources().expect("stats");
+    for (rc, out) in [
+        (1, b"cd: gone".as_slice()),
+        (0, b"not a resource report\n".as_slice()),
+    ] {
+        let fx = svc.refresh_resources(&ctx);
+        let [(token, _)] = side_runs(&fx)[..] else {
+            panic!("{fx:?}")
+        };
+        let fx = svc.side_stat_done(token, rc, out);
+        assert!(fx.is_empty(), "failed refresh emitted {fx:?}");
+        assert_eq!(svc.resources(), Some(first));
+    }
+    let _ = svc.set_target(&mut store, None, "", false, &ctx);
+    assert_eq!(svc.resources(), None);
+}
+
+/// The local worker's failed read (no sample) keeps the last stats too; a first failed read
+/// leaves no data rather than emitting a clear.
+#[test]
+fn failed_local_resource_sample_keeps_the_last_stats() {
+    let mut svc = FilesService::new();
+    assert!(svc.local_resources_done(0, None).is_empty());
+    assert_eq!(svc.resources(), None);
+    let sample = LocalResourceSample {
+        counters: ResourceCounters {
+            cpu_idle: 800,
+            cpu_total: 1000,
+            net_rx: 0,
+            net_tx: 0,
+        },
+        total_kb: 8 * 1024 * 1024,
+        avail_kb: 4 * 1024 * 1024,
+        disk_free: 20 * 1024 * 1024 * 1024,
+        disk_total: 100 * 1024 * 1024 * 1024,
+        at: Instant::now(),
+    };
+    let fx = svc.local_resources_done(0, Some(sample));
+    let first = match fx.as_slice() {
+        [FilesEffect::SetResources(Some(stats))] => *stats,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(svc.resources(), Some(first));
+    let fx = svc.local_resources_done(0, None);
+    assert!(fx.is_empty(), "failed local sample emitted {fx:?}");
+    assert_eq!(svc.resources(), Some(first));
 }
 
 /// One listing finished successfully: the model reset, the path bar and the status line,
@@ -359,6 +538,71 @@ fn op_success_refreshes_and_op_failure_says_the_prefix() {
     );
 }
 
+/// Commander C4.1: copying and moving on the same host is one cp / mv command on the panel's
+/// connection, then the folder lists again (like delete).
+#[test]
+fn host_transfer_runs_cp_or_mv_and_refreshes() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+
+    // A refused source is said with the prefix and starts nothing.
+    let fx = svc.host_transfer(&ctx, false, vec![b"/".to_vec()], b"/srv/dst".to_vec());
+    assert!(
+        says(&fx)
+            .first()
+            .is_some_and(|s| s.starts_with("Could not copy: ")),
+        "{fx:?}"
+    );
+    assert!(runs(&fx).is_empty(), "{fx:?}");
+
+    let fx = svc.host_transfer(
+        &ctx,
+        false,
+        vec![b"/srv/a.txt".to_vec(), b"/srv/sub b".to_vec()],
+        b"/srv/dst".to_vec(),
+    );
+    let FilesEffect::Run {
+        token,
+        argv,
+        purpose,
+    } = &fx[0]
+    else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(purpose, &RunPurpose::Op("Could not copy"));
+    let line = String::from_utf8_lossy(argv.last().expect("command")).into_owned();
+    assert_eq!(line, "cp -R -p -- /srv/a.txt '/srv/sub b' /srv/dst/");
+    let fx = svc.command_done(&ctx, &mut store, *token, 0, b"", b"", true, "", "");
+    assert_eq!(fx[0], FilesEffect::SetBusy(false));
+    let [(refresh, purpose)] = runs(&fx)[..] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(purpose, &RunPurpose::List(b"/srv".to_vec()));
+    let _ = svc.command_done(&ctx, &mut store, refresh, 0, LS_OUT, b"", true, "", "");
+
+    let fx = svc.host_transfer(
+        &ctx,
+        true,
+        vec![b"/srv/a.txt".to_vec()],
+        b"/srv/dst".to_vec(),
+    );
+    let FilesEffect::Run { argv, purpose, .. } = &fx[0] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(purpose, &RunPurpose::Op("Could not move"));
+    let line = String::from_utf8_lossy(argv.last().expect("command")).into_owned();
+    assert!(
+        line.starts_with("exec sh -c ") && line.ends_with(" sh /srv/dst /srv/a.txt"),
+        "{line}"
+    );
+}
+
 /// A completion for a token nobody knows is ignored; so is the result of an earlier
 /// target's command.
 #[test]
@@ -536,6 +780,7 @@ fn clash_questions_and_names() {
             mtime: "2026-01-01 00:00".to_owned(),
             link_target: Vec::new(),
             owner: "u:g".to_owned(),
+            hidden: false,
         },
         RemoteEntry {
             name: b"conf".to_vec(),
@@ -546,11 +791,15 @@ fn clash_questions_and_names() {
             mtime: "2026-01-01 00:00".to_owned(),
             link_target: Vec::new(),
             owner: "u:g".to_owned(),
+            hidden: false,
         },
     ];
     let paths = ["/tmp/x/a.txt", "/tmp/x/b.txt", "/home/u/conf"].map(String::from);
-    assert_eq!(upload_clash_names(&paths, &there), ["a.txt", "conf"]);
-    assert!(upload_clash_names(&paths, &[]).is_empty());
+    assert_eq!(upload_clash_names(&paths, &there, false), ["a.txt", "conf"]);
+    assert!(upload_clash_names(&paths, &[], false).is_empty());
+    let upper = ["/x/A.TXT".to_owned()];
+    assert!(upload_clash_names(&upper, &there, false).is_empty());
+    assert_eq!(upload_clash_names(&upper, &there, true), ["A.TXT"]);
 }
 
 /// An upload into the shown folder queues right away; `skip_clashes` leaves out what the
@@ -822,6 +1071,225 @@ fn edit_flow_download_then_save() {
     );
 }
 
+#[test]
+fn executable_names_are_per_system_and_case_insensitive() {
+    let run = |os: &str, ext: &str| is_executable_on(os, format!("dir/a.{ext}").as_bytes());
+    for os in ["linux", "windows", "macos"] {
+        for ext in ["desktop", "AppImage", "JAR"] {
+            assert!(run(os, ext), "{os} {ext}");
+        }
+        for name in ["a.txt", "desktop", "jar", "x.jar.txt"] {
+            assert!(!is_executable_on(os, name.as_bytes()), "{os} {name}");
+        }
+    }
+    for ext in
+        "exe com bat cmd ps1 psm1 vbs vbe js jse wsf wsh msi msp cpl scr hta lnk url scf reg \
+                pif dll sys py pyw pyz pyc sh msc chm inf application appref-ms msix appx \
+                appinstaller settingcontent-ms rb pl"
+            .split_whitespace()
+    {
+        assert!(run("windows", ext), "{ext}");
+    }
+    for ext in [
+        "EXE", "msi", "lnk", "bat", "cmd", "url", "reg", "scr", "cpl",
+    ] {
+        assert!(run("linux", ext), "{ext}");
+    }
+    for ext in "js ps1 sh py command app".split_whitespace() {
+        assert!(!run("linux", ext), "{ext}");
+    }
+    for ext in "command tool terminal app pkg dmg scpt workflow".split_whitespace() {
+        assert!(run("macos", ext), "{ext}");
+    }
+    for ext in ["exe", "sh", "js"] {
+        assert!(!run("macos", ext), "{ext}");
+    }
+}
+
+/// Off: no read of any kind, so no footer connection is asked for either.
+#[test]
+fn a_footer_turned_off_reads_nothing() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    for own_shell in [false, true] {
+        let mut svc = listed_service(&ctx, &mut store);
+        svc.set_footer_shell(own_shell);
+        svc.set_resources_enabled(false);
+        assert!(svc.refresh_resources(&ctx).is_empty(), "host {own_shell}");
+        svc.set_resources_enabled(true);
+        assert!(!svc.refresh_resources(&ctx).is_empty(), "on again");
+    }
+    let mut svc = FilesService::new();
+    let _ = svc.set_local_target(&ctx, b"/tmp", "here", false);
+    svc.set_resources_enabled(false);
+    let fx = svc.refresh_resources(&ctx);
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, FilesEffect::LocalResources { .. })),
+        "{fx:?}"
+    );
+}
+
+/// View refuses executable file types before downloading anything.
+#[test]
+fn view_refuses_executable_names() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let listing =
+        b"/srv\ndrwxr-xr-x 1 u g 0 Jan  1 00:00 sub\n-rw-r--r-- 1 u g 5 Jan  1 00:00 run.jar\n";
+    let mut svc = listed_with(&ctx, &mut store, listing);
+    let local = PathBuf::from("/tmp/termigator-test-view/run.jar");
+    let fx = svc.view_entry(2, local);
+    assert_eq!(
+        says(&fx),
+        vec!["Not opened: executable file type".to_owned()]
+    );
+    assert!(enqueues(&fx).is_empty(), "{fx:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn downloaded_copies_are_private_before_opening() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let dir = std::env::temp_dir().join(format!("tg-files-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let local = dir.join("a.txt");
+    std::fs::write(&local, "x").expect("write");
+    std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).expect("mode");
+
+    let fx = svc.view_entry(2, local.clone());
+    let purpose = enqueues(&fx)[0].purpose.clone();
+    let job = serde_json::json!({
+        "state": "done", "upload": false, "plainLabel": "👁 a.txt",
+        "local": local.to_string_lossy(), "purpose": purpose, "error": ""
+    });
+    let _ = svc.transfer_finished(&ctx, &job, 1000, |_: &Path| None, |_: &Path| None);
+    let mode = std::fs::metadata(&local)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "view copy mode {mode:o}");
+
+    let local2 = dir.join("edit.txt");
+    std::fs::write(&local2, "x").expect("write");
+    std::fs::set_permissions(&local2, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let fx = svc.edit_entry(2, local2.clone());
+    let purpose = enqueues(&fx)[0].purpose.clone();
+    let job = serde_json::json!({
+        "state": "done", "upload": false, "plainLabel": "✎ edit.txt",
+        "local": local2.to_string_lossy(), "purpose": purpose, "error": ""
+    });
+    let _ = svc.transfer_finished(
+        &ctx,
+        &job,
+        1000,
+        |_: &Path| Some((5, "first".to_owned())),
+        |_: &Path| Some((SystemTime::UNIX_EPOCH, 5u64)),
+    );
+    let mode = std::fs::metadata(&local2)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "edit copy mode {mode:o}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// View: the download opens the copy once, registers no edit session, and local changes
+/// are never polled or uploaded back; a failed enqueue drops the pending view.
+#[test]
+fn view_flow_opens_without_tracking_or_upload() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+
+    let local = PathBuf::from("/tmp/termigator-test-view/a.txt");
+    let local_str = local.to_string_lossy().into_owned();
+    let fp = changing_fingerprint();
+
+    let fx = svc.view_entry(2, local.clone());
+    let jobs = enqueues(&fx);
+    assert_eq!(jobs.len(), 1, "{fx:?}");
+    assert!(!jobs[0].upload, "{fx:?}");
+    assert_eq!(jobs[0].purpose, "view:1");
+    assert_eq!(jobs[0].remote, b"/srv/a.txt".to_vec());
+
+    let job = serde_json::json!({
+        "state": "done", "upload": false, "plainLabel": "👁 a.txt",
+        "local": local_str, "purpose": "view:1", "error": ""
+    });
+    let fx = svc.transfer_finished(&ctx, &job, 1000, &fp, |_: &Path| {
+        Some((SystemTime::UNIX_EPOCH, 5u64))
+    });
+    assert!(side_runs(&fx).is_empty(), "no base stat: {fx:?}");
+    assert!(
+        !fx.iter().any(|e| matches!(e, FilesEffect::SetEditing(_))),
+        "{fx:?}"
+    );
+    let Some(FilesEffect::OpenEditor { path, ready }) = fx
+        .iter()
+        .find(|e| matches!(e, FilesEffect::OpenEditor { .. }))
+    else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(path, &local);
+    assert_eq!(
+        ready,
+        "Viewing a.txt — read-only; nothing is uploaded back to h:/srv/a.txt"
+    );
+    assert!(
+        svc.edit_paths().is_empty(),
+        "the view copy is polled: {fx:?}"
+    );
+
+    // A local change of the copy is ignored by the poll (no save check, no upload).
+    let obs = [observed(
+        &local,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        9,
+    )];
+    assert!(svc.poll_edits(&ctx, 2000, &obs, &fp).is_empty());
+
+    // A view download that never reached the queue drops its bookkeeping.
+    let _ = svc.view_entry(2, local.clone());
+    assert!(svc.enqueue_failed("view:2", 2000).is_empty());
+    let job = serde_json::json!({
+        "state": "done", "upload": false, "plainLabel": "👁 a.txt",
+        "local": local_str, "purpose": "view:2", "error": ""
+    });
+    let fx = svc.transfer_finished(&ctx, &job, 3000, &fp, |_: &Path| None);
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, FilesEffect::OpenEditor { .. })),
+        "cancelled view opened: {fx:?}"
+    );
+}
+
 /// A save check against a changed server copy is held back and asked about;
 /// `edit_overwrite` uploads it anyway.
 #[test]
@@ -1001,4 +1469,560 @@ fn user_probe_answers_become_terminal_user() {
         svc.side_stat_done(token, 0, SWITCHED).is_empty(),
         "a stale host's probe"
     );
+}
+
+// ---- this computer ------------------------------------------------------------------------
+
+/// The `RunLocal` effects of `fx`, with their tokens.
+fn local_runs(fx: &[FilesEffect]) -> Vec<(u64, LocalWork)> {
+    fx.iter()
+        .filter_map(|e| match e {
+            FilesEffect::RunLocal { token, work } => Some((*token, work.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs the local work `fx` asks for, and what its completion asks for, like the adapter does.
+/// Returns every effect in order.
+fn run_local(svc: &mut FilesService, ctx: &FilesCtx<'_>, fx: Vec<FilesEffect>) -> Vec<FilesEffect> {
+    let mut all = fx.clone();
+    let mut next = fx;
+    while let Some((token, work)) = local_runs(&next).first().cloned() {
+        next = svc.local_done(ctx, token, work.run(&|_| String::new()), true);
+        all.extend(next.clone());
+    }
+    all
+}
+
+fn shown_names(svc: &FilesService) -> Vec<String> {
+    (0..svc.rows().len())
+        .filter_map(|r| svc.entry_at(r).map(|e| display_name(&e.name)))
+        .collect()
+}
+
+/// A folder with `sub/`, `a.txt` and `.hid`, removed at the end.
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("tg-files-local-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).expect("dirs");
+        std::fs::write(d.join("a.txt"), "x").expect("write");
+        std::fs::write(d.join(".hid"), "x").expect("write");
+        Self(d)
+    }
+
+    fn panel(&self) -> Vec<u8> {
+        local_list::from_local(&self.0)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn this_computer_is_browsed_and_changed_like_a_host() {
+    let (env, launch) = (fake_env(), Value::Null);
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let d = TestDir::new("ops");
+    let mut svc = FilesService::new();
+    let fx = svc.set_local_target(&ctx, &d.panel(), "This computer", true);
+    assert!(runs(&fx).is_empty() && svc.is_busy());
+    run_local(&mut svc, &ctx, fx);
+    assert!(svc.is_local() && !svc.is_busy());
+    assert_eq!(svc.cwd(), d.panel());
+    assert!(svc.conn().is_none() && svc.host_key().is_none());
+    assert_eq!(shown_names(&svc), ["sub", ".hid", "a.txt"]);
+
+    let fx = svc.mkdir(&ctx, "new");
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, FilesEffect::LocalOpFailed(_))),
+        "a successful local operation reported an error: {fx:?}"
+    );
+    assert!(d.0.join("new").is_dir());
+    assert_eq!(shown_names(&svc), ["new", "sub", ".hid", "a.txt"]);
+
+    let fx = svc.rename(&ctx, 4, "b.txt");
+    run_local(&mut svc, &ctx, fx);
+    assert!(d.0.join("b.txt").is_file());
+
+    let fx = svc.delete_rows(&ctx, &[1, 4]);
+    run_local(&mut svc, &ctx, fx);
+    assert_eq!(shown_names(&svc), ["sub", ".hid"]);
+
+    let (fx, download) = svc.activate(&ctx, 1);
+    run_local(&mut svc, &ctx, fx);
+    assert!(!download && svc.cwd().ends_with(b"/sub"));
+    let fx = svc.go_up(&ctx);
+    run_local(&mut svc, &ctx, fx);
+    assert_eq!(svc.cwd(), d.panel());
+    let (fx, download) = svc.activate(&ctx, 2);
+    assert!(fx.is_empty() && download, "a file is opened, not entered");
+}
+
+/// A home folder is touched all the time: a listing that says the same leaves the list alone.
+#[test]
+fn an_unchanged_local_folder_does_not_reset_the_list() {
+    let (env, launch) = (fake_env(), Value::Null);
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let d = TestDir::new("unchanged");
+    let mut svc = FilesService::new();
+    let fx = svc.set_local_target(&ctx, &d.panel(), "This computer", true);
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(fx.contains(&FilesEffect::Repopulate));
+    let fx = svc.folder_changed();
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(!fx.contains(&FilesEffect::Repopulate), "{fx:?}");
+    std::fs::write(d.0.join("b.txt"), "b").expect("b");
+    let fx = svc.folder_changed();
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(fx.contains(&FilesEffect::Repopulate));
+}
+
+#[test]
+fn a_failed_local_operation_is_still_said_after_the_listing() {
+    let (env, launch) = (fake_env(), Value::Null);
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let d = TestDir::new("errors");
+    let mut svc = FilesService::new();
+    let fx = svc.set_local_target(&ctx, &d.panel(), "This computer", true);
+    run_local(&mut svc, &ctx, fx);
+    let fx = svc.rename(&ctx, 3, "sub");
+    let fx = run_local(&mut svc, &ctx, fx);
+    let failed: Vec<&str> = fx
+        .iter()
+        .filter_map(|e| match e {
+            FilesEffect::LocalOpFailed(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, ["\"sub\" already exists."]);
+    let said = says(&fx);
+    assert_eq!(said.last().expect("text"), "\"sub\" already exists.");
+    assert!(d.0.join("a.txt").is_file());
+
+    // A change on the disk lists again and keeps the text; the next step of the user ends it.
+    std::fs::write(d.0.join("z.txt"), "x").expect("write");
+    let fx = svc.folder_changed();
+    assert!(svc.folder_changed().is_empty(), "busy: later");
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(shown_names(&svc).contains(&"z.txt".to_owned()));
+    assert_eq!(says(&fx).last().expect("text"), "\"sub\" already exists.");
+    let fx = svc.refresh(&ctx);
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(!says(&fx).last().expect("text").contains("already exists"));
+
+    // A folder that is gone: the text says so, the panel stays where it was.
+    let gone = String::from_utf8(d.panel()).expect("utf-8") + "/gone";
+    let fx = svc.navigate(&ctx, &gone);
+    let fx = run_local(&mut svc, &ctx, fx);
+    assert!(says(&fx).last().expect("text").starts_with("Cannot open"));
+    assert_eq!(svc.cwd(), d.panel());
+}
+
+#[test]
+fn a_late_local_listing_never_lands_on_a_host() {
+    let (env, launch) = (fake_env(), Value::Null);
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Null;
+    let d = TestDir::new("late");
+    let mut svc = FilesService::new();
+    let fx = svc.set_local_target(&ctx, &d.panel(), "This computer", true);
+    let [(token, work)] = &local_runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    // The host waits for the running listing; its own starts when that one is over.
+    let fx = svc.set_target(&mut store, Some(&conn("h")), "box", true, &ctx);
+    assert!(runs(&fx).is_empty());
+    let fx = svc.local_done(&ctx, *token, work.run(&|_| String::new()), true);
+    assert!(svc.entries().is_empty() && !svc.is_local());
+    let [(token, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let _ = svc.command_done(&ctx, &mut store, token, 0, LS_OUT, b"", true, "", "");
+    assert_eq!(shown_names(&svc), ["sub", "a.txt"]);
+    // And back: a late host listing never lands on this computer.
+    let fx = svc.navigate(&ctx, "/other");
+    let [(token, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let _ = svc.set_local_target(&ctx, &d.panel(), "This computer", true);
+    let fx = svc.command_done(&ctx, &mut store, token, 0, LS_OUT, b"", true, "", "");
+    assert!(svc.entries().is_empty() && svc.is_local());
+    run_local(&mut svc, &ctx, fx);
+    assert_eq!(svc.cwd(), d.panel());
+}
+
+#[test]
+fn a_start_folder_that_is_gone_falls_back_to_home() {
+    let d = TestDir::new("home");
+    let (mut env, launch) = (fake_env(), Value::Null);
+    env.home = Some(d.0.to_string_lossy().into_owned());
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut svc = FilesService::new();
+    let fx = svc.set_local_target(&ctx, b"/no/such/folder/", "This computer", true);
+    run_local(&mut svc, &ctx, fx);
+    assert_eq!(svc.cwd(), d.panel());
+}
+
+#[test]
+fn a_selection_is_found_again_by_name_in_the_same_folder_only() {
+    let (env, launch) = (fake_env(), Value::Null);
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let d = TestDir::new("carried");
+    let mut svc = FilesService::new();
+    let _ = svc.set_up_row(false);
+    let fx = svc.set_local_target(&ctx, &d.panel(), "This computer", true);
+    run_local(&mut svc, &ctx, fx);
+    assert_eq!(shown_names(&svc), ["sub", ".hid", "a.txt"]);
+    assert_eq!(svc.rows().len(), 3, "no \"..\"");
+
+    std::fs::write(d.0.join("a"), "x").expect("write");
+    std::fs::remove_file(d.0.join(".hid")).expect("remove");
+    let fx = svc.folder_changed();
+    run_local(&mut svc, &ctx, fx);
+    assert_eq!(shown_names(&svc), ["sub", "a", "a.txt"]);
+    assert_eq!(svc.carried_rows(&[2, 1, 0, 9]), [0, 2]);
+
+    let (fx, _) = svc.activate(&ctx, 0);
+    run_local(&mut svc, &ctx, fx);
+    assert!(svc.carried_rows(&[0, 1, 2]).is_empty());
+}
+
+/// Commander upload steps: each goes into the destination folder with a trailing `/`, carries
+/// `moving`, gets its own `upload:N` purpose and a ticket that refreshes the shown folder.
+#[test]
+fn enqueue_steps_uploads_with_moving_and_ticket() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let steps = [
+        crate::remote::commander::Step {
+            source: b"/tmp/x/a.txt".to_vec(),
+            target: b"/srv/a.txt".to_vec(),
+            is_dir: false,
+        },
+        crate::remote::commander::Step {
+            source: b"/tmp/x/d".to_vec(),
+            target: b"/srv/d".to_vec(),
+            is_dir: true,
+        },
+    ];
+    let fx = svc.enqueue_steps(true, &steps, true, |p: &Path| p.ends_with("d"));
+    let jobs = enqueues(&fx);
+    assert_eq!(jobs.len(), 2, "{fx:?}");
+    assert!(jobs.iter().all(|j| j.upload && j.moving && !j.recursive));
+    assert_eq!(jobs[0].local, PathBuf::from("/tmp/x/a.txt"));
+    assert_eq!(jobs[0].remote, b"/srv/".to_vec());
+    assert_eq!(jobs[0].label, b"a.txt".to_vec());
+    assert_eq!(jobs[0].purpose, "upload:1");
+    assert_eq!(jobs[1].local, PathBuf::from("/tmp/x/d"));
+    assert_eq!(jobs[1].remote, b"/srv/".to_vec());
+    assert_eq!(jobs[1].label, b"d/".to_vec());
+    assert_eq!(jobs[1].purpose, "upload:2");
+
+    // The ticket of the first upload still matches: a finished upload refreshes /srv.
+    let job = serde_json::json!({
+        "state": "done", "upload": true, "plainLabel": "a.txt",
+        "local": "/tmp/x/a.txt", "purpose": "upload:1", "error": ""
+    });
+    let fx = svc.transfer_finished(&ctx, &job, 1000, |_: &Path| None, |_: &Path| None);
+    assert_eq!(says(&fx), vec!["Listing /srv…".to_owned()], "{fx:?}");
+}
+
+/// Commander download steps: a file goes to the full local path, a folder recursively.
+#[test]
+fn enqueue_steps_downloads_to_full_paths_and_folders_recursively() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let steps = [
+        crate::remote::commander::Step {
+            source: b"/srv/a.txt".to_vec(),
+            target: b"/tmp/dst/a.txt".to_vec(),
+            is_dir: false,
+        },
+        crate::remote::commander::Step {
+            source: b"/srv/sub".to_vec(),
+            target: b"/tmp/dst/sub".to_vec(),
+            is_dir: true,
+        },
+    ];
+    let fx = svc.enqueue_steps(false, &steps, false, |_: &Path| false);
+    let jobs = enqueues(&fx);
+    assert_eq!(jobs.len(), 2, "{fx:?}");
+    assert!(jobs.iter().all(|j| !j.upload && !j.moving));
+    assert_eq!(jobs[0].local, PathBuf::from("/tmp/dst/a.txt"));
+    assert_eq!(jobs[0].remote, b"/srv/a.txt".to_vec());
+    assert_eq!(jobs[0].label, b"a.txt".to_vec());
+    assert!(!jobs[0].recursive);
+    assert_eq!(jobs[0].purpose, "upload:1");
+    // A folder goes into its parent so that scp -r merges into an existing one (no `sub/sub`).
+    assert_eq!(jobs[1].local, PathBuf::from("/tmp/dst"));
+    assert_eq!(jobs[1].remote, b"/srv/sub".to_vec());
+    assert_eq!(jobs[1].label, b"sub/".to_vec());
+    assert!(jobs[1].recursive);
+    assert_eq!(jobs[1].purpose, "upload:2");
+
+    // A finished moving download refreshes the host folder (its source is gone there).
+    let job = serde_json::json!({
+        "state": "done", "upload": false, "plainLabel": "a.txt", "moving": true,
+        "local": "/tmp/dst/a.txt", "purpose": "upload:1", "error": ""
+    });
+    let fx = svc.transfer_finished(&ctx, &job, 1000, |_: &Path| None, |_: &Path| None);
+    assert!(says(&fx).contains(&"Listing /srv…".to_owned()), "{fx:?}");
+}
+
+/// Commander Space on a host folder: `du -sk --` through a side command, cached in the row
+/// (Size text and status size) until the next list refresh.
+#[test]
+fn host_folder_size_runs_du_once_and_clears_on_refresh() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.request_dir_size(&ctx, 1);
+    let [(token, SideStat::DirSize { .. })] = side_runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let FilesEffect::SideRun { argv, .. } = &fx[0] else {
+        panic!("{fx:?}")
+    };
+    assert_eq!(
+        argv.last().map(Vec::as_slice),
+        Some(b"du -sk -- /srv/sub".as_slice())
+    );
+    let fx = svc.side_stat_done(token, 0, b"2\t/srv/sub\n");
+    assert_eq!(fx, vec![FilesEffect::DirSizeChanged]);
+    let info: serde_json::Value = serde_json::from_str(&svc.row_info(1)).expect("row info json");
+    assert_eq!(info["size"], 2048);
+    assert_eq!(info["sizeText"], "2.0 K");
+    assert!(svc.request_dir_size(&ctx, 1).is_empty());
+
+    let fx = svc.refresh(&ctx);
+    let [(token, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let _ = svc.command_done(&ctx, &mut store, token, 0, LS_OUT, b"", true, "", "");
+    let info: serde_json::Value = serde_json::from_str(&svc.row_info(1)).expect("row info json");
+    assert_eq!(info["size"], 0);
+    assert_eq!(info["sizeText"], "");
+}
+
+/// Commander's collision listing: hidden names are included; a failed side command is an
+/// error, never an empty list.
+#[test]
+fn names_listing_includes_hidden_and_errors_are_never_empty() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.list_names(&ctx, 3, b"/srv");
+    let [(token, SideStat::Names { request, dir })] = side_runs(&fx)[..] else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(*request, 3);
+    assert_eq!(dir.as_slice(), b"/srv");
+    let out = b"/srv\n-rw-r--r-- 1 u g 1 Jan  1 00:00 .x\n\
+                lrwxrwxrwx 1 u g 1 Jan  1 00:00 l -> .x\n";
+    let fx = svc.side_stat_done(token, 0, out);
+    let [FilesEffect::NamesListed { request, json }] = fx.as_slice() else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(*request, 3);
+    let value: serde_json::Value = serde_json::from_str(json).expect("names json");
+    assert_eq!(value["names"][0]["name"], ".x");
+    assert_eq!(value["names"][0]["isDir"], false);
+    assert_eq!(value["ignoreCase"], false);
+    let link = |name: &str| {
+        let names = value["names"].as_array().expect("names");
+        names.iter().find(|n| n["name"] == name).expect(name)["isLink"].clone()
+    };
+    assert_eq!((link(".x"), link("l")), (false.into(), true.into()));
+
+    let fx = svc.list_names(&ctx, 4, b"/srv");
+    let [(token, _)] = side_runs(&fx)[..] else {
+        panic!("{fx:?}");
+    };
+    let fx = svc.side_stat_done(token, 1, out);
+    let [FilesEffect::NamesListed { request, json }] = fx.as_slice() else {
+        panic!("{fx:?}");
+    };
+    assert_eq!(*request, 4);
+    let value: serde_json::Value = serde_json::from_str(json).expect("error json");
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Cannot list")),
+        "{value}"
+    );
+    assert!(value.get("names").is_none(), "{value}");
+}
+
+/// Without a shared connection (ControlMaster off, a Windows client) the footer's read would be
+/// a login every few seconds: no command at all.
+#[test]
+fn resources_never_log_in_on_their_own() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut svc = FilesService::new();
+    let mut store = Value::Map(Vec::new());
+    let _ = svc.set_target(&mut store, Some(&conn("h")), "box", false, &ctx);
+    let fx = svc.refresh_resources(&ctx);
+    assert!(side_runs(&fx).is_empty(), "{fx:?}");
+}
+
+/// A host that never answers with metrics is asked three times, not for ever; a closed shared
+/// connection clears the numbers.
+#[test]
+fn resources_stop_after_failures_and_clear_without_a_master() {
+    let env = Env {
+        control_dir: Some("/run/user/1/termigator".to_owned()),
+        ..fake_env()
+    };
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut svc = FilesService::new();
+    let mut store = Value::Map(Vec::new());
+    let _ = svc.set_target(&mut store, Some(&conn("h")), "box", false, &ctx);
+    for rc in [1, RESOURCES_NO_MASTER, 1, 1] {
+        let fx = svc.refresh_resources(&ctx);
+        let [(token, _)] = side_runs(&fx)[..] else {
+            panic!("{fx:?}")
+        };
+        let _ = svc.side_stat_done(token, rc, b"");
+    }
+    let fx = svc.refresh_resources(&ctx);
+    assert!(side_runs(&fx).is_empty(), "{fx:?}");
+}
+
+/// With the footer's own shell the read goes there, never as a login per read; connecting (or no
+/// session yet) does not use up the tries, and coming back to the host asks again.
+#[test]
+fn resources_through_the_footers_own_shell() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    svc.set_footer_shell(true);
+    let read = |svc: &mut FilesService, rc| {
+        let fx = svc.refresh_resources(&ctx);
+        let [
+            FilesEffect::FooterRead {
+                token,
+                shell,
+                script,
+                ..
+            },
+        ] = &fx[..]
+        else {
+            return false;
+        };
+        assert!(shell.contains(&b"-tt".to_vec()), "{shell:?}");
+        assert_eq!(shell.last().map(Vec::as_slice), Some(b"sh".as_slice()));
+        assert!(script[0].starts_with(b"cd -- /srv || exit 1;"));
+        let _ = svc.side_stat_done(*token, rc, b"");
+        true
+    };
+    for _ in 0..5 {
+        assert!(read(&mut svc, RESOURCES_NO_MASTER));
+    }
+    for _ in 0..3 {
+        assert!(read(&mut svc, 1));
+    }
+    assert!(!read(&mut svc, 1), "three failed reads");
+    let _ = svc.set_target(&mut store, Some(&conn("h")), "box", false, &ctx);
+    assert!(read(&mut svc, 1), "the host again: a new session");
+
+    // A Windows host has no data and gets no login.
+    let windows = crate::remote::listing::marked_windows(&conn("w"));
+    let _ = svc.set_target(&mut store, Some(&windows), "win", false, &ctx);
+    assert!(!read(&mut svc, 1));
+}
+
+/// This computer without a folder yet: the disk is the home folder's, as a panel path.
+#[test]
+fn local_resources_start_at_home() {
+    let (home, panel): (&str, &[u8]) = if cfg!(windows) {
+        ("C:\\Users\\u", b"/C:/Users/u")
+    } else {
+        ("/home/u", b"/home/u")
+    };
+    let env = Env {
+        home: Some(home.to_owned()),
+        ..fake_env()
+    };
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut svc = FilesService::new();
+    let _ = svc.set_local_target(&ctx, b"", "This computer", false);
+    let fx = svc.refresh_resources(&ctx);
+    let [FilesEffect::LocalResources { path, .. }] = &fx[..] else {
+        panic!("{fx:?}")
+    };
+    assert_eq!(path, panel);
+}
+
+#[test]
+fn memory_without_mem_available_is_free_plus_caches() {
+    let out = b"MemTotal: 8388608 kB\nMemFree: 2097152 kB\nBuffers: 1048576 kB\nCached: 1048576 kB\n/dev/sda1 100000000 50000000 25165824 67% /\nCPU 1\nNET 0 0\n";
+    let stats = parse_resource_output(out).expect("an old kernel still has metrics");
+    assert_eq!((stats.ram_total, stats.ram_used), (8.0, 4.0));
 }

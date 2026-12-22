@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use serde_json::Value as J;
 use termigator_core::proc::transfer::Event;
 use termigator_core::remote::transfers::{
-    Applied, CLOSING_TEXT, CancelStep, JobState, Progress, StopRunning, TransferJob, TransferQueue,
-    close_question, job_json, parse_progress, resumed, retried, split_updates, state_text,
-    stop_of_running, title_text, ungated_argv,
+    Applied, CLOSING_TEXT, CancelStep, JobState, Progress, RelayPlan, StopRunning, TransferJob,
+    TransferQueue, close_question, host_target, job_json, parse_progress, resumable, resumed,
+    retried, split_updates, state_text, stop_of_running, title_text, ungated_argv,
 };
 
 fn job() -> TransferJob {
@@ -224,14 +224,15 @@ fn job_json_has_label_arrow_and_hides_speed_once_finished() {
         rate: "2MB/s".into(),
         eta: "00:01".into(),
     });
-    let v: J = serde_json::from_str(&job_json(&j, "edit:1")).unwrap_or_default();
+    let v: J = serde_json::from_str(&job_json(&j, "edit:1", "left")).unwrap_or_default();
     assert_eq!(v["label"], "↑ x");
     assert_eq!(v["tooltip"], "/l  →  /r");
     assert_eq!(v["percent"], 40);
     assert_eq!(v["speed"], "2MB/s");
     assert_eq!(v["purpose"], "edit:1");
+    assert_eq!(v["owner"], "left");
     j.state = JobState::Done;
-    let v: J = serde_json::from_str(&job_json(&j, "")).unwrap_or_default();
+    let v: J = serde_json::from_str(&job_json(&j, "", "")).unwrap_or_default();
     assert_eq!(v["percent"], 100);
     assert_eq!(v["speed"], "");
 }
@@ -516,6 +517,145 @@ fn interrupted_resumed_and_retried() {
     assert_eq!(again.state, JobState::Queued);
 }
 
+/// A relay job reports `relay: true`, cannot be resumed, and its retry stays a relay as a
+/// COPY (the move source is gone) in the same folder, which the ended job removed.
+#[test]
+fn relay_jobs_retry_as_a_copy_and_never_resume() {
+    let old_dir = PathBuf::from("/cache/termigator/relay/old");
+    let local = old_dir.join("x.txt");
+    let local_b = termigator_core::platform::os_str_bytes(local.as_os_str()).into_owned();
+    let mut job = TransferJob::new(
+        false,
+        local.clone(),
+        b"/a/x.txt".to_vec(),
+        b"x.txt: A \xe2\x86\x92 B".to_vec(),
+        vec![local_b.clone(), b"A:/a/x.txt".to_vec()],
+        Vec::new(),
+    );
+    job.moving = Some(termigator_core::remote::host_move::MoveSource::Remote {
+        check: Ok(vec![b"check".to_vec()]),
+        delete: vec![b"delete".to_vec()],
+        path: b"/a/x.txt".to_vec(),
+        local: local.clone(),
+    });
+    let mut upload = TransferJob::new(
+        true,
+        local,
+        b"/b/".to_vec(),
+        b"upload".to_vec(),
+        vec![local_b, b"B:/b/".to_vec()],
+        Vec::new(),
+    );
+    upload.moving = Some(termigator_core::remote::host_move::MoveSource::Local(
+        PathBuf::from("/never"),
+    ));
+    job.relay = Some(Box::new(RelayPlan {
+        upload,
+        dir: old_dir.clone(),
+    }));
+    let json: J = serde_json::from_str(&job_json(&job, "", "left")).expect("json");
+    assert_eq!(json["relay"], true);
+    assert_eq!(json["moving"], true);
+    assert!(!resumable(&job), "a relay has no resume");
+    assert!(!resumable(&job_without_relay()), "it never started");
+
+    let again = retried(&job);
+    assert!(again.moving.is_none(), "a retry does not move (rule 5)");
+    let plan = again.relay.as_ref().expect("still a relay");
+    assert_eq!(plan.dir, old_dir);
+    assert!(plan.upload.moving.is_none(), "the upload leg is a copy too");
+    assert_eq!(again.argv, job.argv);
+    assert_eq!(
+        plan.upload.argv,
+        job.relay.as_ref().expect("relay").upload.argv
+    );
+    assert_eq!(again.state, JobState::Queued);
+}
+
+/// Resume continues only the part this transfer wrote itself: a file or folder that was there
+/// before the job (the user said Overwrite) would be taken for that part and corrupted.
+#[test]
+fn only_a_download_to_a_new_place_is_resumable() {
+    let dir = std::env::temp_dir().join(format!("tg-resumable-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("old.bin"), "old").expect("old");
+    let start = |local: PathBuf, remote: &[u8]| {
+        let mut q = TransferQueue::default();
+        let mut j = job_without_relay();
+        (j.local, j.remote, j.state) = (local, remote.to_vec(), JobState::Queued);
+        let id = q.add(j);
+        q.take_to_start(id).expect("queued");
+        q.apply(id, &Event::Cancelled);
+        q.interrupted(id).expect("cancelled").clone()
+    };
+    for (local, remote) in [
+        (dir.join("old.bin"), &b"/r/old.bin"[..]),
+        (dir.clone(), b"/r/old.bin"),
+    ] {
+        let old = start(local, remote);
+        assert!(!resumable(&old), "{old:?}");
+        let again = retried(&old);
+        assert!(!again.upload && again.argv == old.argv, "still a download");
+    }
+    let new = start(dir.clone(), b"/r/new.bin");
+    assert!(resumable(&new));
+    std::fs::write(dir.join("new.bin"), "part").expect("part");
+    let mut q = TransferQueue::default();
+    let id = q.add(resumed(&new));
+    q.take_to_start(id).expect("queued");
+    q.apply(id, &Event::Cancelled);
+    assert!(
+        resumable(q.interrupted(id).expect("cancelled")),
+        "again after a second interruption"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two unfinished transfers never write to one place: the second is refused before it starts,
+/// and may be retried once the first has ended.
+#[test]
+fn a_second_job_with_the_same_target_is_refused() {
+    let conn = |os: &str| {
+        termigator_core::config::doc::load(&format!("{{host: h, user: u, remote_os: {os}}}"))
+            .expect("yaml")
+    };
+    let to = |conn: &termigator_core::config::doc::Value, path: &[u8]| {
+        let mut j = job();
+        j.writes = vec![host_target(conn, path)];
+        j
+    };
+    let (linux, windows) = (conn("linux"), conn("windows"));
+    let mut q = TransferQueue::default();
+    let first = q.add(to(&linux, b"/d/x"));
+    assert!(!q.refuse_taken(first), "alone");
+    let other = q.add(to(&linux, b"/d/X"));
+    assert!(!q.refuse_taken(other), "another file where case counts");
+    let second = q.add(to(&linux, b"/d/x/"));
+    assert!(q.refuse_taken(second));
+    let refused = q.interrupted(second).expect("failed").clone();
+    assert!(refused.error.starts_with("Not started"), "{refused:?}");
+    q.apply(first, &Event::Done);
+    let again = q.add(retried(&refused));
+    assert!(!q.refuse_taken(again), "the first has ended");
+
+    let a = q.add(to(&windows, b"/C:/d/x"));
+    let b = q.add(to(&windows, b"/C:/d/X"));
+    assert!(!q.refuse_taken(a) && q.refuse_taken(b), "one file there");
+}
+
+fn job_without_relay() -> TransferJob {
+    let mut j = TransferJob::new(
+        false,
+        PathBuf::from("/l"),
+        b"/r".to_vec(),
+        b"x".to_vec(),
+        vec![b"true".to_vec()],
+        Vec::new(),
+    );
+    j.state = JobState::Failed;
+    j
+}
+
 /// The counters and the close question.
 #[test]
 fn counts_and_the_close_question() {
@@ -531,4 +671,53 @@ fn counts_and_the_close_question() {
         close_question(1),
         "1 file transfer(s) are still in progress in this tab. Stop them and close it?"
     );
+}
+
+/// A job on this computer runs through the same queue: progress, the end, Retry.
+#[test]
+fn a_job_on_this_computer_goes_through_the_queue() {
+    use termigator_core::proc::transfer::start_in_process;
+    use termigator_core::remote::local_copy::{self, Existing, Operation};
+
+    let dir = std::env::temp_dir().join(format!("tg-queue-local-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("to")).expect("dirs");
+    std::fs::write(dir.join("a.txt"), "aaa").expect("a");
+    std::fs::write(dir.join("b.txt"), "bbb").expect("b");
+    let copy = local_copy::Job {
+        operation: Operation::Move,
+        sources: vec![dir.join("a.txt"), dir.join("b.txt")],
+        target: dir.join("to"),
+        rename: None,
+        existing: Existing::Refuse,
+        asked: std::time::SystemTime::now(),
+    };
+    let mut q = TransferQueue::new(1);
+    let id = q.add(TransferJob::on_computer(copy));
+    let started = q.take_to_start(id).expect("queued");
+    let json: J = serde_json::from_str(&job_json(&started, "", "")).expect("json");
+    assert_eq!(json["label"], "→ 2 items");
+    assert_eq!(json["onComputer"], "move");
+    let copy = started.on_computer.expect("local");
+    let handle =
+        start_in_process(move |cancelled, report| local_copy::transfer(&copy, cancelled, report));
+    let mut progress = 0;
+    while let Ok(ev) = handle
+        .events()
+        .recv_timeout(std::time::Duration::from_secs(20))
+    {
+        progress += usize::from(matches!(ev, Event::Progress { .. }));
+        if q.apply(id, &ev) == Applied::Finished {
+            break;
+        }
+    }
+    assert_eq!(q.get(id).expect("job").state, JobState::Done);
+    assert!(progress > 0);
+    assert!(dir.join("to/b.txt").is_file() && !dir.join("b.txt").exists());
+
+    // Retry of an interrupted move takes what is still there.
+    std::fs::write(dir.join("b.txt"), "again").expect("b");
+    let again = retried(q.get(id).expect("job")).on_computer.expect("local");
+    assert_eq!(again.sources, [dir.join("b.txt")]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

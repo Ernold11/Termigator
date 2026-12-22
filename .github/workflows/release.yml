@@ -321,7 +321,10 @@ jobs:
           [ -n "$UPDATE_KEY" ] || { echo "::error::secret TERMIGATOR_UPDATE_KEY is not set"; exit 1; }
           umask 077
           printf '%s\n' "$UPDATE_KEY" >"$RUNNER_TEMP/update.key"
-          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign zsync
+          # AppImageUpdate: the update information in the AppImage looks for this file in the latest release.
+          [ ! -e "rel/Termigator-$ver-x86_64.AppImage" ] ||
+            (cd rel && zsyncmake -u "Termigator-$ver-x86_64.AppImage" "Termigator-$ver-x86_64.AppImage")
           TERMIGATOR_UPDATE_KEY="$RUNNER_TEMP/update.key" scripts/sign-windows-update.sh rel/termigator-*-setup.exe
           rm -f "$RUNNER_TEMP/update.key"
           (cd rel && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)

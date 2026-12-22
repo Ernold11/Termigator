@@ -84,7 +84,7 @@ Item {
         },
         () => {
             const panel = findItem(i => i.objectName === "filesPanel", shell.contentItem);
-            if (!panel || !panel.local || panel.local.model.count === 0)
+            if (!panel || !panel.local || panel.local.model === 0)
                 return false;
             console.log("showcase: files");
         },

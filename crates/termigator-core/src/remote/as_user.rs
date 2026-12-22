@@ -36,7 +36,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::{
     config::{doc::Value, model::value_str},
     proc::supervisor::Supervised,
-    remote::listing::host_key,
+    remote::listing::machine_key,
     vault::Secret,
 };
 
@@ -935,11 +935,18 @@ pub fn switch_command(conn: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+struct Entry {
+    key: String,
+    shell: Arc<Shell>,
+    /// Panels and transfers currently using this shell; the entry ends when it reaches 0.
+    users: usize,
+}
+
 /// Shells by connection and switch command, shared by the Files panels and the transfer queue,
 /// and the threads still ending stopped ones ([`stop_all`] waits for those at exit: a thread
 /// cut off by the process end would leave its `ssh -tt` running).
 struct Registry {
-    active: Vec<(String, Arc<Shell>)>,
+    active: Vec<Entry>,
     stopping: Vec<thread::JoinHandle<()>>,
 }
 
@@ -949,26 +956,87 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
 });
 
 fn key_of(conn: &Value) -> Option<String> {
-    switch_command(conn).map(|c| format!("{}\n{c}", host_key(conn)))
+    switch_command(conn).map(|c| format!("{}\n{c}", machine_key(conn)))
 }
 
 /// The running shell for `conn`, if one is set up and alive.
 pub fn active(conn: &Value) -> Option<Arc<Shell>> {
     let key = key_of(conn)?;
     let mut reg = lock(&REGISTRY);
-    reg.active.retain(|(_, s)| !s.is_dead());
+    reg.active.retain(|e| !e.shell.is_dead());
     reg.active
         .iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, s)| Arc::clone(s))
+        .find(|e| e.key == key)
+        .map(|e| Arc::clone(&e.shell))
 }
 
-/// Makes `shell` the one for `conn` (replacing an older one).
+/// Makes `shell` the one for `conn` (replacing an older one). Holds are per shell: the
+/// holders of a replaced shell no longer count, and their releases do not touch this one.
 pub fn register(conn: &Value, shell: Arc<Shell>) {
     let Some(key) = key_of(conn) else { return };
     let mut reg = lock(&REGISTRY);
-    reg.active.retain(|(k, _)| *k != key);
-    reg.active.push((key, shell));
+    reg.active.retain(|e| e.key != key);
+    reg.active.push(Entry {
+        key,
+        shell,
+        users: 0,
+    });
+}
+
+/// Starts using the live shell for `conn`: it stays registered until every holder has
+/// called [`release`] with it (or [`stop`] ends it). `None` when no live shell is there.
+pub fn acquire(conn: &Value) -> Option<Arc<Shell>> {
+    let key = key_of(conn)?;
+    let mut reg = lock(&REGISTRY);
+    reg.active.retain(|e| !e.shell.is_dead());
+    let entry = reg.active.iter_mut().find(|e| e.key == key)?;
+    entry.users = entry.users.saturating_add(1);
+    Some(Arc::clone(&entry.shell))
+}
+
+/// Stops using `shell` (from [`acquire`]); the last holder ends it in the background. A
+/// shell already stopped or replaced is not in the registry any more: nothing happens.
+pub fn release(shell: &Arc<Shell>) {
+    let gone = {
+        let mut reg = lock(&REGISTRY);
+        let i = reg
+            .active
+            .iter()
+            .position(|e| Arc::ptr_eq(&e.shell, shell) && e.users > 0);
+        match i {
+            Some(i) => {
+                reg.active[i].users -= 1;
+                (reg.active[i].users == 0).then(|| reg.active.remove(i).shell)
+            }
+            None => None,
+        }
+    };
+    if let Some(shell) = gone {
+        stop_in_background(shell);
+    }
+}
+
+/// A transfer's hold on `conn`'s shell: counts as a user while it lives and releases on
+/// drop, so closing the last panel does not end a transfer in flight. Derefs to the shell.
+pub struct ShellUse(Arc<Shell>);
+
+impl std::ops::Deref for ShellUse {
+    type Target = Shell;
+
+    fn deref(&self) -> &Shell {
+        &self.0
+    }
+}
+
+impl Drop for ShellUse {
+    fn drop(&mut self) {
+        release(&self.0);
+    }
+}
+
+/// [`acquire`] for work outliving a panel's hold, such as a transfer; released on drop.
+pub fn hold(conn: &Value) -> Option<ShellUse> {
+    acquire(conn).map(ShellUse)
 }
 
 /// Ends `shell` on a thread of its own (that may take a moment); [`stop_all`] waits for it.
@@ -997,12 +1065,12 @@ pub fn stop(conn: &Value) {
         let mut reg = lock(&REGISTRY);
         let (gone, kept) = std::mem::take(&mut reg.active)
             .into_iter()
-            .partition(|(k, _)| *k == key);
+            .partition(|e| e.key == key);
         reg.active = kept;
         gone
     };
-    for (_, s) in gone {
-        stop_in_background(s);
+    for entry in gone {
+        stop_in_background(entry.shell);
     }
 }
 
@@ -1011,8 +1079,9 @@ pub fn stop(conn: &Value) {
 /// Supervisor here instead of the shutdown sweep's `AttemptUnresolved`, and no `ssh -tt`
 /// outlives the app. Called after the gate registry's shutdown and before
 /// [`crate::proc::supervisor::Supervisor::shutdown`]. The cost is at most ~1 s per shell
-/// that does not react to EOF.
+/// that does not react to EOF. The resource footer's shells end here too.
 pub fn stop_all() {
+    super::footer_shell::stop_all();
     let (active, stopping) = {
         let mut reg = lock(&REGISTRY);
         (
@@ -1020,8 +1089,8 @@ pub fn stop_all() {
             std::mem::take(&mut reg.stopping),
         )
     };
-    for (_, s) in active {
-        s.stop();
+    for entry in active {
+        entry.shell.stop();
     }
     for h in stopping {
         let _ = h.join();

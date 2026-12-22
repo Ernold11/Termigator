@@ -225,9 +225,72 @@ pub fn local_superputty() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Whether PuTTY, SuperPuTTY or MobaXterm (`id`: `putty`, `superputty`, `moba`) is installed:
+/// only whether its `.exe` is in a program folder or on `PATH`. Settings and session files and
+/// the registry are not touched: reading other programs' sessions unasked trips endpoint security.
+pub fn installed(id: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let env = |n: &str| crate::platform::env_var(n).filter(|v| !v.is_empty());
+    let mut programs: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .iter()
+        .filter_map(|n| env(n).map(PathBuf::from))
+        .collect();
+    if let Some(local) = env("LOCALAPPDATA") {
+        programs.push(PathBuf::from(local).join("Programs"));
+    }
+    let on_path = program_exe(id)
+        .and_then(|exe| exe.last())
+        .is_some_and(|exe| crate::platform::find_in_path(exe.trim_end_matches(".exe")).is_some());
+    installed_in(id, &programs) || on_path
+}
+
+/// The program's path under a program folder, its `.exe` last.
+fn program_exe(id: &str) -> Option<&'static [&'static str]> {
+    Some(match id {
+        "putty" => &["PuTTY", "putty.exe"],
+        "superputty" => &["SuperPuTTY", "SuperPuTTY.exe"],
+        "moba" => &["Mobatek", "MobaXterm", "MobaXterm.exe"],
+        _ => return None,
+    })
+}
+
+/// [`installed`] without the `PATH` search, for the program folders `programs`.
+pub fn installed_in(id: &str, programs: &[PathBuf]) -> bool {
+    program_exe(id).is_some_and(|exe| {
+        programs
+            .iter()
+            .any(|p| exe.iter().fold(p.clone(), |p, part| p.join(part)).is_file())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_looks_only_for_the_program() {
+        let tmp = std::env::temp_dir().join(format!("termigator-installed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let programs = [tmp.join("pf"), tmp.join("pf86")];
+        let touch = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
+            std::fs::write(p, "").expect("file");
+        };
+        for id in ["putty", "superputty", "moba", "other"] {
+            assert!(!installed_in(id, &programs), "{id}");
+        }
+        touch(tmp.join("pf/PuTTY/putty.exe"));
+        touch(tmp.join("pf86/Mobatek/MobaXterm/MobaXterm.exe"));
+        // A settings file or an empty folder is not an installation.
+        touch(tmp.join("pf/SuperPuTTY/Sessions.xml"));
+        assert!(installed_in("putty", &programs));
+        assert!(installed_in("moba", &programs));
+        assert!(!installed_in("superputty", &programs));
+        assert!(!installed_in("other", &programs));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     fn key(name: &str, values: &[(&str, RegData)]) -> RegKeyValues {
         RegKeyValues {

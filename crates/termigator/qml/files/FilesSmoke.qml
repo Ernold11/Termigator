@@ -26,6 +26,10 @@ Item {
     readonly property string stem: shell.controller.smokeTestShot.replace(/shot\.png$/, "")
     readonly property string remote: stem + "remote"
     readonly property string local: stem + "local"
+    // Folders of the local shell's follow check (made by tests/files_smoke.rs).
+    readonly property string followFirst: stem + "local/lfolder"
+    readonly property string followSecond: stem + "local/many"
+    readonly property string followLast: stem + "local/lfolder/deep"
     readonly property var entry: ({
             "label": "box",
             "host": "h",
@@ -81,7 +85,9 @@ Item {
 
     function settled() {
         const j = jobs();
-        return j.length > 0 && j.every(x => x.state === "done" || x.state === "failed" || x.state === "cancelled");
+        // A finished upload restarts the listing (busy): wait for it before the next step
+        // navigates or activates a row, or the panel would silently drop that action.
+        return j.length > 0 && j.every(x => x.state === "done" || x.state === "failed" || x.state === "cancelled") && !files.busy;
     }
 
     function job(part) {
@@ -90,13 +96,38 @@ Item {
 
     function localNames(p) {
         const out = [];
-        for (let i = 0; i < p.model.count; ++i)
-            out.push(p.model.get(i, "fileName"));
+        for (let i = 0; i < p.model; ++i)
+            out.push(p.rowInfo(i).name);
         return out;
+    }
+
+    function localRowOf(p, name) {
+        for (let i = 0; i < p.model; ++i)
+            if (p.rowInfo(i).name === name)
+                return i;
+        return -1;
     }
 
     function inDir(path) {
         return files.cwd === path && !files.busy;
+    }
+
+    // A local shell's `cd`: the pty takes the bare directory quoted for POSIX shells.
+    function shellCd(t, dir) {
+        t.session.ext.sendText("cd '" + String(dir).replace(/'/g, "'\\''") + "'\r");
+    }
+
+    // The shell's own folder (Linux reads /proc/<pid>/cwd). Called in a bounded synchronous
+    // wait only when the event loop must not deliver a listing that is still being read.
+    function shellCwdIs(t, dir) {
+        const until = Date.now() + 5000;
+        while (t.session.localCwd() !== dir && Date.now() < until)
+            ;
+        return t.session.localCwd() === dir;
+    }
+
+    function localListing(p) {
+        return p.status.startsWith("Listing ");
     }
 
     function itemAt(name) {
@@ -121,7 +152,7 @@ Item {
                 expect(area !== null, "no panes area");
                 expect(!files.hasTarget && files.status === "Open an SSH session — its files will show up here.", "idle status " + files.status);
                 expect(panel.list.menuTexts(-1) === "", "menu without a session " + panel.list.menuTexts(-1));
-                expect(shell.openFilesTab !== null && shell.scpTransfer !== null, "hooks not set");
+                expect(shell.openFilesTab !== null && shell.openCommanderTab !== null && shell.scpTransfer !== null, "hooks not set");
                 expect(shell.sideTabBar.currentIndex === 0, "Hosts tab first");
                 // The Hosts and Files tabs share the dock's width equally.
                 const tb = shell.sideTabBar, a = tb.itemAt(0), b = tb.itemAt(1);
@@ -390,7 +421,7 @@ Item {
                 expect(m(rowOf("a.txt")) === "Edit (auto-upload on save)|Download…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "file menu " + m(rowOf("a.txt")));
                 expect(m(rowOf("sub")) === "Open|Download folder…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "folder menu " + m(rowOf("sub")));
                 expect(m(rowOf("link")) === "Open|Edit (auto-upload on save)|Download…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "link menu " + m(rowOf("link")));
-                expect(m(0) === "Open parent directory", "up menu " + m(0));
+                expect(m(0) === "Open parent folder", "up menu " + m(0));
                 expect(m(-1) === tail, "empty-space menu " + m(-1));
                 panel.list.selection = [rowOf("a.txt"), rowOf("big.bin")];
                 expect(m(rowOf("a.txt")) === "Download 2 items…|Delete 2 items…|Permissions of 2 items…|-|" + tail, "multi menu " + m(rowOf("a.txt")));
@@ -862,6 +893,8 @@ Item {
         {
             "name": "k15 odd name",
             "fn": () => {
+                if (!inDir(remote))
+                    return false;
                 panel.activate(rowOf("sub"));
             }
         },
@@ -981,6 +1014,9 @@ Item {
                     return false;
                 expect(shell.sideTabBar.currentIndex === 1, "an SSH tab brings the Files tab to the front");
                 expect(files.hasTarget && files.label === "t1", "label " + files.label);
+                // The terminal shows the same host's metrics in its footer: the file footer hides.
+                const footer = find("remoteResourceFooter", panel);
+                expect(panel.hasVisibleTerminal && footer !== null && !footer.visible, "file footer visible beside the terminal");
                 // The toggle off: the session's cd is ignored.
                 files.followDirectory(remote, false);
             }
@@ -994,6 +1030,25 @@ Item {
                 expect(files.cwd === remote + "/lfolder", "button off ignored? " + files.cwd);
                 panel.followButton.toggle();
                 files.terminalReported(remote);
+            }
+        },
+        // A folder asked for while another one is being read opens after it (FileActions' queue).
+        {
+            "name": "queued navigation",
+            "fn": () => {
+                if (!inDir(remote))
+                    return false;
+                panel.goTo(remote + "/lfolder");
+                expect(files.busy, "the first folder is not being read");
+                panel.goTo(remote + "/lfolder/deep");
+            }
+        },
+        {
+            "name": "queued navigation lands",
+            "fn": () => {
+                if (!inDir(remote + "/lfolder/deep"))
+                    return false;
+                files.setFollow(true); // back to the shell's folder
             }
         },
         // Going elsewhere by hand pauses following (the button shows off); a prompt in the same
@@ -1063,12 +1118,156 @@ Item {
                 expect(!files.hasTarget && shell.sideTabBar.currentIndex === 1 && panel.list.list.count === 0, "side panel kept the host");
                 expect(panel.localMode && panel.local !== null, "no local files for a local shell");
                 expect(files.status === "Open an SSH session — its files will show up here.", "status " + files.status);
+                const localFooter = find("resourceFooterContent", panel.local);
+                expect(panel.hasVisibleTerminal && localFooter !== null && !localFooter.parent.visible, "local file footer visible beside the local shell");
                 // The status bar describes the local folder shown, not the idle remote side.
                 expect(shell.sideStatus.startsWith("This computer · " + panel.local.path + " — "), "local status bar " + shell.sideStatus);
+                // window.resource_footer off reaches the live footer, and back on.
+                shell.controller.setWindowBool("resource_footer", false);
+                shell.controller.persist();
+                expect(!localFooter.parent.on && !localFooter.parent.live, "resource footer still on after switching it off");
+                shell.controller.setWindowBool("resource_footer", true);
+                shell.controller.persist();
+                expect(localFooter.parent.on, "resource footer not back on");
                 expect(!shell.shellActions.actions["session.files"].enabled, "session.files enabled without an SSH tab");
                 // Back to the SSH tab: the same host, the folder is kept.
                 const pv = area.viewOf(held.t1);
                 area.select(pv, pv.tabIds.indexOf(held.t1.tabId));
+            }
+        },
+        // Following a local shell's folder (FilesSidePanel's follow tick + LocalPane): a cd moves
+        // the list, a hand navigation pauses following, the Follow button goes back to the shell's
+        // folder, and a newer cd while the first listing is still read ends at the last folder.
+        {
+            "name": "local follow shell",
+            "fn": () => {
+                if (!held.lf) {
+                    held.lf = area.addTab({
+                        "title": "local-follow",
+                        "inner": "exec /bin/sh -i"
+                    });
+                    return false;
+                }
+                const t = held.lf;
+                if (!t.session || !panel.localMode || !panel.local)
+                    return false;
+                const cwd = t.session.localCwd();
+                if (cwd === "" || localListing(panel.local))
+                    return false;
+                if (panel.local.path !== cwd || panel.local.currentDir() !== cwd)
+                    return false;
+                expect(files.followOn && !files.followPaused && panel.followButton.checked, "local shell starts following: on=" + files.followOn + " paused=" + files.followPaused + " button=" + panel.followButton.checked);
+            }
+        },
+        {
+            "name": "local follow cd",
+            "fn": () => {
+                const t = held.lf;
+                if (!t || localListing(panel.local) || panel.local.currentDir() !== t.session.localCwd())
+                    return false;
+                expect(panel.local.currentDir() !== check.followFirst, "already in " + check.followFirst);
+                shellCd(t, check.followFirst);
+            }
+        },
+        {
+            "name": "local follow cd lands",
+            "fn": () => {
+                const p = panel.local;
+                if (held.lf.session.localCwd() !== check.followFirst)
+                    return false;
+                if (localListing(p) || p.path !== check.followFirst || p.currentDir() !== check.followFirst || p.navigatingTarget !== "" || p.pendingTarget !== "")
+                    return false;
+                expect(files.followOn && !files.followPaused && panel.followButton.checked, "local cd follow: on=" + files.followOn + " paused=" + files.followPaused);
+                expect(localNames(p).includes("f1.txt"), "followed rows " + localNames(p));
+            }
+        },
+        {
+            "name": "local follow manual",
+            "fn": () => {
+                if (localListing(panel.local) || panel.local.path !== check.followFirst || panel.local.currentDir() !== check.followFirst)
+                    return false;
+                panel.local.goTo(check.followLast);
+            }
+        },
+        {
+            "name": "local follow paused",
+            "fn": () => {
+                const p = panel.local;
+                if (localListing(p) || p.path !== check.followLast || p.currentDir() !== check.followLast || p.navigatingTarget !== "" || p.pendingTarget !== "")
+                    return false;
+                expect(files.followPaused && !files.followOn && !panel.followButton.checked, "manual navigation did not pause follow: paused=" + files.followPaused + " on=" + files.followOn + " button=" + panel.followButton.checked);
+                expect(held.lf.session.localCwd() === check.followFirst, "shell moved by itself: " + held.lf.session.localCwd());
+                // The 1 s follow timer calls the same handler: while paused it must stay put.
+                panel.localFollowRequested();
+                expect(p.currentDir() === check.followLast && files.followPaused && !files.followOn, "a follow tick while paused moved the pane: " + p.currentDir());
+            }
+        },
+        {
+            "name": "local follow button",
+            "fn": () => {
+                if (localListing(panel.local) || panel.local.currentDir() !== check.followLast)
+                    return false;
+                expect(!panel.followButton.checked && files.followPaused, "not paused before the Follow button");
+                expect(panel.followButton.visible, "Follow button hidden in local mode");
+                const pt = panel.followButton.mapToItem(null, panel.followButton.width / 2, panel.followButton.height / 2);
+                Probe.click(shell, pt.x, pt.y, Qt.LeftButton, 1, 0);
+            }
+        },
+        {
+            "name": "local follow button returns",
+            "fn": () => {
+                const p = panel.local;
+                if (localListing(p) || p.path !== check.followFirst || p.currentDir() !== check.followFirst || p.navigatingTarget !== "" || p.pendingTarget !== "")
+                    return false;
+                expect(files.followOn && !files.followPaused && panel.followButton.checked, "Follow button did not resume: on=" + files.followOn + " paused=" + files.followPaused);
+                expect(localNames(p).includes("f1.txt"), "returned rows " + localNames(p));
+            }
+        },
+        // Two cds before the first listing is delivered: the follow handler starts the first
+        // listing, the second cd waits in LocalPane.pendingTarget and lands after it.
+        {
+            "name": "local follow cd while listing",
+            "fn": () => {
+                const t = held.lf;
+                const p = panel.local;
+                if (localListing(p) || p.path !== check.followFirst || p.currentDir() !== check.followFirst || p.navigatingTarget !== "" || p.pendingTarget !== "")
+                    return false;
+                expect(files.followOn && !files.followPaused && t.session.localCwd() === check.followFirst, "not following the shell's folder before the two cds");
+                shellCd(t, check.followSecond);
+                if (!shellCwdIs(t, check.followSecond))
+                    expect(false, "shell did not cd to " + check.followSecond + ": " + t.session.localCwd());
+                expect(p.currentDir() === check.followFirst && !localListing(p), "the pane moved before the follow tick: " + p.currentDir() + " / " + p.status);
+                panel.localFollowRequested(); // the follow timer's handler
+                expect(p.navigatingTarget === check.followSecond && localListing(p), "the first folder did not start listing: " + p.navigatingTarget + " / " + p.status);
+                shellCd(t, check.followLast);
+                if (!shellCwdIs(t, check.followLast))
+                    expect(false, "shell did not cd to " + check.followLast + ": " + t.session.localCwd());
+                panel.localFollowRequested();
+                expect(p.pendingTarget === check.followLast, "a cd during the listing was not kept: pending=" + p.pendingTarget);
+                expect(p.navigatingTarget === check.followSecond, "the first listing was dropped: " + p.navigatingTarget);
+            }
+        },
+        {
+            "name": "local follow last folder",
+            "fn": () => {
+                const p = panel.local;
+                if (localListing(p) || p.pendingTarget !== "" || p.navigatingTarget !== "" || p.currentDir() !== check.followLast || p.path !== check.followLast)
+                    return false;
+                expect(p.currentDir() === check.followLast, "last cd not shown: " + p.currentDir() + " (first " + check.followSecond + ")");
+                expect(localNames(p).includes("f2.txt"), "last folder rows " + localNames(p));
+            }
+        },
+        {
+            "name": "local follow done",
+            "fn": () => {
+                const pv = area.viewOf(held.t1);
+                if (!pv || pv.tabIds.indexOf(held.t1.tabId) < 0)
+                    return false;
+                area.select(pv, pv.tabIds.indexOf(held.t1.tabId));
+                if (held.lf) {
+                    area.closeTab(held.lf, false, true);
+                    held.lf = null;
+                }
             }
         },
         {
@@ -1198,10 +1397,11 @@ Item {
                     held.localMenuDir = true;
                     return false;
                 }
-                if (p.model.count === 0)
+                // Row 0 is the pinned "..".
+                if (p.model < 2)
                     return false;
                 expect(p.menuTexts(-1) === "New folder…|Refresh", "empty-space menu " + p.menuTexts(-1));
-                const row = p.menuTexts(0);
+                const row = p.menuTexts(1);
                 expect(row.indexOf("Rename…") > 0 && row.indexOf("Delete…") > 0 && row.indexOf("Copy path") > 0, "row menu " + row);
                 if (!held.localMenuClicked) {
                     const pt = p.list.mapToItem(null, 40, 10);
@@ -1217,12 +1417,12 @@ Item {
             "name": "local new folder",
             "fn": () => {
                 const p = panel.local;
-                if (!held.localMkdir) {
-                    p.makeFolder();
+                if (!held.madeFolder) {
+                    p.mkdir();
                     expect(panel.prompt.visible && panel.prompt.title === "New local folder", "no name prompt");
                     panel.prompt.field.text = "made_by_menu";
                     panel.prompt.accept();
-                    held.localMkdir = true;
+                    held.madeFolder = true;
                     return false;
                 }
                 if (!localHelper.isDir(p.path + "/made_by_menu"))
@@ -1233,12 +1433,15 @@ Item {
             "name": "local rename",
             "fn": () => {
                 const p = panel.local;
-                if (!held.localRename) {
-                    p.renameEntry(p.path + "/made_by_menu");
+                if (!held.renamedFolder) {
+                    const row = localRowOf(p, "made_by_menu");
+                    if (row < 0)
+                        return false;
+                    p.rename(row);
                     expect(panel.prompt.visible && panel.prompt.field.text === "made_by_menu", "rename prompt " + panel.prompt.field.text);
                     panel.prompt.field.text = "renamed_by_menu";
                     panel.prompt.accept();
-                    held.localRename = true;
+                    held.renamedFolder = true;
                     return false;
                 }
                 if (!localHelper.isDir(p.path + "/renamed_by_menu"))
@@ -1253,11 +1456,26 @@ Item {
             "name": "local delete",
             "fn": () => {
                 const p = panel.local;
-                if (!held.localDelete) {
-                    p.deleteEntries([p.path + "/renamed_by_menu"]);
+                if (!held.deletedFolder) {
+                    const row = localRowOf(p, "renamed_by_menu");
+                    if (row < 0)
+                        return false;
+                    p.deleteRows([row]);
                     expect(panel.askBox.visible && panel.askBox.text.indexOf("renamed_by_menu") > 0, "no confirmation: " + panel.askBox.text);
+                    // A folder sorted before it moves the rows under the open question.
+                    held.askedRow = row;
+                    p.mkdir();
+                    panel.prompt.field.text = "0first";
+                    panel.prompt.accept();
+                    held.deletedFolder = true;
+                    return false;
+                }
+                if (!held.answered) {
+                    if (localRowOf(p, "0first") < 0)
+                        return false;
+                    expect(localRowOf(p, "renamed_by_menu") !== held.askedRow, "the local rows did not move");
                     panel.askBox.onAnswer("yes");
-                    held.localDelete = true;
+                    held.answered = true;
                     return false;
                 }
                 if (localHelper.isDir(p.path + "/renamed_by_menu") || localNames(p).includes("renamed_by_menu"))
@@ -1326,16 +1544,41 @@ Item {
                     return false;
                 }
                 expect(l.contentY > 0, "the wheel did not scroll the local pane: contentY " + l.contentY);
+                // The folder changes while it is being read: a new entry above what is shown.
+                l.contentY = 400;
+                held.topName = panel.local.rowInfo(l.indexAt(10, l.contentY + 1)).name;
+                panel.local.mkdir();
+                panel.prompt.field.text = "0first";
+                panel.prompt.accept();
+            }
+        },
+        {
+            "name": "a changed folder stays where it was scrolled",
+            "fn": () => {
+                const l = panel.local.list;
+                if (localRowOf(panel.local, "0first") !== 1) // after the pinned ".."
+                    return false;
+                // Once more after the view laid itself out.
+                if (!held.laidOut) {
+                    held.laidOut = true;
+                    return false;
+                }
+                const row = l.indexAt(10, l.contentY + 1);
+                const top = row >= 0 ? panel.local.rowInfo(row).name : "none";
+                expect(top === held.topName, "scrolled from " + held.topName + " to " + top + " at " + l.contentY);
                 panel.local.setDir(local);
             }
         },
         {
             "name": "local listed",
             "fn": () => {
-                if (panel.local.list.count < 3)
+                if (panel.local.path !== local || panel.local.list.count < 3)
                     return false;
                 expect(panel.local.path === local, "local path " + panel.local.path);
-                panel.local.selection = [local + "/up2.txt"];
+                const row = localRowOf(panel.local, "up2.txt");
+                if (row < 0)
+                    return false;
+                panel.local.selection = [row];
                 panel.local.uploadSelected(); // the → button
             }
         },
@@ -1496,6 +1739,38 @@ Item {
                 // The local shell before it is not in front: its files must not stay in the panel.
                 expect(!panel.localMode, "the side panel kept the local shell's files");
                 expect(find("filesPanel", shell.contentItem) !== null, "view");
+            }
+        },
+        // The pane's focusCurrent() (opening or switching to a Files tab) reaches its list;
+        // keys move the current row without a click, and a field in the panel keeps its focus.
+        {
+            "name": "files tab focus",
+            "fn": () => {
+                const t = held.ft;
+                shell.requestActivate();
+                if (!shell.active)
+                    return false;
+                const pv = area.viewOf(t);
+                const v = pv.views[t.tabId];
+                const tabPanel = find("filesPanel", v);
+                const list = find("remoteList", v);
+                if (!tabPanel || !list)
+                    return false;
+                // A Files tab has no terminal: its footer stays visible.
+                const tabFooter = find("remoteResourceFooter", v);
+                expect(!tabPanel.hasVisibleTerminal && tabFooter !== null && tabFooter.visible, "file footer hidden in a Files tab");
+                let before = list.currentRow;
+                Probe.key(shell, Qt.Key_Down, Qt.NoModifier, "");
+                expect(list.currentRow > before, "Down after opening the Files tab left the row at " + before + " (focus " + shell.activeFocusItem + ")");
+                const lp = area.viewOf(held.lt);
+                area.select(lp, lp.tabIds.indexOf(held.lt.tabId));
+                area.select(pv, pv.tabIds.indexOf(t.tabId));
+                before = list.currentRow;
+                Probe.key(shell, Qt.Key_Down, Qt.NoModifier, "");
+                expect(list.currentRow > before, "Down after switching back to the Files tab left the row at " + before + " (focus " + shell.activeFocusItem + ")");
+                const field = find("remotePath", v);
+                field.forceActiveFocus();
+                expect(field.activeFocus, "the path field lost the focus to " + shell.activeFocusItem);
                 area.closeTab(t, false);
                 area.closeTab(held.lt, false, true);
             }
@@ -1519,7 +1794,7 @@ Item {
                     texts.push(it.text === undefined ? "-" : (it.enabled ? "" : "!") + it.text);
                 }
                 const t = texts.join("|");
-                expect(t.indexOf("Open files (SFTP)|Upload file to host…|Download file from host…") > 0, "host menu " + t);
+                expect(t.indexOf("Open files (SFTP)|Open in Commander|Upload file to host…|Download file from host…") > 0, "host menu " + t);
                 m.destroy();
                 shell.filesHost.scpTransfer(entryJson, false);
             }

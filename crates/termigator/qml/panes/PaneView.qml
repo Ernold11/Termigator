@@ -203,6 +203,9 @@ FocusScope {
                     id: bar
 
                     clip: true // tabs that do not fit scroll under the edge, not under the "+"
+                    // The width comes from the row only: the tabs share it, so their sum must not
+                    // flow back up as this bar's (and the pane's) implicit width.
+                    implicitWidth: 0
                     currentIndex: view.current
 
                     Repeater {
@@ -221,7 +224,9 @@ FocusScope {
                             readonly property bool tinted: tab !== null && tab.textColor.a > 0
                             // Its title's own width; a narrow pane gives each tab an equal share
                             // (not below a few letters), the title elides and the close button stays.
-                            readonly property real natural: tintedRow.implicitWidth + Kirigami.Units.largeSpacing + 2 * Kirigami.Units.smallSpacing + closeButton.width
+                            // From the text's metrics, not the row's implicit width: the row is laid out
+                            // inside this width, so reading it back made a binding loop.
+                            readonly property real natural: (tabIcon.visible ? Kirigami.Units.iconSizes.small + tintedRow.spacing : 0) + Math.ceil(titleMetrics.advanceWidth) + Kirigami.Units.largeSpacing + 2 * Kirigami.Units.smallSpacing + closeButton.width
 
                             // The style paints the tab itself (QTabBar); the title and icon are the
                             // row below, the close button sits at the right end, as with tabsClosable.
@@ -245,18 +250,29 @@ FocusScope {
                                 spacing: Kirigami.Units.smallSpacing
 
                                 Kirigami.Icon {
+                                    id: tabIcon
+
                                     source: button.tab ? button.tab.iconName : ""
                                     visible: source !== ""
                                     Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                     Layout.preferredHeight: Kirigami.Units.iconSizes.small
                                 }
                                 QQC2.Label {
+                                    id: titleLabel
+
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     elide: Text.ElideRight
                                     text: button.tab ? button.tab.text : ""
                                     color: button.tinted ? button.tab.textColor : Kirigami.Theme.textColor
                                 }
+                            }
+
+                            TextMetrics {
+                                id: titleMetrics
+
+                                font: titleLabel.font
+                                text: titleLabel.text
                             }
 
                             // The connection's environment along the top of its tab.

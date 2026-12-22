@@ -342,6 +342,14 @@ fn drain(rx: &Receiver<SupEvent>) -> Vec<SupEvent> {
     rx.try_iter().collect()
 }
 
+/// The registry tests share the process-wide registry: `stop_all` in one test must not
+/// empty another test's entry.
+fn registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A shell whose process is tracked by a fresh [`Supervisor`]; the receiver returns every
 /// event the shell reported so far.
 fn supervised(script: &str, home: &std::path::Path) -> (Shell, Receiver<SupEvent>) {
@@ -475,6 +483,7 @@ fn a_failed_start_reports_spawn_failed() {
 /// synchronously reports the shells' real exits to the Supervisor (U5).
 #[test]
 fn stop_all_empties_the_registry_and_reports_the_exits() {
+    let _registry = registry_test_lock();
     let h = home("sup-all");
     let conn =
         doc::load("{host: h.invalid, files_switch_command: 'sudo su - func'}").expect("yaml");
@@ -499,6 +508,109 @@ fn stop_all_empties_the_registry_and_reports_the_exits() {
     let _ = fs::remove_dir_all(&h);
 }
 
+/// Two users of one shell: releasing one keeps it alive, releasing the last ends it.
+#[test]
+fn the_last_release_ends_the_shell() {
+    let _registry = registry_test_lock();
+    let h = home("users-release");
+    let conn =
+        doc::load("{host: users1.invalid, files_switch_command: 'sudo su - func'}").expect("yaml");
+    let (sh, _rx) = supervised("printf 'func$ '; exec sh", &h);
+    let sh = std::sync::Arc::new(sh);
+    termigator_core::remote::as_user::register(&conn, std::sync::Arc::clone(&sh));
+    let a = termigator_core::remote::as_user::acquire(&conn).expect("first");
+    let b = termigator_core::remote::as_user::acquire(&conn).expect("second");
+    termigator_core::remote::as_user::release(&a);
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_some(),
+        "one user still holds the shell"
+    );
+    termigator_core::remote::as_user::release(&b);
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_none(),
+        "the last release ends the shell"
+    );
+    for _ in 0..100 {
+        if sh.is_dead() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(sh.is_dead(), "the released shell ends in the background");
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// Explicit Stop ends the shell at once, even with users still holding it.
+#[test]
+fn stop_ends_the_shell_even_with_users() {
+    let _registry = registry_test_lock();
+    let h = home("users-stop");
+    let conn =
+        doc::load("{host: users2.invalid, files_switch_command: 'sudo su - func'}").expect("yaml");
+    let (sh, _rx) = supervised("printf 'func$ '; exec sh", &h);
+    let sh = std::sync::Arc::new(sh);
+    termigator_core::remote::as_user::register(&conn, std::sync::Arc::clone(&sh));
+    let a = termigator_core::remote::as_user::acquire(&conn).expect("first");
+    let b = termigator_core::remote::as_user::acquire(&conn).expect("second");
+    termigator_core::remote::as_user::stop(&conn);
+    assert!(termigator_core::remote::as_user::active(&conn).is_none());
+    for _ in 0..100 {
+        if sh.is_dead() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(sh.is_dead(), "Stop ends the shell with users");
+    termigator_core::remote::as_user::release(&a);
+    termigator_core::remote::as_user::release(&b);
+    assert!(termigator_core::remote::as_user::active(&conn).is_none());
+    // A holder of the stopped shell releasing late must not touch a new shell for the host.
+    let (sh2, _rx2) = supervised("printf 'func$ '; exec sh", &h);
+    let sh2 = std::sync::Arc::new(sh2);
+    termigator_core::remote::as_user::register(&conn, std::sync::Arc::clone(&sh2));
+    let c = termigator_core::remote::as_user::acquire(&conn).expect("new shell");
+    termigator_core::remote::as_user::release(&a);
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_some(),
+        "a stale release ended the new shell"
+    );
+    termigator_core::remote::as_user::release(&c);
+    assert!(termigator_core::remote::as_user::active(&conn).is_none());
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// A transfer's hold keeps the shell alive after the panel releases it.
+#[test]
+fn a_transfer_hold_keeps_the_shell_until_it_ends() {
+    let _registry = registry_test_lock();
+    let h = home("users-hold");
+    let conn =
+        doc::load("{host: users3.invalid, files_switch_command: 'sudo su - func'}").expect("yaml");
+    let (sh, _rx) = supervised("printf 'func$ '; exec sh", &h);
+    let sh = std::sync::Arc::new(sh);
+    termigator_core::remote::as_user::register(&conn, std::sync::Arc::clone(&sh));
+    let panel = termigator_core::remote::as_user::acquire(&conn).expect("panel");
+    let held = termigator_core::remote::as_user::hold(&conn).expect("live shell");
+    termigator_core::remote::as_user::release(&panel);
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_some(),
+        "the transfer still holds the shell"
+    );
+    drop(held);
+    assert!(
+        termigator_core::remote::as_user::active(&conn).is_none(),
+        "the last user ends the shell"
+    );
+    for _ in 0..100 {
+        if sh.is_dead() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(sh.is_dead(), "the shell ends after the transfer");
+    let _ = fs::remove_dir_all(&h);
+}
+
 fn kind_of(event: &SupEvent) -> &'static str {
     match event {
         SupEvent::AttemptSpawned { .. } => "spawned",
@@ -515,6 +627,7 @@ fn kind_of(event: &SupEvent) -> &'static str {
 /// reported before it returns (E2E found the `ssh -tt` outliving the app otherwise).
 #[test]
 fn stop_all_waits_for_a_shell_being_stopped() {
+    let _registry = registry_test_lock();
     let h = home("sup-stopping");
     let conn =
         doc::load("{host: h2.invalid, files_switch_command: 'sudo su - pfunc'}").expect("yaml");
@@ -529,5 +642,170 @@ fn stop_all_waits_for_a_shell_being_stopped() {
         vec!["spawned", "cancelled", "exited"],
         "the stop finished before stop_all returned"
     );
+    let _ = fs::remove_dir_all(&h);
+}
+
+// ---- the resource footer's shell (`remote::footer_shell`)
+
+use termigator_core::remote::footer_shell;
+
+/// Asks for `key`'s footer shell until it is there or `secs` passed; every start appends a line to
+/// `<h>/starts` and then runs `script`.
+fn footer(
+    key: &str,
+    h: &std::path::Path,
+    script: &str,
+    secs: u64,
+) -> Option<std::sync::Arc<Shell>> {
+    let script = format!("echo x >> '{}'; {script}", h.join("starts").display());
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        let got = footer_shell::shell(key, || {
+            let env = [("PATH".into(), "/usr/bin:/bin".into())].into();
+            let argv = ["sh".into(), "-c".into(), script.clone().into()];
+            Some(Shell::spawn(&argv, env, None))
+        });
+        if got.is_some() {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
+}
+
+fn starts(h: &std::path::Path) -> usize {
+    fs::read_to_string(h.join("starts")).map_or(0, |s| s.lines().count())
+}
+
+fn wait_dead(shell: &Shell) -> bool {
+    (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        shell.is_dead()
+    })
+}
+
+/// Nobody logged in: no start. A failed login or a password question: one attempt, then silence
+/// until the last session is gone. A dropped connection waits for a new session.
+#[test]
+fn the_footer_tries_once_per_session() {
+    let _registry = registry_test_lock();
+    let h = home("footer-once");
+    let key = "u@footer-once:22";
+    assert!(footer(key, &h, "exec sh", 1).is_none());
+    assert_eq!(starts(&h), 0, "no session, no login");
+
+    let first = footer_shell::hold(key.to_owned());
+    assert!(footer(key, &h, "echo 'Permission denied' >&2; exit 255", 3).is_none());
+    assert_eq!(starts(&h), 1, "a failed login is not repeated");
+    let second = footer_shell::hold(key.to_owned());
+    assert!(footer(key, &h, "printf 'Password: '; read p", 3).is_none());
+    assert_eq!(starts(&h), 1, "nor by the next tab");
+    drop((first, second));
+
+    let asked = footer_shell::hold(key.to_owned());
+    assert!(footer(key, &h, "printf 'Password: '; read p", 4).is_none());
+    assert_eq!(starts(&h), 2, "a password question ends the attempt");
+    drop(asked);
+
+    let _again = footer_shell::hold(key.to_owned());
+    let shell = footer(key, &h, "printf '$ '; exec sh", 10).expect("ready");
+    assert_eq!(run(&shell, "echo ok", None).stdout, b"ok\n");
+    // Dropped by the host: silence again.
+    let _ = shell.exec(b"kill -9 $PPID", None, &|| false, &mut |_| {});
+    assert!(wait_dead(&shell));
+    assert!(footer(key, &h, "printf '$ '; exec sh", 4).is_none());
+    assert_eq!(starts(&h), 3, "a dropped connection is not opened again");
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// A session that logs in again while the old connection is not yet seen to be dead still gets its
+/// attempt once it is; one, not more.
+#[test]
+fn a_session_back_before_the_drop_is_seen_gets_its_try() {
+    let _registry = registry_test_lock();
+    let h = home("footer-back");
+    let key = "u@footer-back:22";
+    let script = "printf '$ '; exec sh";
+    let _a = footer_shell::hold(key.to_owned());
+    let mut shell = footer(key, &h, script, 10).expect("ready");
+    let _b = footer_shell::hold(key.to_owned());
+    for again in [true, false] {
+        let _ = shell.exec(b"kill -9 $PPID", None, &|| false, &mut |_| {});
+        assert!(wait_dead(&shell));
+        match footer(key, &h, script, if again { 10 } else { 2 }) {
+            Some(next) => shell = next,
+            None => assert!(!again, "the new session's attempt was lost"),
+        }
+        assert_eq!(starts(&h), 2, "again: {again}");
+    }
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// A locked vault ("not now") costs no attempt.
+#[test]
+fn a_footer_start_put_off_is_not_spent() {
+    let _registry = registry_test_lock();
+    let h = home("footer-locked");
+    let key = "u@footer-locked:22";
+    let _hold = footer_shell::hold(key.to_owned());
+    assert!(footer_shell::shell(key, || None).is_none());
+    assert!(footer(key, &h, "printf '$ '; exec sh", 10).is_some());
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// Two sessions on one machine share one connection; the last one to end closes it, also while it
+/// is still connecting, and so does the app's exit.
+#[test]
+fn sessions_share_the_footer_shell_and_the_last_ends_it() {
+    let _registry = registry_test_lock();
+    let h = home("footer-share");
+    let key = "u@footer-share:22";
+    let script = "printf '$ '; exec sh";
+    let (a, b) = (
+        footer_shell::hold(key.to_owned()),
+        footer_shell::hold(key.to_owned()),
+    );
+    let shell = footer(key, &h, script, 10).expect("ready");
+    drop(a);
+    let same = footer(key, &h, script, 1).expect("still there");
+    assert!(std::sync::Arc::ptr_eq(&shell, &same));
+    assert_eq!(starts(&h), 1);
+    drop(b);
+    assert!(wait_dead(&shell), "the last session took it along");
+
+    // Never answers and ignores the hang-up: only the kill ends it.
+    let pid = h.join("pid");
+    let stuck = format!(
+        "echo $$ > '{}'; trap '' HUP; while :; do sleep 1; done",
+        pid.display()
+    );
+    for quit in [false, true] {
+        let _ = fs::remove_file(&pid);
+        let hold = footer_shell::hold(key.to_owned());
+        assert!(footer(key, &h, &stuck, 1).is_none());
+        let running = fs::read_to_string(&pid).expect("started");
+        if !quit {
+            drop(hold);
+        }
+        termigator_core::remote::as_user::stop_all();
+        let proc = PathBuf::from("/proc").join(running.trim());
+        assert!(!proc.exists(), "left running (quit: {quit})");
+    }
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// The footer turned off ends the connection; the session's hold lets it come back when on again.
+#[test]
+fn a_footer_turned_off_closes_its_connection() {
+    let _registry = registry_test_lock();
+    let h = home("footer-off");
+    let key = "u@footer-off:22";
+    let script = "printf '$ '; exec sh";
+    let _hold = footer_shell::hold(key.to_owned());
+    let shell = footer(key, &h, script, 10).expect("ready");
+    footer_shell::close_all();
+    assert!(wait_dead(&shell));
+    assert_eq!(starts(&h), 1);
+    assert!(footer(key, &h, script, 10).is_some(), "on again");
     let _ = fs::remove_dir_all(&h);
 }

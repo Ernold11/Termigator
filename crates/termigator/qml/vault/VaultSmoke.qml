@@ -9,6 +9,8 @@ import Termigator.Terminal.Probe
 // install); then quits through the close path (the snapshot has two connection tabs). With
 // --u7-restore (second run on the saved config, vault locked): the restore asks for the master
 // password, Cancel opens the tab without the password and the next tab asks again; then Remove.
+// --u7-plain=editor|credentials: saving a password without a master password (every answer of the
+// question), then a changed target of a sealed one, and two autostart tunnels with a locked vault.
 // Passwords are never printed: failures compare, they do not quote.
 Item {
     id: check
@@ -111,7 +113,7 @@ Item {
             expect(typeof shell.unlockVault === "function" && typeof area.unlockVault === "function", "unlock hooks not set");
             for (const id of ["tools.master_password", "tools.credentials", "tools.ssh_keys"])
                 expect(shell.shellActions.actions[id].enabled, id + " not handled");
-            expect(status().text === "⚠ 2 saved password(s) stored in plain text in session.yaml.", "status " + status().text);
+            expect(status().text === "⚠ 2 saved password(s) stored in plain text in session.yaml and config.yaml.", "status " + status().text);
             expect(!backend.needsUnlock(), "locked without a vault");
             shell.shellActions.actions["tools.master_password"].trigger();
         },
@@ -196,6 +198,16 @@ Item {
         },
         () => {
             expect(cancelled === 1 && retried === 0 && backend.needsUnlock(), "Cancel: " + cancelled + "/" + retried);
+            // Two callers at once (autostart tunnels, restored tabs): one question, one answer for both.
+            shell.unlockVault(() => ++check.retried, () => ++check.cancelled);
+            const first = host.lastPrompt;
+            shell.unlockVault(() => ++check.retried, () => ++check.cancelled);
+            expect(host.lastPrompt === first, "a second unlock dialog");
+            press(first, Qt.Key_Escape, Qt.NoModifier, "");
+            seen = first;
+        },
+        () => {
+            expect(cancelled === 3 && retried === 0, "Cancel for both: " + cancelled + "/" + retried);
             shell.unlockVault(() => ++check.retried, () => ++check.cancelled);
         },
         () => {
@@ -208,7 +220,7 @@ Item {
         () => {
             if (retried !== 1)
                 return false;
-            expect(!backend.needsUnlock() && cancelled === 1, "unlock hook");
+            expect(!backend.needsUnlock() && cancelled === 3, "unlock hook");
             // A connection with a sealed password asks through PanesArea, then opens its tab.
             backend.forgetKey();
             shell.openConnection(connectionJson(0));
@@ -449,7 +461,7 @@ Item {
         },
         () => {
             const q = host.messageWindow;
-            expect(q !== null && q.question && q.text === "Saved passwords will be decrypted and stored in plain text in session.yaml again.\nContinue?", "remove question");
+            expect(q !== null && q.question && q.text === "Saved passwords will be decrypted and stored in plain text in session.yaml and config.yaml again.\nContinue?", "remove question");
             expect(q.buttons.standardButton(QQC2.DialogButtonBox.Yes).text === "Remove Password" && q.buttons.standardButton(QQC2.DialogButtonBox.No).text === "Cancel", "remove buttons");
             // Cancel keeps the vault; Remove Password goes on.
             q.reject();
@@ -485,12 +497,244 @@ Item {
         }
     ]
 
+    readonly property var steps: restoreRun ? secondRun : plainWhere !== "" ? plainRun : firstRun
+
+    // ---- --u7-plain: the same steps for the SSH editor and for the Credentials dialog
+
+    readonly property string plainWhere: argument("--u7-plain=")
+    readonly property bool inEditor: plainWhere === "editor"
+    property var form: null
+    property var before: null
+    property int prompts: 0
+
+    function all(item, pred, out) {
+        out = out || [];
+        if (pred(item))
+            out.push(item);
+        for (const c of item.children)
+            all(c, pred, out);
+        return out;
+    }
+
+    // Opens the form on the saved entry / credential.
+    function openForm() {
+        if (inEditor)
+            panel.editEntry({
+                "kind": "connection",
+                "protocol": "ssh",
+                "index": 0
+            });
+        else
+            form = host.openCredentials();
+    }
+
+    function stored() {
+        return inEditor ? JSON.parse(connectionJson(0)) : JSON.parse(backend.credentialsJson())[0];
+    }
+
+    function formField(name) {
+        if (!inEditor)
+            return form[name + "Field"];
+        const edits = all(form.contentItem, i => "placeholderText" in i && "echoMode" in i);
+        return name === "password" ? edits.find(i => i.echoMode === TextInput.Password) : edits.find(i => i.text === String(stored()[name === "name" ? "label" : name]));
+    }
+
+    function plainWarning() {
+        return all(form.contentItem, i => i.objectName === "plainPassword")[0].visible;
+    }
+
+    // The saved password opens for the entry as it is stored now.
+    function opens(password) {
+        const r = JSON.parse(backend.passwordEnv(JSON.stringify(inEditor ? stored() : {
+            "host": "h",
+            "user": "u",
+            "credential": stored().name
+        })));
+        return r.state === "env" && (r.env.SSHPASS === undefined || r.env.SSHPASS === password);
+    }
+
+    // The form is still there with `text` typed, and nothing was stored.
+    function keptOpen(text) {
+        expect(isLive(form) && formField("password").text === text, "the form was closed or lost its input");
+        expect(JSON.stringify(stored()) === before, "the stored entry changed");
+        expect(!shell.controller.windowBool("plain_passwords_ok", false) && status().canSet, "consent or a vault after Cancel");
+    }
+
+    readonly property var plainRun: [
+        () => {
+            area = find("panesArea", shell.contentItem);
+            panel = find("hostsPanel", shell.contentItem);
+            const open = shell.openEditor;
+            shell.openEditor = (...args) => check.form = open(...args);
+            // (The property also changes to null when a dialog is destroyed.)
+            host.lastPromptChanged.connect(() => check.prompts += host.lastPrompt ? 1 : 0);
+            // Another name for an entry with a plain password: no question.
+            openForm();
+            expect(plainWarning(), "no plain text warning");
+            edit(formField("name"), "renamed");
+            form.accept();
+        },
+        () => {
+            expect(!isLive(form) && host.lastPlain === null, "asked about an unchanged password");
+            expect((stored().label || stored().name) === "renamed" && stored().password === "old1", "rename not stored");
+            before = JSON.stringify(stored());
+            openForm();
+            edit(formField("password"), "never1");
+            form.accept();
+            form.accept(); // while the question is open
+        },
+        // Esc, closing the window, Cancel, and Cancel of the new master password.
+        () => {
+            const q = host.lastPlain;
+            expect(isLive(q) && isLive(form), "not asked");
+            expect(q.setButton.text === "Set Master Password…" && q.plainButton.text === "Save as Plain Text", "buttons");
+            press(q, Qt.Key_Escape, Qt.NoModifier, "");
+        },
+        () => {
+            keptOpen("never1");
+            form.accept();
+        },
+        () => {
+            expect(isLive(host.lastPlain), "not asked again after Esc");
+            host.lastPlain.close();
+        },
+        () => {
+            keptOpen("never1");
+            form.accept();
+        },
+        () => {
+            host.lastPlain.buttons.standardButton(QQC2.DialogButtonBox.Cancel).click();
+        },
+        () => {
+            keptOpen("never1");
+            form.accept();
+        },
+        () => {
+            enter(host.lastPlain); // the default: set a master password
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            expect(p.title === "Set master password" && p.confirm, "set prompt " + p.title);
+            press(p, Qt.Key_Escape, Qt.NoModifier, "");
+        },
+        () => {
+            keptOpen("never1");
+            // Save as plain text: stored, and not asked again.
+            edit(formField("password"), "plain1");
+            form.accept();
+        },
+        () => {
+            host.lastPlain.plainButton.click();
+        },
+        () => {
+            expect(!isLive(form) && stored().password === "plain1", "plain password not stored");
+            expect(shell.controller.windowBool("plain_passwords_ok", false), "consent not kept");
+            host.lastPlain = null;
+            openForm();
+            edit(formField("password"), "plain2");
+            form.accept();
+        },
+        () => {
+            expect(!isLive(form) && host.lastPlain === null && stored().password === "plain2", "asked in spite of the consent");
+            shell.controller.setWindowBool("plain_passwords_ok", false);
+            openForm();
+            edit(formField("password"), "sealed1");
+            form.accept();
+        },
+        // Set: the master password first, then the entry with its password sealed.
+        () => {
+            host.lastPlain.setButton.click();
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m1");
+            typeInto(p, p.repeat, "m1");
+            enter(p);
+        },
+        () => {
+            if (isLive(form))
+                return false;
+            expect(status().text === "✔ Master password is set — 2 saved password(s) encrypted.", "status " + status().text);
+            expect(backend.isSealed(stored().password) && opens("sealed1"), "password not sealed");
+            // A changed user, unlocked: the password follows.
+            openForm();
+            expect(!plainWarning(), "plain text warning with a vault");
+            edit(formField("user"), "user2");
+            form.accept();
+        },
+        () => {
+            expect(!isLive(form) && stored().user === "user2" && opens("sealed1"), "password lost with the changed user");
+            // Locked: the master password is asked; Cancel keeps the form and the stored token.
+            before = JSON.stringify(stored());
+            backend.forgetKey();
+            openForm();
+            edit(formField("password"), "x");
+            edit(formField("password"), ""); // empty again: keep the saved one
+            edit(formField("user"), "user3");
+            form.accept();
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            expect(p.title === "Unlock saved passwords" && isLive(form), "unlock prompt " + p.title);
+            press(p, Qt.Key_Escape, Qt.NoModifier, "");
+        },
+        () => {
+            const why = inEditor ? form.error : host.lastMessage;
+            expect(isLive(form) && why.startsWith("The saved password is tied to"), "no reason after Cancel: " + why);
+            expect(JSON.stringify(stored()) === before, "stored in spite of Cancel");
+            if (host.messageWindow)
+                host.messageWindow.close();
+        },
+        () => {
+            if (host.messageWindow)
+                return false;
+            form.accept();
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m1");
+            enter(p);
+        },
+        () => {
+            if (isLive(form))
+                return false;
+            expect(stored().user === "user3" && opens("sealed1"), "password lost with the changed user (locked)");
+            // Two autostart tunnels over an entry with a saved password: one question.
+            backend.forgetKey();
+            prompts = 0;
+            shell.tools.autostart();
+            expect(prompts === 1, prompts + " unlock dialogs for two tunnels");
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m1");
+            enter(p);
+        },
+        () => {
+            if (backend.needsUnlock())
+                return false;
+            expect(prompts === 1 && !isLive(host.lastPrompt), "asked again for the second tunnel");
+            console.info("termigator vault smoke: plain run done");
+            shell.requestQuit();
+        }
+    ]
+
     Timer {
         interval: 200
         repeat: true
-        running: !check.failed && check.step < (check.restoreRun ? check.secondRun : check.firstRun).length
+        running: !check.failed && check.step < check.steps.length
         onTriggered: {
-            const steps = check.restoreRun ? check.secondRun : check.firstRun;
+            const steps = check.steps;
             let result;
             try {
                 result = steps[check.step]();

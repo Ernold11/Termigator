@@ -81,8 +81,16 @@ pub enum Row {
     Entry(usize),
 }
 
+/// What the panel shows.
 #[derive(Debug, Clone, PartialEq)]
-struct Target {
+enum Target {
+    /// This computer ([`crate::remote::local_list`]): no connection, no host key.
+    Local,
+    Host(HostTarget),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HostTarget {
     key: String,
     browse: Value,
     /// The host is Windows: the panel's conn carries the mark ([`PanelState::mark_windows`]).
@@ -142,6 +150,10 @@ impl PanelState {
     pub fn cwd(&self) -> &[u8] {
         &self.cwd
     }
+    /// The starting folder of a local target (used before the first listing fills `cwd`).
+    pub fn start_dir(&self) -> &[u8] {
+        &self.start_dir
+    }
     pub fn entries(&self) -> &[RemoteEntry] {
         &self.entries
     }
@@ -149,7 +161,20 @@ impl PanelState {
         self.conn.as_ref()
     }
     pub fn host_key(&self) -> Option<&str> {
-        self.target.as_ref().map(|t| t.key.as_str())
+        self.host().map(|t| t.key.as_str())
+    }
+    fn host(&self) -> Option<&HostTarget> {
+        match &self.target {
+            Some(Target::Host(h)) => Some(h),
+            _ => None,
+        }
+    }
+    pub fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
+    /// The panel shows this computer.
+    pub fn is_local(&self) -> bool {
+        self.target == Some(Target::Local)
     }
     pub fn is_busy(&self) -> bool {
         self.busy
@@ -157,6 +182,24 @@ impl PanelState {
     /// The target changed and has not been listed yet.
     pub fn is_stale(&self) -> bool {
         self.stale
+    }
+
+    /// Show this computer, from `start` (empty: home). `false`: it already does, folder kept.
+    pub fn set_local(&mut self, start: &[u8]) -> bool {
+        if self.is_local() && !self.cwd.is_empty() {
+            return false;
+        }
+        if !self.is_local() {
+            self.generation += 1;
+            self.follow_pending = None;
+        }
+        self.target = Some(Target::Local);
+        self.conn = None;
+        self.start_dir = start.to_vec();
+        self.cwd.clear();
+        self.entries.clear();
+        self.stale = true;
+        true
     }
 
     /// Bind the panel to the active tab's connection (`None` = no SSH tab). `last_folder` is the
@@ -176,10 +219,9 @@ impl PanelState {
             return true;
         };
         let browse = browse_conn(conn);
-        let same = self.target.as_ref().is_some_and(|t| t.browse == browse);
+        let same = self.host().is_some_and(|t| t.browse == browse);
         // Kept across tab switches; a remembered Windows folder says so before any listing.
-        let windows = (same && self.target.as_ref().is_some_and(|t| t.windows))
-            || is_windows_path(last_folder);
+        let windows = (same && self.is_windows()) || is_windows_path(last_folder);
         self.conn = Some(if windows {
             marked_windows(conn)
         } else {
@@ -191,11 +233,11 @@ impl PanelState {
         if !same {
             self.generation += 1;
         }
-        self.target = Some(Target {
+        self.target = Some(Target::Host(HostTarget {
             key: host_key(conn),
             browse,
             windows,
-        });
+        }));
         self.start_dir = last_folder.to_vec();
         self.cwd.clear();
         self.entries.clear();
@@ -205,7 +247,7 @@ impl PanelState {
 
     /// Snapshot of the current host for a dialog; `None` without a target.
     pub fn binding(&self) -> Option<HostBinding> {
-        let t = self.target.as_ref()?;
+        let t = self.host()?;
         Some(HostBinding {
             host_key: t.key.clone(),
             conn: self.conn.clone()?,
@@ -300,7 +342,7 @@ impl PanelState {
     /// The host turned out to be Windows: from now on its commands come from
     /// [`crate::remote::windows`].
     pub fn mark_windows(&mut self) {
-        if let Some(t) = self.target.as_mut() {
+        if let Some(Target::Host(t)) = self.target.as_mut() {
             t.windows = true;
         }
         if let Some(c) = self.conn.as_mut() {
@@ -310,14 +352,16 @@ impl PanelState {
 
     /// [`Self::mark_windows`] happened (or a Windows folder was remembered) for this host.
     pub fn is_windows(&self) -> bool {
-        self.target.as_ref().is_some_and(|t| t.windows)
+        self.host().is_some_and(|t| t.windows)
     }
 
     /// The active session reported a new directory (OSC 7). A Windows report (`/C:\Users\me`,
     /// from cmd) marks the host and becomes the panel's `/C:/Users/me`.
     pub fn follow_directory(&mut self, path: &[u8], follow_enabled: bool) -> Follow {
         let windows_path;
-        let path = if is_windows_path(path) && self.target.is_some() {
+        let path = if is_windows_path(path)
+            && (self.host().is_some() || (self.is_local() && cfg!(windows)))
+        {
             self.mark_windows();
             windows_path = panel_path(path);
             windows_path.as_slice()
@@ -348,7 +392,7 @@ impl PanelState {
     /// folders before files in either direction, hidden files filtered by `show_hidden`.
     pub fn rows(&self) -> Vec<Row> {
         let mut idx: Vec<usize> = (0..self.entries.len())
-            .filter(|&i| self.show_hidden || !self.entries[i].name.starts_with(b"."))
+            .filter(|&i| self.show_hidden || !self.entries[i].hidden)
             .collect();
         idx.sort_by(|&a, &b| {
             let (a, b) = (&self.entries[a], &self.entries[b]);

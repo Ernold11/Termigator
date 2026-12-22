@@ -107,6 +107,14 @@ Item {
         openInner(s.inner, s.title, s.mode, "");
     }
 
+    // A local shell starting in `cwd` ("" = home).
+    function newLocalShellAt(shellPath, cwd) {
+        const s = area.controller.localShell(shellPath || "");
+        openTab(s.inner, s.title, s.mode, null, "", {
+            "cwd": cwd || ""
+        });
+    }
+
     // Ctrl+Shift+T in a detached window — the default shell, embedded, in that window.
     function newShellIn(windowId) {
         const s = area.controller.localShell("");

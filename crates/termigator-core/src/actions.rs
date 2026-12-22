@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::json;
+
 use crate::config::doc::Value;
 use crate::config::model::value_str;
 use crate::credentials::{remove_key, set_key};
@@ -155,6 +157,14 @@ pub const ACTIONS: &[Action] = &[
         &["Ctrl+Shift+T"],
     )
     .tip("Local shell in a new tab of the active pane, or a pick of hosts first (Settings → Application)"),
+    act(
+        "file.new_commander_tab",
+        "File",
+        "New Co&mmander Tab",
+        "document-swap",
+        &[],
+    )
+    .tip("Two file columns with one shared transfer queue"),
     act(
         "file.connect_to",
         "File",
@@ -757,6 +767,16 @@ pub const ACTIONS: &[Action] = &[
     // The Files lists' one key the host list lacks (the rest match its keys or are bare keys),
     // listed so a window shortcut on it shows as a conflict; bound in RemoteList / LocalPane.qml.
     act("files.refresh", "", "", "", &["F5"]).ctx(HostList),
+    // The Commander card's keys the host list and Files lack (F2, F5 and Delete are covered by
+    // hostlist.rename, files.refresh and hostlist.delete), listed so a window shortcut on one
+    // shows as a conflict; bound in FileList.qml / CommanderSide.qml.
+    act("commander.view", "", "", "", &["F3"]).ctx(HostList),
+    act("commander.move", "", "", "", &["F6"]).ctx(HostList),
+    act("commander.copy_as", "", "", "", &["Shift+F5"]).ctx(HostList),
+    act("commander.new_folder", "", "", "", &["F7"]).ctx(HostList),
+    act("commander.delete", "", "", "", &["F8"]).ctx(HostList),
+    act("commander.refresh", "", "", "", &["Ctrl+R"]).ctx(HostList),
+    act("commander.synchronize", "", "", "", &["Ctrl+Shift+S"]).ctx(HostList),
     // ---- Terminal keys the terminal binds itself and that have no menu entry
     act("terminal.zoom_in_equals", "", "", "", &["Ctrl+="]).ctx(Terminal),
     // ---- Detached tab window
@@ -814,9 +834,113 @@ const FILES_ROWS: [(&str, &str, &str); 6] = [
     ("Files", "Context menu", "Shift+F10, Menu"),
 ];
 
+/// The keys of the Commander card (left/right columns), bound in CommanderSide.qml through
+/// FileList's extraKey hook.
+const COMMANDER_ROWS: [(&str, &str, &str); 14] = [
+    ("Commander", "Other side", "Tab"),
+    ("Commander", "Open this folder in the other side", "Alt+I"),
+    ("Commander", "Swap sides", "Ctrl+U"),
+    ("Commander", "Open terminal here", "Ctrl+T"),
+    ("Commander", "Rename", "F2"),
+    ("Commander", "View", "F3"),
+    ("Commander", "Edit", "F4"),
+    ("Commander", "Copy to the other side", "F5"),
+    ("Commander", "Copy under a new name", "Shift+F5"),
+    ("Commander", "Move to the other side", "F6"),
+    ("Commander", "New folder", "F7"),
+    ("Commander", "Delete", "F8, Delete"),
+    ("Commander", "Refresh", "Ctrl+R"),
+    ("Commander", "Synchronize folders", "Ctrl+Shift+S"),
+];
+
 /// The action with this id.
 pub fn by_id(id: &str) -> Option<&'static Action> {
     ACTIONS.iter().find(|a| a.id == id)
+}
+
+/// The context-menu shortcuts of the Files / Commander lists (`qml/files/FileMenu.qml`), as
+/// JSON: `[{id, files, commander}]`. Keys come from the canonical tables above (`ACTIONS`,
+/// `FILES_ROWS`, `COMMANDER_ROWS`); `null` where that side has no shortcut. Delete is spelled
+/// `Del`, as the context menus show it.
+pub fn files_menu_shortcuts() -> String {
+    fn row_key(menu: &str, text: &str) -> Option<&'static str> {
+        FILES_ROWS
+            .iter()
+            .chain(COMMANDER_ROWS.iter())
+            .find(|(m, t, _)| *m == menu && *t == text)
+            .map(|(_, _, keys)| *keys)
+    }
+    fn act_key(id: &str) -> Option<&'static str> {
+        by_id(id).and_then(|a| a.keys.first().copied())
+    }
+    fn display(keys: &str) -> String {
+        keys.replace("Delete", "Del")
+    }
+    let parent = row_key("Files", "Open / go to the parent folder").unwrap_or("");
+    let open = parent.split(", ").next().map(display);
+    let go_up = parent.split(", ").nth(1).map(display);
+    let entry = |id: &str, files: Option<String>, commander: Option<String>| json!({ "id": id, "files": files, "commander": commander });
+    let rows = vec![
+        entry("files.go_up", go_up, None),
+        entry("files.open", open.clone(), open.clone()),
+        entry("files.open_with_default", open.clone(), open),
+        entry("files.view", None, act_key("commander.view").map(display)),
+        entry(
+            "files.edit",
+            None,
+            row_key("Commander", "Edit").map(display),
+        ),
+        entry("files.download", None, None),
+        entry("files.download_many", None, None),
+        entry(
+            "commander.copy_other",
+            None,
+            row_key("Commander", "Copy to the other side").map(display),
+        ),
+        entry(
+            "commander.copy_as",
+            None,
+            act_key("commander.copy_as").map(display),
+        ),
+        entry(
+            "commander.move",
+            None,
+            act_key("commander.move").map(display),
+        ),
+        entry("files.upload_row", None, None),
+        entry("files.upload_rows", None, None),
+        entry(
+            "files.rename",
+            row_key("Files", "Rename").map(display),
+            row_key("Commander", "Rename").map(display),
+        ),
+        entry("files.permissions", None, None),
+        entry(
+            "files.delete",
+            row_key("Files", "Delete").map(display),
+            row_key("Commander", "Delete").map(display),
+        ),
+        entry("files.copy_path", None, None),
+        entry("files.show_in_manager", None, None),
+        entry("files.upload_files", None, None),
+        entry("files.upload_folder", None, None),
+        entry(
+            "files.open_terminal",
+            None,
+            row_key("Commander", "Open terminal here").map(display),
+        ),
+        entry(
+            "files.mkdir",
+            row_key("Files", "New folder").map(display),
+            act_key("commander.new_folder").map(display),
+        ),
+        entry(
+            "files.refresh",
+            act_key("files.refresh").map(display),
+            act_key("commander.refresh").map(display),
+        ),
+    ];
+    serde_json::Value::Array(rows).to_string()
 }
 
 /// The entries of the menu at `path` (plain names, e.g. `"File/Import"`), in menu order.
@@ -848,13 +972,13 @@ pub struct ShortcutRow {
     /// Section: the menu path (`"File › Import"`), `"Tabs"`, `"Detached window"`, `"Host list"`…
     pub menu: String,
     pub text: String,
-    /// The action, `""` for the fixed host-list and Files keys (bound in their QML).
+    /// The action, `""` for the fixed host-list, Files and Commander keys (bound in their QML).
     pub id: &'static str,
     pub keys: Vec<String>,
 }
 
-/// Every action the user can bind, by menu, then the tab, detached-window, host-list and Files
-/// keys: what Settings → Configure Keyboard Shortcuts lists, with the keys of `b`.
+/// Every action the user can bind, by menu, then the tab, detached-window, host-list, Files and
+/// Commander keys: what Settings → Configure Keyboard Shortcuts lists, with the keys of `b`.
 pub fn shortcut_rows(b: &Bindings) -> Vec<ShortcutRow> {
     fn row(menu: &str, a: &'static Action, b: &Bindings) -> ShortcutRow {
         ShortcutRow {
@@ -891,7 +1015,11 @@ pub fn shortcut_rows(b: &Bindings) -> Vec<ShortcutRow> {
             }
         }
     }
-    for (m, a, k) in HOST_LIST_ROWS.into_iter().chain(FILES_ROWS) {
+    for (m, a, k) in HOST_LIST_ROWS
+        .into_iter()
+        .chain(FILES_ROWS)
+        .chain(COMMANDER_ROWS)
+    {
         rows.push(ShortcutRow {
             menu: m.into(),
             text: a.into(),

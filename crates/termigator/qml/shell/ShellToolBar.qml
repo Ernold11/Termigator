@@ -12,6 +12,7 @@ QQC2.ToolBar {
 
     required property var shellActions
     required property var controller
+    required property bool commanderOn
     property var quickConnectHandler: null
     property bool menuButtonShown: false
     // What the bar shows, so ☰ leaves it out (New ▾ stands for File → New tab / New connection).
@@ -23,7 +24,8 @@ QQC2.ToolBar {
             "view.split_down": true,
             "session.multiexec": true,
             "tools.tunnels": true,
-            "session.files": true
+            "session.files": true,
+            "file.new_commander_tab": bar.commanderOn
         })
 
     signal quickConnectFailed(string message)
@@ -62,6 +64,23 @@ QQC2.ToolBar {
             QQC2.ToolTip.delay: 700
         }
 
+        Component {
+            id: newMenuSeparator
+
+            QQC2.MenuSeparator {}
+        }
+
+        // Its own short text: under "New" the action's full name would widen the whole menu.
+        Component {
+            id: newMenuCommander
+
+            QQC2.MenuItem {
+                text: qsTr("Commander…")
+                icon.name: "document-swap"
+                onTriggered: bar.shellActions.actions["file.new_commander_tab"].trigger()
+            }
+        }
+
         // The arrow half of the split button.
         QQC2.ToolButton {
             objectName: "tbNewMenu"
@@ -69,8 +88,11 @@ QQC2.ToolBar {
             display: QQC2.AbstractButton.IconOnly
             Accessible.name: qsTr("New connection")
             onClicked: {
-                if (!bar.newMenu)
+                if (!bar.newMenu) {
                     bar.newMenu = bar.shellActions.buildMenu("File/New connection", bar);
+                    bar.newMenu.addItem(newMenuSeparator.createObject(null));
+                    bar.newMenu.addItem(newMenuCommander.createObject(null));
+                }
                 bar.newMenu.popup(newButton, 0, newButton.height);
             }
         }
@@ -100,6 +122,9 @@ QQC2.ToolBar {
         }
         ActionButton {
             actionId: "session.files"
+        }
+        ActionButton {
+            actionId: "file.new_commander_tab"
         }
 
         Item {

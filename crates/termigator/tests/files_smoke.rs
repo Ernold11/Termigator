@@ -90,14 +90,15 @@ fn files_panel_runs_offscreen_against_a_local_host() {
     fs::create_dir_all(&bin).expect("bin");
 
     // The stand-in ssh: the remote command runs here; scp / sftp ask for the sftp subsystem with
-    // `-s`, which waits 3 s while a remote file called SLOW exists (the check makes it).
+    // `-s`, which waits 3 s while a remote file called SLOW exists (the check makes it), with the
+    // first megabyte of big.bin already here: the download the check interrupts.
     script(
         &bin.join("ssh"),
         &format!(
             "#!/bin/sh\nsub=\nfor a in \"$@\"; do last=\"$a\"; [ \"$a\" = -s ] && sub=1; done\n\
              case \"$*\" in *u@asu*) [ -n \"$sub\" ] && {{ echo 'asu: subsystem request failed' >&2; exit 1; }};; esac\n\
              case \"$*\" in *u@locked*) [ \"$SSHPASS\" = open-sesame ] || {{ echo 'u@locked: Permission denied (publickey,password).' >&2; exit 255; }};; esac\n\
-             if [ -n \"$sub\" ]; then\n  [ -e '{stem}remote/SLOW' ] && sleep 3\n  exec {sftp_server}\nfi\n\
+             if [ -n \"$sub\" ]; then\n  [ -e '{stem}remote/SLOW' ] && {{ [ -e '{stem}local/resume/big.bin' ] || head -c 1048576 '{stem}remote/big.bin' >'{stem}local/resume/big.bin'; sleep 3; }}\n  exec {sftp_server}\nfi\n\
              exec sh -c \"$last\"\n"
         ),
     );
@@ -158,8 +159,7 @@ fn files_panel_runs_offscreen_against_a_local_host() {
     for n in 1..=4 {
         write(local.join(format!("bulk{n}.bin")), pseudo_random(64 * 1024));
     }
-    // An interrupted download: the first megabyte is already here.
-    write(local.join("resume/big.bin"), &big[..1024 * 1024]);
+    fs::create_dir_all(local.join("resume")).expect("resume");
     fs::create_dir_all(local.join("dlmany")).expect("dlmany");
     write(dir.join("syncl/l_only.txt"), "from here");
     write(dir.join("syncl/common.txt"), "same");
@@ -170,7 +170,7 @@ fn files_panel_runs_offscreen_against_a_local_host() {
     fs::write(
         config.join("config.yaml"),
         format!(
-            "window:\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1100\n  height: 800\n\
+            "window:\n  confirm_close: false\n  confirm_close_tab: false\n  width: 1100\n  height: 800\n  commander_experimental: true\n\
              launch:\n  editor: {}/edit\n\
              connections:\n- {{label: box, host: h, user: u}}\n- {{label: locked, host: locked, user: u}}\n",
             bin.display()

@@ -157,6 +157,28 @@ fn a_line_whose_tracking_failed_starts_plainly() {
 }
 
 #[test]
+fn request_cwd_is_the_tabs_working_folder() {
+    let out = tab_start(
+        &json!({"cwd": "/tmp/some folder"}),
+        &launch(&[]),
+        "/bin/bash",
+        None,
+        home(),
+        |_| false,
+    );
+    assert_eq!(out.spec.cwd, PathBuf::from("/tmp/some folder"));
+    let out = tab_start(
+        &json!({"cwd": ""}),
+        &launch(&[]),
+        "/bin/bash",
+        None,
+        home(),
+        |_| false,
+    );
+    assert_eq!(out.spec.cwd, home());
+}
+
+#[test]
 fn empty_inner_is_the_default_login_shell() {
     let out = tab_start(&json!({}), &launch(&[]), "/bin/bash", None, home(), |_| {
         false

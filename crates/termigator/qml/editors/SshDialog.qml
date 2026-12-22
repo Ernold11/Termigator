@@ -206,9 +206,9 @@ EditorDialog {
                 Kirigami.InlineMessage {
                     objectName: "plainPassword"
                     Layout.fillWidth: true
-                    visible: passwordEdit.text !== "" && !dlg.ctx.form.vaultOn && !picker.shared
-                    type: Kirigami.MessageType.Information
-                    text: qsTr("Saved without encryption. Set a master password (Tools → Master password…) to encrypt saved passwords.")
+                    visible: passwordEdit.text !== "" && !dlg.vaultOn && !picker.shared
+                    type: Kirigami.MessageType.Warning
+                    text: qsTr("Saved as plain text. Set a master password (Tools → Master password…) to encrypt saved passwords.")
                 }
                 // An encrypted password is never shown, so removing it needs its own switch.
                 EdCheck {

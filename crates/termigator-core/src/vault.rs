@@ -5,7 +5,7 @@
 //! `enc:v2:` + base64(nonce(12) ‖ ciphertext ‖ tag(16)). The associated data is
 //! `termigator-vault-v2` **plus the entry's target** (protocol, host, port, user, device), so a
 //! token copied from one connection to another does not open. Editing the target of an
-//! entry needs the password entered again (it is sealed on save, `seal_pending`).
+//! entry seals its password again for the new one (`vault_config::check_entry`).
 //!
 //! The older `enc:v1:` tokens (fixed associated data `AAD`, see `compat/golden/vault.json`)
 //! still open; [`migrate_connections`] re-seals them to v2 when the
@@ -164,6 +164,11 @@ fn entry_aad(conn: &Value) -> Vec<u8> {
     aad.push(0);
     aad.extend_from_slice(identity.as_bytes());
     aad
+}
+
+/// Whether a v2 token sealed for `a` also opens for `b`.
+pub fn same_target(a: &Value, b: &Value) -> bool {
+    entry_aad(a) == entry_aad(b)
 }
 
 /// Truthiness of a YAML value (empty, zero, false and null are falsy).

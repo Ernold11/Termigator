@@ -200,7 +200,7 @@ fn no_action_takes_a_bare_ctrl_letter_from_the_shell() {
             assert!(!terminal_claims(k), "{}: {k} belongs to the terminal", a.id);
         }
     }
-    // The host-list exceptions: Enter, the search, Esc and the editing keys of a file manager.
+    // The host-list exceptions: Enter, the search, Esc, Ctrl+R and the editing keys of a file manager.
     let claimed: Vec<_> = ACTIONS
         .iter()
         .filter(|a| a.context == Context::HostList)
@@ -211,7 +211,7 @@ fn no_action_takes_a_bare_ctrl_letter_from_the_shell() {
         claimed,
         [
             "Return", "Enter", "Ctrl+F", "Ctrl+L", "Esc", "Ctrl+A", "Ctrl+C", "Ctrl+X", "Ctrl+V",
-            "Ctrl+N"
+            "Ctrl+N", "Ctrl+R"
         ]
     );
 }
@@ -358,7 +358,7 @@ fn every_editable_action_is_a_row_and_fixed_rows_have_no_id() {
     assert!(
         fixed
             .iter()
-            .all(|r| r.menu == "Host list" || r.menu == "Files")
+            .all(|r| r.menu == "Host list" || r.menu == "Files" || r.menu == "Commander")
     );
     assert!(!editable(by_id("hostlist.rename").expect("row")));
     assert!(!editable(by_id("file.import").expect("submenu")));

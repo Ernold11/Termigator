@@ -21,7 +21,7 @@ use termigator_core::config::model::default_terminal_from_cfg;
 use termigator_core::config::save::{self, SESSION_HEADER, merge_defaults_owned};
 use termigator_core::export::{Stamp, build_backup_zip, export_ssh_config, restore_backup};
 use termigator_core::import::moba::{
-    decode_moba_bytes, local_user, merge_moba_connections, parse_moba_export,
+    credential_sessions, decode_moba_bytes, local_user, merge_moba_connections, parse_moba_export,
 };
 use termigator_core::import::putty::{
     default_sessions_dir, parse_putty_export, parse_putty_reg, parse_putty_sessions_dir,
@@ -30,7 +30,9 @@ use termigator_core::import::remmina::{parse_remmina_profiles, remmina_dirs};
 use termigator_core::import::ssh_config::{
     default_ssh_config_path, parse_ssh_config, strip_command_options,
 };
-use termigator_core::import::windows::{PUTTY_REG, local_moba, local_putty_reg, local_superputty};
+use termigator_core::import::windows::{
+    PUTTY_REG, installed, local_moba, local_putty_reg, local_superputty,
+};
 use termigator_core::paths::Paths;
 use termigator_core::vault::plaintext_password_count;
 use termigator_core::window::SETUP_DONE_KEY;
@@ -94,8 +96,8 @@ pub mod qobject {
         #[qinvokable]
         fn import_remmina(self: &ImportBackend, paths_json: &QString) -> QString;
 
-        /// The programs whose sessions Settings → Set Up Termigator offers: `[{id, label, where}]`.
-        /// Reads nothing; `import_local` reads only the ticked ones.
+        /// The programs whose sessions Settings → Set Up Termigator offers:
+        /// `[{id, label, where, found}]`. Reads nothing (`found`: the program or its files exist); `import_local` reads only the ticked ones.
         #[qinvokable]
         fn local_sources(self: &ImportBackend) -> QString;
 
@@ -322,7 +324,9 @@ impl qobject::ImportBackend {
     fn local_sources(&self) -> QString {
         let found: Vec<_> = local_sources()
             .into_iter()
-            .map(|(id, label, place)| json!({"id": id, "label": label, "where": place}))
+            .map(|(id, label, place, found)| {
+                json!({"id": id, "label": label, "where": place, "found": found})
+            })
             .collect();
         QString::from(json!(found).to_string().as_str())
     }
@@ -418,31 +422,56 @@ fn remmina_sources(picked: &[PathBuf], home: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// The programs whose sessions the setup window offers: (id, program, where they keep them).
-/// Nothing is opened or looked up here: reading other programs' session files unasked trips
-/// endpoint security ("possible theft of remote session data"), so only a ticked source is read.
-fn local_sources() -> Vec<(&'static str, &'static str, String)> {
-    let ssh = default_ssh_config_path(&home()).display().to_string();
+/// The programs whose sessions the setup window offers: (id, program, where they keep them,
+/// found here). Nothing is opened: reading other programs' session files unasked trips endpoint
+/// security ("possible theft of remote session data"), so "found" only looks whether the program
+/// or its settings exist, and only a ticked source is read.
+fn local_sources() -> Vec<(&'static str, &'static str, String, bool)> {
+    let ssh_path = default_ssh_config_path(&home());
+    let ssh = (
+        "ssh_config",
+        "OpenSSH",
+        ssh_path.display().to_string(),
+        ssh_path.is_file(),
+    );
+    let on_path = |exe: &str| termigator_core::platform::find_in_path(exe).is_some();
     if cfg!(windows) {
         vec![
-            ("ssh_config", "OpenSSH", ssh),
-            ("putty", "PuTTY", format!("HKEY_CURRENT_USER\\{PUTTY_REG}")),
+            ssh,
+            (
+                "putty",
+                "PuTTY",
+                format!("HKEY_CURRENT_USER\\{PUTTY_REG}"),
+                installed("putty"),
+            ),
             (
                 "superputty",
                 "SuperPuTTY",
                 "Documents\\SuperPuTTY\\Sessions.xml".to_owned(),
+                installed("superputty"),
             ),
             (
                 "moba",
                 "MobaXterm",
                 "MobaXterm.ini or its registry key".to_owned(),
+                installed("moba"),
             ),
         ]
     } else {
         vec![
-            ("ssh_config", "OpenSSH", ssh),
-            ("putty", "PuTTY", "~/.putty/sessions".to_owned()),
-            ("remmina", "Remmina", "~/.local/share/remmina".to_owned()),
+            ssh,
+            (
+                "putty",
+                "PuTTY",
+                "~/.putty/sessions".to_owned(),
+                default_sessions_dir().is_some_and(|d| d.is_dir()) || on_path("putty"),
+            ),
+            (
+                "remmina",
+                "Remmina",
+                "~/.local/share/remmina".to_owned(),
+                !remmina_sources(&[], &home()).is_empty() || on_path("remmina"),
+            ),
         ]
     }
 }
@@ -541,6 +570,17 @@ pub fn moba_text(cfg: &mut Value, text: &str, user: &str) -> Outcome {
     if !not_imported.is_empty() {
         t.push_str(&format!(
             "\nNot imported (session type not supported yet): {not_imported}."
+        ));
+    }
+    let creds = credential_sessions(text);
+    if !creds.is_empty() {
+        let mut names: Vec<String> = creds.iter().take(10).cloned().collect();
+        if creds.len() > 10 {
+            names.push(format!("and {} more", creds.len() - 10));
+        }
+        t.push_str(&format!(
+            "\n\nThese sessions use a MobaXterm saved credential, so their user is not known: {}. Check the user in each before connecting.",
+            names.join(", ")
         ));
     }
     t.push_str("\n\nReview imported entries — adjust SSH key paths if your keys live elsewhere.");

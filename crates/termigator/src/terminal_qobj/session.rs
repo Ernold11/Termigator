@@ -12,6 +12,7 @@ use cxx_qt_lib::QString;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::{section, truthy};
 use termigator_core::proc::pty::{Pty, SinkEvent, Size};
+use termigator_core::remote::{footer_shell, windows::is_windows_path};
 use termigator_core::session_state::{Event, StopKey};
 use termigator_core::text::osc7::OSC7_SHELL_SNIPPET;
 
@@ -23,6 +24,16 @@ use super::supervise::{poll_pty, resolve_closing};
 use super::{TerminalCoreRust, qobject};
 
 impl TerminalCoreRust {
+    /// The host's own shell spoke (its folder or PID report). Not the distribution's name: a
+    /// server's banner shows that before the password question.
+    fn logged_in(&mut self) {
+        if !self.has_exited
+            && let Some(machine) = self.footer_machine.take()
+        {
+            self.footer_hold = Some(footer_shell::hold(machine));
+        }
+    }
+
     /// The owner's `Pty::close()` with the attempt accounting (Stage 2.1c §7 C/D):
     /// cancellation signalled while the process is alive, the exit reported only from the
     /// real `wait()` inside [`Pty::close`]. A close that cannot reap leaves the attempt open
@@ -64,8 +75,16 @@ impl qobject::TerminalCore {
         for e in events {
             match e {
                 SinkEvent::Distro(id) => self.as_mut().distro_detected(QString::from(id)),
-                SinkEvent::Cwd(dir) => self.as_mut().directory_changed(QString::from(dir.as_str())),
-                SinkEvent::ShellPid(pid) => self.as_mut().rust_mut().shell_pid = pid,
+                SinkEvent::Cwd(dir) => {
+                    if !is_windows_path(dir.as_bytes()) {
+                        self.as_mut().rust_mut().logged_in();
+                    }
+                    self.as_mut().directory_changed(QString::from(dir.as_str()));
+                }
+                SinkEvent::ShellPid(pid) => {
+                    self.as_mut().rust_mut().logged_in();
+                    self.as_mut().rust_mut().shell_pid = pid;
+                }
             }
         }
     }
@@ -110,6 +129,7 @@ impl qobject::TerminalCore {
         #[cfg(windows)]
         termigator_term_bridge::eof_ghostty_pty(id, epoch);
         self.as_mut().rust_mut().has_exited = true;
+        self.as_mut().rust_mut().footer_hold = None;
         let notify = self.with_state(|app| {
             section(&app.cfg, "window")
                 .get("notify_on_disconnect")
@@ -224,6 +244,7 @@ impl qobject::TerminalCore {
                 state.handle(now, Event::UserClosed);
             }
             r.has_exited = true;
+            r.footer_hold = None;
             r.armed.take().is_some()
         };
         if disarm {

@@ -190,6 +190,7 @@ Item {
         return {
             "title": tab.title || "Session",
             "inner": tab.inner,
+            "cwd": tab.cwd,
             "conn": tab.conn,
             "extraEnv": tab.extraEnv,
             "content": tab.content,

@@ -17,8 +17,8 @@ use termigator_core::credentials::apply_credential;
 use termigator_core::hosttree::{entry_label, touch_recent};
 use termigator_core::proto::scp::build_scp_command;
 use termigator_core::proto::ssh::{expand_user, ssh_password_env};
-use termigator_core::remote::listing::human_size;
-use termigator_core::remote::local_ops;
+use termigator_core::remote::commander;
+use termigator_core::remote::local_copy;
 
 use crate::files_qobj::{credentials, qs, text_json};
 use crate::inject::Injected;
@@ -87,21 +87,49 @@ pub mod qobject {
         #[qinvokable]
         fn parent_dir(self: &FilesHelper, path: &QString) -> QString;
 
-        /// "N.N K" sizes as in the remote list.
+        /// The Commander route of `op` ("copy" / "move") for `items` from `from` to `to`
+        /// (JSON sides `{place, key, dir}`): `{error}` or the route JSON.
         #[qinvokable]
-        fn human_size(self: &FilesHelper, bytes: f64) -> QString;
+        fn commander_route(
+            self: &FilesHelper,
+            from_json: &QString,
+            to_json: &QString,
+            op: &QString,
+            items_json: &QString,
+        ) -> QString;
 
-        /// New folder `name` in the local folder `parent`; "" on success, else the reason.
+        /// The Shift+F5 copy-under-a-new-name plan for one item of `side` (JSON `{place,
+        /// key, dir}`): `{error}`, `{route: "computer", source, folder, name}` or
+        /// `{route: "host", source, target}`.
         #[qinvokable]
-        fn local_mkdir(self: &FilesHelper, parent: &QString, name: &QString) -> QString;
+        fn commander_copy_as(
+            self: &FilesHelper,
+            side_json: &QString,
+            item_json: &QString,
+            new_name: &QString,
+        ) -> QString;
 
-        /// Renames a local entry inside its folder; "" on success, else the reason.
+        /// Whether a file name has an executable extension that must not open in the default program.
         #[qinvokable]
-        fn local_rename(self: &FilesHelper, path: &QString, new_name: &QString) -> QString;
+        fn is_executable_name(self: &FilesHelper, name: &QString) -> bool;
 
-        /// Deletes local entries (a JSON list of paths); "" on success, else the reasons.
+        /// The name-clash question for `names` (JSON array) in `place`; "" without names.
         #[qinvokable]
-        fn local_delete(self: &FilesHelper, paths_json: &QString) -> QString;
+        fn clash_question(self: &FilesHelper, names_json: &QString, place: &QString) -> QString;
+
+        /// The host entry (JSON) for "Open terminal here": `entry_json` with the folder's
+        /// quoted `cd --` in `startup_commands`; "" for a non-object entry.
+        #[qinvokable]
+        fn terminal_entry(self: &FilesHelper, entry_json: &QString, folder: &QString) -> QString;
+
+        /// A byte count as the Size column shows it ("6 B", "1.5 K").
+        #[qinvokable]
+        fn human_size(self: &FilesHelper, bytes: i64) -> QString;
+
+        /// The Files / Commander context menu's shortcuts from the canonical action table:
+        /// JSON `[{id, files, commander}]` (FileMenuCheck.qml compares FileMenu.qml with it).
+        #[qinvokable]
+        fn files_menu_shortcuts(self: &FilesHelper) -> QString;
     }
 
     impl cxx_qt::Initialize for FilesHelper {}
@@ -229,6 +257,17 @@ impl qobject::FilesHelper {
         matches!(entry, Value::Map(_)) && connection_protocol(&entry) == PROTOCOL_SSH
     }
 
+    fn terminal_entry(&self, entry_json: &QString, folder: &QString) -> QString {
+        let entry = parse("terminal_entry", entry_json);
+        if !matches!(entry, Value::Map(_)) {
+            return QString::default();
+        }
+        match termigator_core::hosts::terminal_entry(&entry, &folder.to_string()) {
+            Ok(out) => text_json(&out.to_json()),
+            Err(e) => text_json(&json!({ "error": e })),
+        }
+    }
+
     fn suggested_name(&self, remote: &QString) -> QString {
         let text = remote.to_string();
         let trimmed = strip_space(&text).trim_end_matches('/');
@@ -275,30 +314,245 @@ impl qobject::FilesHelper {
             .unwrap_or(root))
     }
 
-    fn human_size(&self, bytes: f64) -> QString {
-        qs(&human_size(bytes as i64))
+    fn commander_route(
+        &self,
+        from_json: &QString,
+        to_json: &QString,
+        op: &QString,
+        items_json: &QString,
+    ) -> QString {
+        let from_text = from_json.to_string();
+        let to_text = to_json.to_string();
+        let items_text = items_json.to_string();
+        let result = (|| -> Result<serde_json::Value, String> {
+            let from = commander_side("from", &from_text)?;
+            let to = commander_side("to", &to_text)?;
+            let op = match op.to_string().as_str() {
+                "copy" => commander::Op::Copy,
+                "move" => commander::Op::Move,
+                other => return Err(format!("Unknown operation: {other}")),
+            };
+            let items = commander_items(&items_text)?;
+            let route = commander::route(&from, &to, op, &items)?;
+            commander_route_json(route)
+        })();
+        text_json(&match result {
+            Ok(v) => v,
+            Err(e) => json!({ "error": e }),
+        })
     }
 
-    fn local_mkdir(&self, parent: &QString, name: &QString) -> QString {
-        let result = local_ops::mkdir(Path::new(&parent.to_string()), &name.to_string());
-        qs(&result.err().unwrap_or_default())
+    fn commander_copy_as(
+        &self,
+        side_json: &QString,
+        item_json: &QString,
+        new_name: &QString,
+    ) -> QString {
+        let side_text = side_json.to_string();
+        let item_text = item_json.to_string();
+        let new_name = new_name.to_string();
+        let result = (|| -> Result<serde_json::Value, String> {
+            let side = commander_side("side", &side_text)?;
+            let value = commander_json("commander_copy_as", "item", &item_text)?;
+            let name = value
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Invalid item name.".to_owned())?;
+            let is_dir = value
+                .get("isDir")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| "Invalid item folder flag.".to_owned())?;
+            let item = commander::Item {
+                name: name.as_bytes().to_vec(),
+                is_dir,
+            };
+            match commander::copy_as(&side, &item, new_name.as_bytes())? {
+                commander::CopyAs::Computer {
+                    source,
+                    folder,
+                    name,
+                } => {
+                    let text = |p: &Path| p.to_str().map(str::to_owned);
+                    Ok(json!({
+                        "route": "computer",
+                        "source": text(&source).ok_or_else(|| NON_UTF8_TEXT.to_owned())?,
+                        "folder": text(&folder).ok_or_else(|| NON_UTF8_TEXT.to_owned())?,
+                        "name": name
+                            .to_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| NON_UTF8_TEXT.to_owned())?,
+                    }))
+                }
+                commander::CopyAs::Host { source, target } => Ok(json!({
+                    "route": "host",
+                    "source": std::str::from_utf8(&source)
+                        .map_err(|_| NON_UTF8_TEXT.to_owned())?,
+                    "target": std::str::from_utf8(&target)
+                        .map_err(|_| NON_UTF8_TEXT.to_owned())?,
+                })),
+            }
+        })();
+        text_json(&match result {
+            Ok(v) => v,
+            Err(e) => json!({ "error": e }),
+        })
     }
 
-    fn local_rename(&self, path: &QString, new_name: &QString) -> QString {
-        let result = local_ops::rename(Path::new(&path.to_string()), &new_name.to_string());
-        qs(&result.err().unwrap_or_default())
+    fn is_executable_name(&self, name: &QString) -> bool {
+        termigator_core::remote::files::is_executable_name(name.to_string().as_bytes())
     }
 
-    fn local_delete(&self, paths_json: &QString) -> QString {
-        let Some(J::Array(items)) = crate::qml_json::value("local_delete", &paths_json.to_string())
-        else {
-            return qs("");
-        };
-        let paths: Vec<std::path::PathBuf> = items
-            .iter()
-            .filter_map(J::as_str)
-            .map(std::path::PathBuf::from)
-            .collect();
-        qs(&local_ops::delete(&paths).err().unwrap_or_default())
+    fn files_menu_shortcuts(&self) -> QString {
+        qs(&termigator_core::actions::files_menu_shortcuts())
     }
+
+    fn human_size(&self, bytes: i64) -> QString {
+        qs(&termigator_core::remote::listing::human_size(bytes))
+    }
+
+    fn clash_question(&self, names_json: &QString, place: &QString) -> QString {
+        let text = names_json.to_string();
+        let names: Vec<String> =
+            crate::qml_json::logged("clash_question", &text, serde_json::from_str(&text))
+                .unwrap_or_default();
+        if names.is_empty() {
+            return QString::default();
+        }
+        qs(&termigator_core::remote::files::clash_question(
+            &names,
+            &place.to_string(),
+        ))
+    }
+}
+
+const NON_UTF8_TEXT: &str = "This path is not valid UTF-8 and cannot be transferred.";
+
+fn commander_json(invokable: &str, label: &str, text: &str) -> Result<serde_json::Value, String> {
+    crate::qml_json::value(invokable, text).ok_or_else(|| format!("Invalid {label}."))
+}
+
+fn commander_side(label: &str, text: &str) -> Result<commander::Side, String> {
+    let value = commander_json("commander_route", label, text)?;
+    let place = match value.get("place").and_then(serde_json::Value::as_str) {
+        Some("computer") => commander::Place::Computer,
+        Some("host") => commander::Place::Host {
+            key: value
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        },
+        Some(other) => return Err(format!("Unknown place: {other}")),
+        None => return Err(format!("Invalid {label} place.")),
+    };
+    let dir = value
+        .get("dir")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("Invalid {label} folder."))?;
+    Ok(commander::Side {
+        place,
+        dir: dir.as_bytes().to_vec(),
+    })
+}
+
+fn commander_items(text: &str) -> Result<Vec<commander::Item>, String> {
+    let value = commander_json("commander_route", "items", text)?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| "Invalid items.".to_owned())?;
+    items
+        .iter()
+        .map(|item| {
+            let name = item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Invalid item name.".to_owned())?;
+            let is_dir = item
+                .get("isDir")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| "Invalid item folder flag.".to_owned())?;
+            Ok(commander::Item {
+                name: name.as_bytes().to_vec(),
+                is_dir,
+            })
+        })
+        .collect()
+}
+
+fn commander_route_json(route: commander::Route) -> Result<serde_json::Value, String> {
+    match route {
+        commander::Route::OnComputer {
+            operation,
+            sources,
+            target,
+        } => {
+            let sources: Vec<String> = sources
+                .iter()
+                .map(|p| {
+                    p.to_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| NON_UTF8_TEXT.to_owned())
+                })
+                .collect::<Result<_, _>>()?;
+            let target = target
+                .to_str()
+                .ok_or_else(|| NON_UTF8_TEXT.to_owned())?
+                .to_owned();
+            Ok(json!({
+                "route": "computer",
+                "operation": match operation {
+                    local_copy::Operation::Copy => "copy",
+                    local_copy::Operation::Move => "move",
+                },
+                "sources": sources,
+                "target": target,
+            }))
+        }
+        commander::Route::Upload { moving, steps } => commander_steps_json("upload", moving, steps),
+        commander::Route::Download { moving, steps } => {
+            commander_steps_json("download", moving, steps)
+        }
+        commander::Route::Relay { moving, steps } => commander_steps_json("relay", moving, steps),
+        commander::Route::OnHost {
+            moving,
+            sources,
+            target,
+        } => {
+            let mut out = Vec::with_capacity(sources.len());
+            for source in sources {
+                out.push(
+                    std::str::from_utf8(&source)
+                        .map_err(|_| NON_UTF8_TEXT.to_owned())?
+                        .to_owned(),
+                );
+            }
+            let target = std::str::from_utf8(&target)
+                .map_err(|_| NON_UTF8_TEXT.to_owned())?
+                .to_owned();
+            Ok(json!({
+                "route": "host",
+                "moving": moving,
+                "sources": out,
+                "target": target,
+            }))
+        }
+    }
+}
+
+fn commander_steps_json(
+    route: &str,
+    moving: bool,
+    steps: Vec<commander::Step>,
+) -> Result<serde_json::Value, String> {
+    let mut out = Vec::with_capacity(steps.len());
+    for step in steps {
+        let source = std::str::from_utf8(&step.source)
+            .map_err(|_| NON_UTF8_TEXT.to_owned())?
+            .to_owned();
+        let target = std::str::from_utf8(&step.target)
+            .map_err(|_| NON_UTF8_TEXT.to_owned())?
+            .to_owned();
+        out.push(json!({ "source": source, "target": target, "isDir": step.is_dir }));
+    }
+    Ok(json!({ "route": route, "moving": moving, "steps": out }))
 }

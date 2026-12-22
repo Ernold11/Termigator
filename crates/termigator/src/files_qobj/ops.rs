@@ -11,12 +11,50 @@ use cxx_qt_lib::QString;
 use serde_json::{Value as J, json};
 use termigator_core::config::doc::Value;
 use termigator_core::remote::listing::{
-    RemoteEntry, display_name, edit_cache_path, host_key, human_size, mode_bits, remote_join,
+    RemoteEntry, display_name, edit_cache_path, human_size, machine_key, mode_bits, remote_join,
+    remote_parent, view_cache_path,
 };
 use termigator_core::remote::panel::{self, Row, file_fingerprint, local_drop_paths, parse_drag};
 
+use crate::transfers_qobj::{QueueError, RelayRequest, queue_relay};
+
 use super::helpers::{delete_question_text, int_list, qs, set_in, slot, string_list, text_json};
 use super::qobject;
+
+/// The relay item's name: the source path's last segment, else the target's.
+fn remote_name(source: &[u8], target: &[u8]) -> Vec<u8> {
+    let base = |p: &[u8]| {
+        let trimmed = p.strip_suffix(b"/").unwrap_or(p);
+        trimmed
+            .rsplit(|b| *b == b'/')
+            .next()
+            .unwrap_or(trimmed)
+            .to_vec()
+    };
+    let name = base(source);
+    if name.is_empty() { base(target) } else { name }
+}
+
+/// The bookmarks store key: a host's stable key, or `local` for this computer.
+fn bookmark_key(service: &termigator_core::remote::files::FilesService) -> Option<String> {
+    service
+        .host_key()
+        .map(str::to_owned)
+        .or_else(|| service.is_local().then(|| "local".to_owned()))
+}
+
+/// The folder of a target path on the destination host, with a trailing `/` (the upload form
+/// used by `enqueue_steps`).
+fn upload_folder(target: &[u8]) -> Vec<u8> {
+    let mut folder = remote_parent(target);
+    while folder.len() > 1 && folder.ends_with(b"/") {
+        folder.pop();
+    }
+    if !folder.ends_with(b"/") {
+        folder.push(b'/');
+    }
+    folder
+}
 
 impl qobject::FilesCore {
     // ---- transfers
@@ -52,6 +90,148 @@ impl qobject::FilesCore {
             })
         });
         self.as_mut().apply(fx);
+    }
+
+    pub(super) fn queue_steps(
+        mut self: Pin<&mut Self>,
+        upload: bool,
+        steps_json: &QString,
+        moving: bool,
+    ) {
+        let text = steps_json.to_string();
+        let parsed =
+            crate::qml_json::logged("queue_steps", &text, serde_json::from_str::<J>(&text));
+        let steps: Vec<termigator_core::remote::commander::Step> = parsed
+            .as_ref()
+            .and_then(J::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let source = item.get("source")?.as_str()?.as_bytes().to_vec();
+                        let target = item.get("target")?.as_str()?.as_bytes().to_vec();
+                        let is_dir = item.get("isDir").and_then(J::as_bool).unwrap_or(false);
+                        Some(termigator_core::remote::commander::Step {
+                            source,
+                            target,
+                            is_dir,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.enqueue_steps(upload, &steps, moving, |p| p.is_dir()));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn queue_relay(mut self: Pin<&mut Self>, steps_json: &QString, moving: bool) {
+        let text = steps_json.to_string();
+        let parsed =
+            crate::qml_json::logged("queue_relay", &text, serde_json::from_str::<J>(&text));
+        let steps: Vec<termigator_core::remote::commander::Step> = parsed
+            .as_ref()
+            .and_then(J::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let source = item.get("source")?.as_str()?.as_bytes().to_vec();
+                        let target = item.get("target")?.as_str()?.as_bytes().to_vec();
+                        let is_dir = item.get("isDir").and_then(J::as_bool).unwrap_or(false);
+                        Some(termigator_core::remote::commander::Step {
+                            source,
+                            target,
+                            is_dir,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if steps.is_empty() {
+            return;
+        }
+        let Some(conn_a) = self.service.conn().cloned() else {
+            self.as_mut().warn("Open the other side's host first.");
+            return;
+        };
+        let queue = self.transfers_id.to_string();
+        let owner = self.transfers_owner.to_string();
+        let other_owner = match owner.as_str() {
+            "left" => "right",
+            "right" => "left",
+            _ => "",
+        };
+        let conn_b = if other_owner.is_empty() {
+            None
+        } else {
+            self.with_state(|app| {
+                app.commander_conns
+                    .get(&(queue.clone(), other_owner.to_owned()))
+                    .map(|(_, conn)| conn.clone())
+            })
+        };
+        let Some(conn_b) = conn_b else {
+            self.as_mut().warn("Open the other side's host first.");
+            return;
+        };
+        // The steps carry the host keys the user saw; a side that changed host since (or a
+        // registry entry that missed an update) must not send to or delete from another host.
+        let planned = |field: &str| {
+            parsed
+                .as_ref()
+                .and_then(J::as_array)
+                .and_then(|a| a.first())
+                .and_then(|s| s.get(field))
+                .and_then(J::as_str)
+                .map(str::to_owned)
+        };
+        if planned("fromKey") != Some(machine_key(&conn_a))
+            || planned("toKey") != Some(machine_key(&conn_b))
+        {
+            self.as_mut()
+                .warn("A side changed its host. Look at both sides and try again.");
+            return;
+        }
+        let label_a = {
+            let l = self.host_label();
+            if l.is_empty() {
+                termigator_core::hosttree::entry_label(&conn_a)
+            } else {
+                l
+            }
+        };
+        let label_b = termigator_core::hosttree::entry_label(&conn_b);
+        let app = self.deps.handle("FilesCore").clone();
+        for step in steps {
+            let name = remote_name(&step.source, &step.target);
+            let folder = upload_folder(&step.target);
+            let result = queue_relay(
+                RelayRequest {
+                    queue: &queue,
+                    label_a: &label_a,
+                    label_b: &label_b,
+                    conn_a: &conn_a,
+                    conn_b: &conn_b,
+                    source: step.source,
+                    target_folder: folder,
+                    name,
+                    is_dir: step.is_dir,
+                    moving,
+                    owner: &owner,
+                },
+                &app,
+            );
+            if let Err(err) = result {
+                match err {
+                    QueueError::Status(t) => self.as_mut().say(&t),
+                    QueueError::Warn(t) => self.as_mut().warn(&t),
+                }
+                return;
+            }
+        }
     }
 
     pub(super) fn upload_clashes(&self, paths_json: &QString, target_row: i32) -> QString {
@@ -106,7 +286,7 @@ impl qobject::FilesCore {
         qs(&if refs.is_empty() {
             String::new()
         } else {
-            delete_question_text(&refs)
+            delete_question_text(&refs, self.service.is_local())
         })
     }
 
@@ -116,6 +296,41 @@ impl qobject::FilesCore {
             .as_mut()
             .rust_mut()
             .with_service(|svc, ctx| svc.delete_rows(ctx, &rows));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn copy_on_host(
+        mut self: Pin<&mut Self>,
+        moving: bool,
+        sources_json: &QString,
+        target: &QString,
+    ) {
+        let text = sources_json.to_string();
+        let parsed = crate::qml_json::logged(
+            "copy_on_host",
+            &text,
+            serde_json::from_str::<Vec<String>>(&text),
+        );
+        let sources: Vec<Vec<u8>> = parsed
+            .unwrap_or_default()
+            .into_iter()
+            .map(String::into_bytes)
+            .collect();
+        let target = target.to_string().into_bytes();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.host_transfer(ctx, moving, sources, target));
+        self.as_mut().apply(fx);
+    }
+
+    pub(super) fn copy_on_host_as(mut self: Pin<&mut Self>, source: &QString, target: &QString) {
+        let source = source.to_string().into_bytes();
+        let target = target.to_string().into_bytes();
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, ctx| svc.host_copy_as(ctx, source, target));
         self.as_mut().apply(fx);
     }
 
@@ -157,20 +372,28 @@ impl qobject::FilesCore {
     // ---- bookmarks
 
     pub(super) fn bookmark_state(&self) -> QString {
-        let Some(key) = self.service.host_key() else {
+        let Some(key) = bookmark_key(&self.service) else {
             return text_json(&json!({"marks": [], "canAdd": false, "canRemove": false}));
         };
-        let marks = self.with_store(|s| panel::bookmarks(s, key));
+        let marks = self.with_store(|s| panel::bookmarks(s, &key));
         let cwd = self.service.cwd();
         text_json(&json!({
-            "marks": marks.iter().map(|m| display_name(m)).collect::<Vec<_>>(),
+            // Local marks as this computer writes paths (`C:\dev` on Windows), like `cwd`.
+            "marks": marks
+                .iter()
+                .map(|m| if self.service.is_local() {
+                    termigator_core::remote::local_list::shown_path(m)
+                } else {
+                    display_name(m)
+                })
+                .collect::<Vec<_>>(),
             "canAdd": !cwd.is_empty() && !marks.iter().any(|m| m == cwd),
             "canRemove": marks.iter().any(|m| m == cwd),
         }))
     }
 
     pub(super) fn add_bookmark(mut self: Pin<&mut Self>) {
-        let Some(key) = self.service.host_key().map(str::to_owned) else {
+        let Some(key) = bookmark_key(&self.service) else {
             return;
         };
         let cwd = self.service.cwd().to_vec();
@@ -180,7 +403,7 @@ impl qobject::FilesCore {
     }
 
     pub(super) fn remove_bookmark(mut self: Pin<&mut Self>) {
-        let Some(key) = self.service.host_key().map(str::to_owned) else {
+        let Some(key) = bookmark_key(&self.service) else {
             return;
         };
         let cwd = self.service.cwd().to_vec();
@@ -235,6 +458,37 @@ impl qobject::FilesCore {
     }
 
     // ---- edit in place
+
+    pub(super) fn view_entry(mut self: Pin<&mut Self>, row: i32) {
+        let Some(e) = usize::try_from(row)
+            .ok()
+            .and_then(|r| self.service.entry_at(r))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(conn) = self.service.conn().cloned() else {
+            return;
+        };
+        if e.is_dir {
+            return;
+        }
+        let remote = remote_join(self.service.cwd(), &e.name);
+        let local = view_cache_path(&conn, &remote, None);
+        // Only when missing: on Windows each call runs icacls on the GUI thread.
+        if let Some(dir) = local.parent()
+            && !dir.is_dir()
+            && let Err(err) = termigator_core::platform::private_dir_create(dir, true)
+        {
+            self.say(&format!("Could not create {}: {err}", dir.display()));
+            return;
+        }
+        let fx = self
+            .as_mut()
+            .rust_mut()
+            .with_service(|svc, _| svc.view_entry(row, local));
+        self.as_mut().apply(fx);
+    }
 
     pub(super) fn edit_entry(mut self: Pin<&mut Self>, row: i32) {
         let Some(e) = usize::try_from(row)
@@ -436,7 +690,7 @@ impl qobject::FilesCore {
         let Some(conn) = self.service.conn().cloned() else {
             return false;
         };
-        let host = host_key(&conn);
+        let host = machine_key(&conn);
         let fx = self
             .as_mut()
             .rust_mut()
@@ -480,6 +734,7 @@ impl qobject::FilesCore {
         match self.service.binding() {
             Some(b) => text_json(&json!({
                 "conn": b.conn.to_json(),
+                "machine": machine_key(&b.conn),
                 "label": self.host_label(),
                 "cwd": display_name(self.service.cwd()),
             })),
@@ -506,6 +761,7 @@ impl qobject::FilesCore {
         }
         // A shell start parked at the gate (Stage 2.1g, U4): the same — withdrawn,
         // and its env (with the secrets) wiped.
-        self.abandon_gated_user_shell();
+        self.as_mut().abandon_gated_user_shell();
+        self.as_mut().rust_mut().footer_hold = None;
     }
 }

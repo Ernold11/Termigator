@@ -201,6 +201,8 @@ Item {
             expect(web.distroColor === "#E95420" && web.subtitle === "admin@10.0.0.5", "distro row " + web.distroColor + " " + web.subtitle);
             // The environment's bar and the tooltip line; desk has none.
             expect(web.environment === "production" && findByName("envMark", web).visible && web.tooltip.indexOf("Label: Production") >= 0, "environment row " + web.environment);
+            const wm = menuAt(rowOf("web"));
+            expect(wm.indexOf("|Open files (SFTP)|Open in Commander|Upload file to host…|Download file from host…|") > 0, "ssh host menu " + wm);
             expect(panel.list.itemAtIndex(rowOf("desk")).environment === "", "desk environment");
             // A folder's environment goes to everything inside without its own.
             const db0 = JSON.parse(panel.hosts.openJson("connection", 1));
@@ -236,6 +238,7 @@ Item {
             shell.openInner = null;
             shell.newLocalShell = null;
             shell.openFilesTab = null;
+            shell.openCommanderTab = null;
             shell.openEditor = null;
             shell.openBulkEdit = null;
             panel.setCurrent(rowOf("desk"), true);
@@ -309,12 +312,13 @@ Item {
             shell.openConnection = json => check.opened.push(JSON.parse(json).label);
             shell.openInner = (cmd, title, mode, env) => check.inner.push(title + "|" + mode);
             shell.newLocalShell = path => check.shells.push(path);
-            shell.openEditor = (kind, json, group, done) => {
+            shell.openEditor = (kind, json, group, done, stored) => {
                 check.editor = {
                     "kind": kind,
                     "json": json,
                     "group": group,
-                    "done": done
+                    "done": done,
+                    "stored": stored
                 };
             };
             // "Edit N entries…" hands the count and the folders to the dialog's hook.
@@ -605,6 +609,8 @@ Item {
                 "user": "u"
             });
             panel.saveQuestion.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+            // The saved entry goes along as it is: its encrypted password opens only as that one.
+            expect(editor !== null && JSON.parse(editor.stored).host !== "10.0.0.70" && JSON.parse(editor.stored).label === "desk", "stored entry " + (editor && editor.stored));
             panel.saveQuestion.close();
             const m = editor ? JSON.parse(editor.json) : null;
             expect(m !== null && editor.kind === "rdp" && m.label === "desk" && m.host === "10.0.0.70" && m.group === "infra", "update " + JSON.stringify(editor));

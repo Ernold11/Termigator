@@ -98,6 +98,11 @@ pub fn tab_start(
         .and_then(J::as_str)
         .unwrap_or_default()
         .to_owned();
+    let cwd = req
+        .get("cwd")
+        .and_then(J::as_str)
+        .filter(|s| !s.is_empty())
+        .map_or(home, PathBuf::from);
     // A host the folder-tracking start already failed on in this run starts plainly.
     let plain_inner = without_tracking(&inner);
     let run = match &plain_inner {
@@ -109,7 +114,7 @@ pub fn tab_start(
         extra_env,
         term: Some(term),
         size,
-        cwd: home,
+        cwd,
     };
     TabStart {
         spec,

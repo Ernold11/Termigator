@@ -1,7 +1,8 @@
 import QtQuick
 
 // Offscreen check (tests/setup_smoke.rs) of the setup window, one --setup-run=<name> per start:
-//   quit     first start: open, the update check waits; the application quits without an answer
+//   quit     first start: open, the update check waits, only found programs can be ticked; the
+//            application quits without an answer
 //   skip     the next start: open again; updates unticked, then closed
 //   menu     done: opens only from the menu; the ssh config ticked, the look and habits clicked, Finish
 //   hint     first start: choosing the colors does not change the window's height
@@ -20,10 +21,15 @@ Item {
             throw new Error(what);
     }
 
+    // The control named `name` in the setup window.
+    function control(name) {
+        const find = item => item.objectName === name ? item : [...item.children].reduce((hit, c) => hit || find(c), null);
+        return find(win.contentItem);
+    }
+
     // Clicks the control named `name` in the setup window.
     function click(name) {
-        const find = item => item.objectName === name ? item : [...item.children].reduce((hit, c) => hit || find(c), null);
-        const control = find(win.contentItem);
+        const control = check.control(name);
         expect(control && control.visible, "no " + name);
         control.click();
         expect(control.checked, name + " not chosen");
@@ -40,6 +46,10 @@ Item {
                 // Only names and places: nothing is read before Finish.
                 expect(win.sources.some(s => s.id === "ssh_config") && win.sources.every(s => s.count === undefined), "sources " + JSON.stringify(win.sources));
                 expect(win.picked.length === 0, "an import is ticked by default");
+                // Only a program found here can be ticked; the test home has an ssh config.
+                expect(win.sources.find(s => s.id === "ssh_config").found === true, "ssh config not found");
+                for (const s of win.sources)
+                    expect(typeof s.found === "boolean" && control("source-" + s.id).enabled === s.found, "box of " + s.id + " " + JSON.stringify(s));
             },
             skip: () => {
                 expect(win && win.visible && win.firstRun, "not open again after quitting");

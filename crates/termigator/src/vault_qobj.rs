@@ -93,6 +93,22 @@ pub mod qobject {
         #[qinvokable]
         fn is_sealed(self: &VaultBackend, password: &QString) -> bool;
 
+        /// Before an editor stores `entry_json` in place of `stored_json` ("" = a new entry):
+        /// `{state: "ready"|"ask"|"locked"|"error", text, data}`. `ask`: a new plain-text password
+        /// needs the user's consent; `locked` / `error`: the saved password has to follow a changed
+        /// target and cannot yet / at all (`text`); `data` is the JSON to store.
+        #[qinvokable]
+        fn check_entry(self: &VaultBackend, stored_json: &QString, entry_json: &QString)
+        -> QString;
+
+        /// The same for the Credentials dialog, before `apply_credentials`.
+        #[qinvokable]
+        fn check_credentials(
+            self: &VaultBackend,
+            creds_json: &QString,
+            renames_json: &QString,
+        ) -> QString;
+
         /// How many entries use the credential `name`.
         #[qinvokable]
         fn credential_usage(self: &VaultBackend, name: &QString) -> i32;
@@ -310,6 +326,28 @@ impl qobject::VaultBackend {
         vault::is_sealed(&Value::Str(password.to_string()))
     }
 
+    fn check_entry(&self, stored_json: &QString, entry_json: &QString) -> QString {
+        let stored =
+            (!stored_json.is_empty()).then(|| Value::from_json(&parse("check_entry", stored_json)));
+        let mut entry = Value::from_json(&parse("check_entry", entry_json));
+        let key = vault::session_key();
+        let check = self.with_state(|app| {
+            vault_config::check_entry(&app.cfg, stored.as_ref(), &mut entry, key.as_ref())
+        });
+        check_json(check, &entry)
+    }
+
+    fn check_credentials(&self, creds_json: &QString, renames_json: &QString) -> QString {
+        let mut creds =
+            normalize_credentials(&Value::from_json(&parse("check_credentials", creds_json)));
+        let renames = vault_config::credentials_renames(parse("check_credentials", renames_json));
+        let key = vault::session_key();
+        let check = self.with_state(|app| {
+            vault_config::check_credentials(&app.cfg, &renames, &mut creds, key.as_ref())
+        });
+        check_json(check, &Value::Seq(creds))
+    }
+
     fn credential_usage(&self, name: &QString) -> i32 {
         let name = name.to_string();
         let n =
@@ -385,6 +423,18 @@ impl qobject::VaultBackend {
         };
         qs(&out.to_string())
     }
+}
+
+/// `{state, text, data}` of a [`vault_config::PasswordCheck`]; `data` is `value` as JSON text (the
+/// key order and numbers of an entry do not pass through QML objects).
+fn check_json(check: vault_config::PasswordCheck, value: &Value) -> QString {
+    let (state, text) = match check {
+        vault_config::PasswordCheck::Ready => ("ready", String::new()),
+        vault_config::PasswordCheck::Ask => ("ask", String::new()),
+        vault_config::PasswordCheck::Locked(text) => ("locked", text),
+        vault_config::PasswordCheck::Failed(text) => ("error", text),
+    };
+    qs(&json!({"state": state, "text": text, "data": value.to_json().to_string()}).to_string())
 }
 
 /// `{state: "none"|"env"|"locked"|"error", env, warning}` of a [`vault_config::PasswordEnv`].

@@ -5,12 +5,12 @@ platforms only check for a newer release and point to the release page (the pack
 
 ## How it works
 
-1. **Check.** Once a day at startup and while running (`window.check_updates`, on by default), or at once
+1. **Check.** At startup and every three hours while running (`window.check_updates`, on by default), or at once
    with **Help → Check for Updates**, the app asks `https://api.github.com/repos/Ernold11/Termigator/releases/latest`
    over HTTPS. Drafts and pre-releases are never "latest". A newer version (plain `x.y.z` numbers compared
    numerically) shows the banner; the update window shows the current and the new version and the release
    notes (the release text, i.e. its CHANGELOG section) with **Update Now**, **Remind Me Later** (until the
-   next start or the next daily check) and **Skip This Version** (`update-check.json` in the config folder).
+   next start or the next check) and **Skip This Version** (`update-check.json` in the config folder).
 2. **Download.** **Update Now** appears only when the app was installed by the installer (`unins000.exe`
    next to `bin\`) and the release has both `termigator-<version>-setup.exe` and
    `termigator-<version>-setup.exe.minisig`. Both are downloaded with Qt's network stack from

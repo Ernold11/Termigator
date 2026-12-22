@@ -30,15 +30,19 @@
 //! - `local` is a `PathBuf`, `remote` and `label` are bytes (ADR-12), `argv` elements are bytes.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::json;
 
+use crate::config::doc::Value;
 use crate::config::model::strip_space;
 use crate::proc::transfer::Event;
-use crate::remote::listing::{Argv, display_name};
+use crate::remote::files::LOCAL_IGNORES_CASE;
+use crate::remote::host_move::MoveSource;
+use crate::remote::listing::{Argv, display_name, is_windows, machine_key};
+use crate::remote::local_copy;
 use crate::vault::Secret;
 
 pub const DEFAULT_PARALLEL: usize = 2;
@@ -102,6 +106,16 @@ pub struct Progress {
     pub eta: String,
 }
 
+/// The second leg and folder of a host-to-host transfer through this computer (Commander C4.2):
+/// [`TransferJob`] itself is the download from the source host into `dir`; `upload` sends the
+/// downloaded copy from `dir` to the target host. The folder is created when the job starts and
+/// removed however the job ends.
+#[derive(Clone)]
+pub struct RelayPlan {
+    pub upload: TransferJob,
+    pub dir: PathBuf,
+}
+
 /// One upload or download. `argv`/`env` are ready to spawn; `env` may carry a decrypted password
 /// for sshpass (in memory only, never shown by `Debug`).
 #[derive(Clone)]
@@ -117,6 +131,22 @@ pub struct TransferJob {
     pub state: JobState,
     pub progress: Option<Progress>,
     pub error: String,
+    /// Copy or move on this computer instead of a command: no host, `argv`, `env` nor gate.
+    pub on_computer: Option<local_copy::Job>,
+    /// A move between this computer and a host: the original to check and delete after the
+    /// copy (`host_move`). Never carried over by [`retried`] / [`resumed`] (rule 5).
+    pub moving: Option<MoveSource>,
+    /// Host-to-host transfer through this computer: the upload to the target host and the
+    /// private relay folder (the download itself is this job). `None` for every other job.
+    pub relay: Option<Box<RelayPlan>>,
+    /// A download whose target did not exist when it started: what an interruption left there is
+    /// this job's own part, so [`resumable`] may offer to continue it.
+    pub fresh: bool,
+    /// What the job writes ([`host_target`] / [`local_target`]), for
+    /// [`TransferQueue::refuse_taken`]; empty = not known.
+    pub writes: Vec<Vec<u8>>,
+    /// Said next to the final state (e.g. why a move kept its original).
+    pub note: String,
     /// Opaque tag set by the caller (e.g. the panel's target generation), so a finished upload
     /// only refreshes the listing it belongs to.
     pub tag: u64,
@@ -142,13 +172,51 @@ impl TransferJob {
             state: JobState::Queued,
             progress: None,
             error: String::new(),
+            on_computer: None,
+            moving: None,
+            relay: None,
+            fresh: false,
+            writes: Vec::new(),
+            note: String::new(),
             tag: 0,
+        }
+    }
+
+    /// A copy or move on this computer. `upload`, so an interrupted one offers Retry.
+    pub fn on_computer(job: local_copy::Job) -> Self {
+        let label = match job.sources.as_slice() {
+            [one] => one.file_name().unwrap_or_default().to_string_lossy().into(),
+            many => format!("{} items", many.len()),
+        };
+        let from = match job.sources.as_slice() {
+            [one] => one.clone(),
+            many => many
+                .first()
+                .and_then(|s| s.parent())
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+        };
+        let to = job.target.to_string_lossy().into_owned().into_bytes();
+        let writes = job
+            .sources
+            .iter()
+            .filter_map(|s| job.rename.as_deref().or(s.file_name()))
+            .map(|name| local_target(&job.target.join(name)))
+            .collect();
+        Self {
+            writes,
+            on_computer: Some(job),
+            ..Self::new(true, from, to, label.into_bytes(), Vec::new(), Vec::new())
         }
     }
 
     /// The arrow shown next to the job.
     pub fn direction(&self) -> &'static str {
-        if self.upload { "↑" } else { "↓" }
+        match (&self.on_computer, self.upload) {
+            (Some(_), _) => "→",
+            (None, true) => "↑",
+            (None, false) => "↓",
+        }
     }
 }
 
@@ -162,8 +230,43 @@ impl fmt::Debug for TransferJob {
             .field("state", &self.state)
             .field("progress", &self.progress)
             .field("error", &self.error)
+            .field("relay", &self.relay.is_some())
             .field("env", &format_args!("<{} vars redacted>", self.env.len()))
             .finish_non_exhaustive()
+    }
+}
+
+/// The [`TransferJob::writes`] key of `path` on the host of `conn`.
+pub fn host_target(conn: &Value, path: &[u8]) -> Vec<u8> {
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    let path = if is_windows(conn) {
+        display_name(path).to_lowercase().into_bytes()
+    } else {
+        path.to_vec()
+    };
+    [machine_key(conn).as_bytes(), b"\n", &path].concat()
+}
+
+/// The [`TransferJob::writes`] key of `path` on this computer.
+pub fn local_target(path: &Path) -> Vec<u8> {
+    let path = path.to_string_lossy();
+    let path = if LOCAL_IGNORES_CASE {
+        path.to_lowercase()
+    } else {
+        path.into_owned()
+    };
+    format!("\n{path}").into_bytes()
+}
+
+/// Where a download of `remote` to `local` really writes: scp puts it into an existing folder.
+/// Ask before the copy starts (afterwards a new folder would look like an existing one).
+pub fn written_path(local: &Path, remote: &[u8]) -> PathBuf {
+    let name = remote.strip_suffix(b"/").unwrap_or(remote);
+    let name = name.rsplit(|b| *b == b'/').next().unwrap_or(name);
+    if local.is_dir() {
+        local.join(crate::platform::os_str_from_bytes(name))
+    } else {
+        local.to_path_buf()
     }
 }
 
@@ -212,14 +315,16 @@ pub fn state_text(job: &TransferJob) -> String {
             Some(p) if !p.eta.is_empty() && p.eta != "--:--" => format!("{} · {}", p.size, p.eta),
             Some(p) => p.size.clone(),
         },
+        JobState::Done if !job.note.is_empty() => format!("done — {}", job.note),
         JobState::Done => "done".to_owned(),
+        JobState::Cancelled if !job.note.is_empty() => format!("cancelled — {}", job.note),
         JobState::Cancelled => "cancelled".to_owned(),
         JobState::Failed => format!("failed: {}", job.error),
     }
 }
 
 /// The JSON QML shows and `jobFinished` reports.
-pub fn job_json(job: &TransferJob, purpose: &str) -> String {
+pub fn job_json(job: &TransferJob, purpose: &str, owner: &str) -> String {
     let percent = match (&job.progress, job.state) {
         (_, JobState::Done) => 100,
         (Some(Progress { percent, .. }), _) => i32::from(*percent),
@@ -234,6 +339,10 @@ pub fn job_json(job: &TransferJob, purpose: &str) -> String {
     json!({
         "id": job.id,
         "upload": job.upload,
+        "onComputer": job.on_computer.as_ref().map(|j| match j.operation {
+            local_copy::Operation::Copy => "copy",
+            local_copy::Operation::Move => "move",
+        }),
         "label": format!("{} {}", job.direction(), label),
         "plainLabel": label,
         "tooltip": format!(
@@ -248,7 +357,12 @@ pub fn job_json(job: &TransferJob, purpose: &str) -> String {
         "speed": speed.unwrap_or_default(),
         "stateText": state_text(job),
         "error": job.error,
+        "note": job.note,
+        "moving": job.moving.is_some(),
+        "relay": job.relay.is_some(),
+        "resumable": resumable(job),
         "purpose": purpose,
+        "owner": owner,
     })
     .to_string()
 }
@@ -300,6 +414,10 @@ pub fn title_text(active: i32) -> String {
 /// process was started.
 pub const CLOSING_TEXT: &str = "The application is closing.";
 
+/// Why [`TransferQueue::refuse_taken`] failed a job.
+pub const TAKEN_TEXT: &str = "Not started: another unfinished transfer writes to the same place. \
+     Retry, once that one ends, replaces its file.";
+
 /// The close question of a tab with `active` transfers running, else "".
 pub fn close_question(active: i32) -> String {
     if active > 0 {
@@ -345,27 +463,77 @@ pub enum CancelStep {
 pub fn resumed(job: &TransferJob) -> TransferJob {
     let mut label = job.label.clone();
     label.extend_from_slice(" (resume)".as_bytes());
-    TransferJob::new(
+    let mut out = TransferJob::new(
         false,
         job.local.clone(),
         job.remote.clone(),
         label,
         Vec::new(),
         job.env.clone(),
-    )
+    );
+    out.fresh = job.fresh; // the part it continues is still the transfer's own
+    out.writes = job.writes.clone();
+    out
 }
 
-/// A new job that retries an interrupted upload: the same command, label and
-/// environment as the job it replaces.
+/// Whether an interrupted job offers Resume (sftp `reget`): downloads only, never a relay job
+/// (a relay downloads into a temporary folder and uploads again, so there is nothing to resume),
+/// and only into a target that was not there before: `reget` takes any older file for a part of
+/// the new one and corrupts it. Everything else offers Retry.
+pub fn resumable(job: &TransferJob) -> bool {
+    !job.upload && job.relay.is_none() && job.fresh
+}
+
+/// A new job that retries an interrupted transfer: the same command, label and
+/// environment as the job it replaces. A relay retry stays a relay, as a COPY (rule 5) in the
+/// same relay folder.
 pub fn retried(job: &TransferJob) -> TransferJob {
-    TransferJob::new(
-        true,
+    if let Some(copy) = &job.on_computer {
+        let mut copy = copy.clone();
+        if copy.operation == local_copy::Operation::Move {
+            // Those already moved are gone here; with none left the job says so.
+            let left: Vec<_> = copy
+                .sources
+                .iter()
+                .filter(|s| s.symlink_metadata().is_ok())
+                .cloned()
+                .collect();
+            if !left.is_empty() {
+                copy.sources = left;
+            }
+        }
+        return TransferJob::on_computer(copy);
+    }
+    if let Some(relay) = &job.relay {
+        // The same folder: the ended job removed it, and `relay::prepare` refuses one still there.
+        let fresh = |j: &TransferJob| {
+            TransferJob::new(
+                j.upload,
+                j.local.clone(),
+                j.remote.clone(),
+                j.label.clone(),
+                j.argv.clone(),
+                j.env.clone(),
+            )
+        };
+        let mut out = fresh(job); // no `moving`: a retried move is a copy (host_move rule 5)
+        out.writes = job.writes.clone();
+        out.relay = Some(Box::new(RelayPlan {
+            upload: fresh(&relay.upload),
+            dir: relay.dir.clone(),
+        }));
+        return out;
+    }
+    let mut out = TransferJob::new(
+        job.upload,
         job.local.clone(),
         job.remote.clone(),
         job.label.clone(),
         job.argv.clone(),
         job.env.clone(),
-    )
+    );
+    out.writes = job.writes.clone();
+    out
 }
 
 /// Job list and the "what to start next" policy (FIFO, at most `parallel` running).
@@ -407,6 +575,25 @@ impl TransferQueue {
         job.id = id;
         self.jobs.push(job);
         id
+    }
+
+    /// Fails the queued job `id` when an earlier unfinished job writes to the same place: that one's
+    /// file was not there yet when the user was asked about existing names, so this one would
+    /// replace it silently. A copy on this computer checks by itself (`local_copy`).
+    pub fn refuse_taken(&mut self, id: u64) -> bool {
+        let taken = self.get(id).is_some_and(|job| {
+            job.on_computer.is_none()
+                && self
+                    .jobs
+                    .iter()
+                    .filter(|j| j.id < id && !j.state.finished())
+                    .any(|j| j.writes.iter().any(|w| job.writes.contains(w)))
+        });
+        if taken && let Some(job) = self.get_mut(id) {
+            job.state = JobState::Failed;
+            job.error = TAKEN_TEXT.to_owned();
+        }
+        taken
     }
 
     pub fn get(&self, id: u64) -> Option<&TransferJob> {
@@ -477,6 +664,11 @@ impl TransferQueue {
     pub fn take_to_start(&mut self, id: u64) -> Option<TransferJob> {
         let job = self.get_mut(id).filter(|j| j.state == JobState::Queued)?;
         job.state = JobState::Running;
+        if !job.upload && job.relay.is_none() {
+            job.fresh |= written_path(&job.local, &job.remote)
+                .symlink_metadata()
+                .is_err();
+        }
         Some(job.clone())
     }
 
@@ -504,6 +696,13 @@ impl TransferQueue {
                     rate: speed.clone(),
                     eta: eta.clone(),
                 });
+                Applied::Updated
+            }
+            Event::Note { message } => {
+                let Some(job) = self.get_mut(id).filter(|j| !j.state.finished()) else {
+                    return Applied::Ignored;
+                };
+                job.note = message.clone();
                 Applied::Updated
             }
             Event::Done => self.finalize(id, JobState::Done),

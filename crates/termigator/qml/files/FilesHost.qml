@@ -5,12 +5,15 @@ import Termigator
 // The Files side of the window. ShellWindow instantiates one; it sets the
 // shell's hooks:
 //   shell.openFilesTab(entryJson)          a Files tab for an entry (files_only entries, "Open files")
+//   shell.openCommanderTab(entryJson?)     a Commander tab (two columns, one transfer queue); with
+//                                          an entry the right side starts at that SSH host
 //   shell.scpTransfer(entryJson, upload)   the host menu's one-shot scp (runs in a terminal tab)
 // and keeps `shell.activeTransfers` (the close question counts them).
 //
 //   viewComponent        the content of a Files tab (a FilesPanel for `tab.session`)
 //   newSession(key)      a FilesSession for the side panel
 //   ensureSession(tab)   the tab's FilesSession, made on first use and kept in `tab.session`
+//   ensureCommanderSession(tab)  the tab's CommanderSession, made on first use
 //   reportTransfers      FilesSession tells how many of its transfers are active
 //   runScp(...)          the end of the host menu's flow, once the paths are known
 Item {
@@ -28,6 +31,9 @@ Item {
         })
     // Where a one-shot scp is asked for: the file, then the remote path.
     property string scpEntry: ""
+    // The host a Commander tab being opened should start on the right (consumed by its session).
+    property string pendingCommanderEntry: ""
+    property string pendingCommanderLabel: ""
 
     visible: false
 
@@ -99,6 +105,55 @@ Item {
         return tab;
     }
 
+    // A Commander card: two columns (this computer / a host) with one shared transfer queue.
+    // Its sides' FilesCores live in the view; the session keeps the queue and stops them.
+    function ensureCommanderSession(tab) {
+        let s = byTab[tab.tabId];
+        if (!s) {
+            serial.n += 1;
+            s = commanderSessionComponent.createObject(host, {
+                "host": host,
+                "key": "commander" + serial.n,
+                "openEntry": pendingCommanderEntry,
+                "openLabel": pendingCommanderLabel
+            });
+            pendingCommanderEntry = "";
+            pendingCommanderLabel = "";
+            byTab[tab.tabId] = s;
+            tab.session = s;
+        }
+        return s;
+    }
+
+    // A Commander card; with `entryJson` (an SSH host, "Open in Commander") the right side starts
+    // at that host and the left one at the last local folder, as for a plain card.
+    function openCommanderTab(entryJson) {
+        if (!shell.commanderOn)
+            return null;
+        const area = shell.panesArea;
+        if (!area)
+            return null;
+        const hasEntry = typeof entryJson === "string" && entryJson !== "" && helper.isSsh(entryJson);
+        pendingCommanderEntry = hasEntry ? entryJson : "";
+        pendingCommanderLabel = hasEntry ? helper.entryLabel(entryJson) : "";
+        const tab = area.addTab({
+            "title": "Commander",
+            "embedded": false,
+            "content": commanderViewComponent,
+            "toolTip": qsTr("Commander — two file columns with one transfer queue")
+        });
+        const session = ensureCommanderSession(tab);
+        tab.closeQuestion = () => session.transfers.question();
+        shell.ownSidebar(tab, false); // the two columns get the whole width
+        tab.closing.connect(() => {
+            shell.dropSidebar(tab);
+            session.shutdown();
+            delete byTab[tab.tabId];
+            session.destroy();
+        });
+        return tab;
+    }
+
     // ---- the host menu's one-shot scp (scp transfer from a list item)
 
     function scpTransfer(entryJson, upload) {
@@ -160,7 +215,21 @@ Item {
 
     Component.onCompleted: {
         shell.openFilesTab = json => host.openTab(json);
+        shell.openCommanderTab = json => host.openCommanderTab(json);
+        shell.commanderQuestion = commanderBox;
         shell.scpTransfer = (json, upload) => host.scpTransfer(json, upload);
+        shell.shellActions.handle("file.new_commander_tab", () => {
+            if (host.shell.commanderOn)
+                host.openCommanderTab();
+            else
+                commanderBox.open();
+        });
+        // While off, the menu entry says what it is before asking.
+        const act = shell.shellActions.actions["file.new_commander_tab"];
+        const label = act.text;
+        act.text = Qt.binding(() => host.shell.commanderOn ? label : label + qsTr(" (experimental)…"));
+        const tip = act.tip;
+        act.tip = Qt.binding(() => host.shell.commanderOn ? tip : qsTr("Commander: two file columns with one shared transfer queue. Experimental, currently off. Click to turn it on…"));
         // Files for the current tab: on only for an SSH tab.
         const conn = () => connOf(shell.panesArea ? shell.panesArea.activeTab : null);
         shell.shellActions.handle("session.files", () => {
@@ -173,6 +242,24 @@ Item {
 
     FilesHelper {
         id: helper
+    }
+
+    MessageBox {
+        id: commanderBox
+
+        title: qsTr("Commander")
+        text: qsTr("The Commander is experimental. Turn it on and open a Commander tab?")
+        informativeText: qsTr("Two file columns for copying between this computer and hosts. Check the result of important copies and moves. You can turn it off in Settings → Application.")
+        buttons: MessageDialog.Yes | MessageDialog.No
+        yesText: qsTr("Turn On and Open")
+        onButtonClicked: (button, role) => {
+            if (button !== MessageDialog.Yes)
+                return;
+            host.shell.controller.setWindowBool("commander_experimental", true);
+            host.shell.controller.persist();
+            host.shell.commanderOn = true;
+            host.openCommanderTab();
+        }
     }
 
     // The window is closing for good: stop every panel's transfers.
@@ -196,8 +283,9 @@ Item {
         id: filesViewComponent
 
         // The panel is made with its session as an initial property: a binding to it would be
-        // read once before it is set.
-        Item {
+        // read once before it is set. A FocusScope so the pane's focusCurrent() (tab switch,
+        // window activation) reaches the panel's active list.
+        FocusScope {
             id: view
 
             required property var tab
@@ -207,7 +295,8 @@ Item {
                 const p = panelComponent.createObject(view, {
                     "session": s,
                     "files": s.files,
-                    "transfers": s.transfers
+                    "transfers": s.transfers,
+                    "focus": true
                 });
                 p.anchors.fill = view;
             }
@@ -218,6 +307,39 @@ Item {
         id: panelComponent
 
         FilesPanel {}
+    }
+
+    Component {
+        id: commanderSessionComponent
+
+        CommanderSession {}
+    }
+
+    Component {
+        id: commanderViewComponent
+
+        // Made with its session as an initial property, like the Files panel. A FocusScope so the
+        // pane's focusCurrent() (tab switch, window activation) reaches the card's active list.
+        FocusScope {
+            id: commanderView
+
+            required property var tab
+
+            Component.onCompleted: {
+                const s = host.ensureCommanderSession(commanderView.tab);
+                const v = commanderComponent.createObject(commanderView, {
+                    "session": s,
+                    "focus": true
+                });
+                v.anchors.fill = commanderView;
+            }
+        }
+    }
+
+    Component {
+        id: commanderComponent
+
+        CommanderView {}
     }
 
     MessageBox {

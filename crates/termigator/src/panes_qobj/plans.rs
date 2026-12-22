@@ -7,7 +7,7 @@ use termigator_core::config::doc::Value;
 use termigator_core::config::model::{
     PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_SSH, PROTOCOL_VNC, TERMINAL_EMBEDDED,
     TERMINAL_EXTERNAL, connection_protocol, default_terminal_from_cfg, normalize_terminal_mode,
-    section, strip_space, terminal_mode_for_entry, truthy, value_str,
+    strip_space, terminal_mode_for_entry, truthy, value_str,
 };
 use termigator_core::credentials::reveal_with_credential;
 use termigator_core::hosts::build_conn_command;
@@ -20,8 +20,8 @@ use termigator_core::proto::rdp::{
 };
 use termigator_core::proto::serial::serial_access_problem;
 use termigator_core::proto::ssh::{
-    build_ssh_command, parse_quick_ssh_target, ssh_password_env, ssh_session_env,
-    terminal_password_env, which, x11_display_warning,
+    parse_quick_ssh_target, ssh_password_env, ssh_session_env, terminal_password_env, which,
+    x11_display_warning,
 };
 use termigator_core::quick_connect::{QuickMatch, quick_match};
 use termigator_core::shell::quote;
@@ -554,7 +554,8 @@ pub fn quick_plan(cfg: &Value, text: &str) -> Quick {
         ),
         (s("terminal"), s(default_terminal_from_cfg(cfg))),
     ]);
-    match build_ssh_command(&conn, section(cfg, "launch")) {
+    // As for a saved entry, so the shell reports its folder (Preferences → Terminal).
+    match build_conn_command(cfg, &conn) {
         Err(e) => Quick::Error(e),
         Ok(inner) => Quick::Open {
             inner,

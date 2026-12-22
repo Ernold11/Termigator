@@ -11,6 +11,7 @@ QtObject {
     property string title          // termigator_title: the full title (snapshot, restart, duplicate)
     property string text           // the tab bar's text: title cut to 32 characters
     property string inner          // the command (snapshot, restart, duplicate)
+    property string cwd            // working folder of a local shell; "" = home
     property var extraEnv: null    // object of strings for the spawn, or null; never saved
     property var conn: null        // the connection entry (as stored), or null for a plain command
     property bool embedded: true   // an embedded terminal: counted, snapshotted, Duplicate/Reconnect

@@ -46,6 +46,22 @@ fn stop_shell(shell: Arc<Shell>) {
 }
 
 impl qobject::FilesCore {
+    /// Releases the panel's hold on its as-user shell, if it has one.
+    fn release_as_user_hold(mut self: Pin<&mut Self>) {
+        if let Some(shell) = self.as_mut().rust_mut().as_user_held.take() {
+            as_user::release(&shell);
+        }
+    }
+
+    /// Stores a hold just taken with `as_user::acquire`, then releases the previous one:
+    /// moving to the same shell never drops its count to zero.
+    fn hold_as_user_shell(mut self: Pin<&mut Self>, shell: Arc<Shell>) {
+        let old = self.as_mut().rust_mut().as_user_held.replace(shell);
+        if let Some(old) = old {
+            as_user::release(&old);
+        }
+    }
+
     /// `asUser` for the panel's connection: "" without a switch command (or on Windows), else
     /// `{"state", "command", …}` with `state` off / starting / password / ready / failed.
     pub(super) fn as_user_show(mut self: Pin<&mut Self>, state: &str, extra: J) {
@@ -73,9 +89,18 @@ impl qobject::FilesCore {
         if let Some(s) = self.as_mut().rust_mut().as_user_pending.take() {
             stop_shell(s);
         }
-        match self.service.conn().and_then(as_user::active) {
-            Some(s) => self.as_user_show("ready", json!({"user": s.user()})),
-            None => self.as_user_show("off", json!({})),
+        // Acquire before releasing the old hold: a retarget to the same shell never
+        // drops its count to zero.
+        match self.service.conn().and_then(as_user::acquire) {
+            Some(s) => {
+                let user = s.user();
+                self.as_mut().hold_as_user_shell(s);
+                self.as_mut().as_user_show("ready", json!({"user": user}));
+            }
+            None => {
+                self.as_mut().release_as_user_hold();
+                self.as_mut().as_user_show("off", json!({}));
+            }
         }
     }
 
@@ -92,14 +117,15 @@ impl qobject::FilesCore {
 
     /// The shell the panel's commands go through, when it is on. A shell that died turns the
     /// mode off (the frame says so) and the command runs as the login user.
-    pub(super) fn as_user_shell(self: Pin<&mut Self>) -> Option<Arc<Shell>> {
+    pub(super) fn as_user_shell(mut self: Pin<&mut Self>) -> Option<Arc<Shell>> {
         let ready = self.as_user.to_string().contains("\"state\":\"ready\"");
         if !ready {
             return None;
         }
         let shell = self.service.conn().and_then(as_user::active);
         if shell.is_none() {
-            self.as_user_show(
+            self.as_mut().release_as_user_hold();
+            self.as_mut().as_user_show(
                 "failed",
                 json!({"error": "The shell as the other user has ended."}),
             );
@@ -156,12 +182,15 @@ impl qobject::FilesCore {
         let Some(command) = as_user::switch_command(&conn) else {
             return;
         };
-        if let Some(s) = as_user::active(&conn) {
-            self.as_mut()
-                .as_user_show("ready", json!({"user": s.user()}));
+        if let Some(s) = as_user::acquire(&conn) {
+            let user = s.user();
+            self.as_mut().hold_as_user_shell(s);
+            self.as_mut().as_user_show("ready", json!({"user": user}));
             self.navigate_bytes(Vec::new());
             return;
         };
+        // Leaving ready/starting: no hold while the new shell starts.
+        self.as_mut().release_as_user_hold();
         let round = self.as_user_gen + 1;
         // U4: a new start abandons the previous one parked at the gate.
         self.as_mut().abandon_gated_user_shell();
@@ -341,14 +370,19 @@ impl qobject::FilesCore {
             }
             Step::Ready(user) => {
                 self.as_mut().rust_mut().as_user_pending = None;
-                if let Some(conn) = self.service.conn() {
-                    as_user::register(conn, shell);
+                if let Some(conn) = self.service.conn().cloned() {
+                    as_user::register(&conn, shell);
+                    match as_user::acquire(&conn) {
+                        Some(s) => self.as_mut().hold_as_user_shell(s),
+                        None => self.as_mut().release_as_user_hold(),
+                    }
                 }
                 self.as_mut().as_user_show("ready", json!({"user": user}));
                 self.navigate_bytes(Vec::new()); // the new user's home
             }
             Step::Failed(error) => {
                 self.as_mut().rust_mut().as_user_pending = None;
+                self.as_mut().release_as_user_hold();
                 stop_shell(shell);
                 self.as_user_show("failed", json!({"error": error}));
             }
@@ -405,6 +439,7 @@ impl qobject::FilesCore {
         if let Some(s) = self.as_mut().rust_mut().as_user_pending.take() {
             stop_shell(s);
         }
+        self.as_mut().release_as_user_hold();
         if let Some(conn) = self.service.conn().cloned() {
             as_user::stop(&conn);
         }

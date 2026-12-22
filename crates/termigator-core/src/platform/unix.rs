@@ -2,7 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{Access, access};
+use rustix::fs::{Access, access, statvfs};
+
+/// Free bytes available to the current user on the filesystem holding `path`.
+pub fn free_space(path: &Path) -> Option<u64> {
+    disk_space(path).map(|(free, _)| free)
+}
+
+/// `(available to the current user, total)` bytes of the filesystem holding `path`.
+pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    let stat = statvfs(path).ok()?;
+    let free = stat.f_bavail.checked_mul(stat.f_frsize)?;
+    let total = stat.f_blocks.checked_mul(stat.f_frsize)?;
+    Some((free, total))
+}
 
 /// `access(X_OK)`: the current user may execute `p`.
 pub fn can_exec(p: &Path) -> bool {

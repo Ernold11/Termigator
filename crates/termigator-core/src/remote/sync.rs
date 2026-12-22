@@ -242,7 +242,7 @@ pub fn local_target(root: &Path, rel: &[u8]) -> Option<PathBuf> {
 }
 
 /// Parses a float for the shapes `find -printf %T@` produces and a few more.
-fn parse_float(s: &[u8]) -> Option<f64> {
+pub(crate) fn parse_float(s: &[u8]) -> Option<f64> {
     let t = strip_space(std::str::from_utf8(s).ok()?);
     let b = t.as_bytes();
     let underscore_ok = b.iter().enumerate().all(|(i, c)| {
@@ -259,7 +259,7 @@ fn parse_float(s: &[u8]) -> Option<f64> {
 }
 
 /// Parses a decimal integer.
-fn parse_int_bytes(s: &[u8]) -> Option<i64> {
+pub(crate) fn parse_int_bytes(s: &[u8]) -> Option<i64> {
     value_int(&Value::Str(std::str::from_utf8(s).ok()?.to_owned()))
 }
 
@@ -306,7 +306,7 @@ pub fn parse_remote_tree(out: &[u8]) -> (Tree, Vec<Vec<u8>>) {
 }
 
 /// Whole-second mtime: the float is built as `sec + nsec * 1e-9` and truncated.
-fn mtime_of(md: &fs::Metadata) -> i64 {
+pub(crate) fn mtime_of(md: &fs::Metadata) -> i64 {
     let (sec, nsec) = platform::mtime_parts(md);
     (sec as f64 + nsec as f64 * 1e-9).trunc() as i64
 }

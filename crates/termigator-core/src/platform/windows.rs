@@ -48,6 +48,17 @@ pub fn errno_text(code: i32) -> String {
     std::io::Error::from_raw_os_error(code).to_string()
 }
 
+/// Free bytes on the volume holding `path`: not implemented on Windows (core has no Windows
+/// filesystem API dependency yet), so the caller shows no free space.
+pub fn free_space(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// `(free, total)` bytes on the volume holding `path`: not implemented on Windows yet.
+pub fn disk_space(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
 // ACLs instead of modes (icacls, see `restrict_to_user`); names are UTF-8 (lossy for unpaired
 // surrogates).
 use std::borrow::Cow;

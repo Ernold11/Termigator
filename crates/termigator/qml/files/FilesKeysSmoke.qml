@@ -46,28 +46,40 @@ Item {
 
     function names() {
         const out = [];
-        for (let r = 0; r < local.model.count; ++r)
-            out.push(local.model.get(r, "fileName"));
+        for (let r = 0; r < local.model; ++r)
+            out.push(local.rowInfo(r).kind === "up" ? ".." : local.rowInfo(r).name);
         return out.join(",");
     }
 
     function rowOf(name) {
-        for (let r = 0; r < local.model.count; ++r)
-            if (local.model.get(r, "fileName") === name)
+        for (let r = 0; r < local.model; ++r)
+            if (local.rowInfo(r).name === name)
                 return r;
         return -1;
     }
 
     function currentName() {
-        return local.currentRow >= 0 ? local.model.get(local.currentRow, "fileName") : "";
+        return local.currentRow >= 0 ? local.rowInfo(local.currentRow).name : "";
     }
 
     // The list has the keyboard on `name` (the window active again after a box).
     function focusOn(name) {
         local.list.forceActiveFocus();
         local.currentRow = rowOf(name);
-        local.selection = [local.model.get(local.currentRow, "filePath")];
+        local.selection = [local.currentRow];
         return local.list.activeFocus;
+    }
+
+    // FileList's own functions are not aliased on LocalPane; find its object in the pane.
+    function fileListOf(item) {
+        if (typeof item.dragRows === "function")
+            return item;
+        for (const child of item.children) {
+            const hit = fileListOf(child);
+            if (hit)
+                return hit;
+        }
+        return null;
     }
 
     function snapshot() {
@@ -96,7 +108,7 @@ Item {
             local.goTo(dir);
         },
         () => {
-            if (names() !== "sub,a.txt,b.txt")
+            if (names() !== "..,sub,a.txt,b.txt")
                 return false;
             shell.requestActivate();
             // Keys sent before the window is active go nowhere.
@@ -107,19 +119,104 @@ Item {
             expect(currentName() === "b.txt" && local.selection.length === 1, "End " + currentName());
             press(Qt.Key_Up, Qt.ShiftModifier);
             expect(currentName() === "a.txt" && local.selection.length === 2, "Shift+Up " + local.selection);
+            // Home goes to the pinned ".." row (as on the remote side).
             press(Qt.Key_Home);
-            expect(currentName() === "sub" && local.selection.length === 1, "Home " + currentName());
+            expect(local.currentRow === 0 && local.rowInfo(0).kind === "up", "Home " + local.currentRow);
+            press(Qt.Key_Down);
+            expect(currentName() === "sub" && local.selection.length === 1, "Down to sub " + currentName());
             press(Qt.Key_Escape);
             expect(local.selection.length === 0, "Esc " + local.selection);
             // Enter opens the folder.
             press(Qt.Key_Return);
         },
         () => {
-            if (!local.currentDir().endsWith("/keys/sub") || local.model.count !== 1)
+            if (!local.currentDir().endsWith("/keys/sub") || local.model !== 2)
                 return false;
             expect(local.list.activeFocus, "the list lost the focus in the folder");
-            // Backspace goes up.
+            // Enter on ".." goes up as the user's move: following the shell's folder pauses, so
+            // the list does not jump back to it.
+            panel.files.setFollow(true);
+            press(Qt.Key_Home);
+            press(Qt.Key_Return);
+        },
+        () => {
+            if (local.currentDir() !== dir)
+                return false;
+            expect(panel.files.followPaused, "Enter on .. did not pause following");
+            local.goTo(dir + "/sub");
+        },
+        () => {
+            if (!local.currentDir().endsWith("/keys/sub") || local.model !== 2)
+                return false;
+            // A double click on ".." goes up too.
+            const item = local.list.itemAtIndex(0);
+            if (!item)
+                return false;
+            const p = item.mapToItem(null, 40, item.height / 2);
+            Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, 0);
+        },
+        () => {
+            if (local.currentDir() !== dir)
+                return false;
+            // Into sub again, then Backspace goes up.
+            focusOn("sub");
+            press(Qt.Key_Return);
+        },
+        () => {
+            if (!local.currentDir().endsWith("/keys/sub"))
+                return false;
             press(Qt.Key_Backspace);
+        },
+        // Back in the folder with three entries (sub, a.txt, b.txt): the list takes the keyboard.
+        () => {
+            if (local.currentDir() !== dir || local.model !== 4 || rowOf("a.txt") < 0)
+                return false;
+            shell.requestActivate();
+            local.list.forceActiveFocus();
+            return local.list.activeFocus;
+        },
+        // Toolbar Rename acts on the current row (like F2), not on the selection: with nothing
+        // selected and the cursor on a.txt it opens the rename prompt for it.
+        () => {
+            local.selection = [];
+            local.currentRow = rowOf("a.txt");
+            const tool = find("toolRename", panel.toolbar);
+            if (!tool) {
+                fail("no toolRename");
+                return true;
+            }
+            tool.clicked();
+            expect(panel.prompt.visible && panel.prompt.title === "Rename" && panel.prompt.field.text === "a.txt", "toolbar Rename " + panel.prompt.visible + " / \"" + panel.prompt.title + "\" / \"" + panel.prompt.field.text + "\" / message \"" + panel.messageBox.text + "\"");
+            panel.prompt.close();
+            if (panel.messageBox.visible)
+                panel.messageBox.close();
+        },
+        // Ctrl+A also selects the pinned ".."; it must stay out of the multi-row actions: the
+        // drag rows, the Delete question and the row menu count only the three entries.
+        () => {
+            local.selection = [];
+            local.currentRow = -1;
+            press(Qt.Key_A, Qt.ControlModifier);
+            const problems = [];
+            const row = rowOf("a.txt");
+            const list = fileListOf(local);
+            if (!list) {
+                fail("no local FileList");
+                return true;
+            }
+            const dragged = list.dragRows(row);
+            const bad = dragged.filter(r => local.rowInfo(r).kind !== "entry");
+            if (dragged.length !== 3 || bad.length > 0)
+                problems.push("dragRows " + JSON.stringify(dragged) + " (bad " + JSON.stringify(bad) + ")");
+            const del = local.menuEntries(row).find(e => e !== "-" && typeof e.text === "string" && e.text.indexOf("Delete ") === 0);
+            if (!del || del.text.indexOf("Delete 3 items") !== 0)
+                problems.push("menu \"" + (del ? del.text : "none") + "\"");
+            panel.deleteSelected();
+            if (!panel.askBox.visible || panel.askBox.text.indexOf("Delete 3 items") !== 0)
+                problems.push("Delete question \"" + (panel.askBox.visible ? panel.askBox.text : "none") + "\"");
+            if (panel.askBox.visible)
+                panel.askBox.close();
+            expect(problems.length === 0, problems.join("; "));
         },
         () => {
             if (local.currentDir() !== dir || rowOf("a.txt") < 0)

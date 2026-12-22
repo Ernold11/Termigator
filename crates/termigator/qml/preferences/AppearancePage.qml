@@ -213,6 +213,11 @@ PrefPage {
         key: "host_list_detailed"
         text: qsTr("Two-line host list (user@host under each name)")
     }
+    PrefCheck {
+        key: "resource_footer"
+        text: qsTr("Resource footer under terminals and file lists (CPU, RAM, disk, network)")
+        tip: qsTr("Off: nothing is read, and no extra connection is opened to a host for it.")
+    }
     // Shown only once Automatic is picked here: Light and Dark apply at once and need no note.
     PrefHint {
         objectName: "auto_theme_hint"

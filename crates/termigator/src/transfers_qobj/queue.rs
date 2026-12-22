@@ -9,10 +9,16 @@ use std::path::PathBuf;
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::section;
 use termigator_core::credentials::reveal_with_credential;
+use termigator_core::platform;
 use termigator_core::proc::transfer::ResumePlan;
-use termigator_core::proto::scp::{ScpTransfer, scp_argv};
+use termigator_core::proto::scp::{ScpTransfer, relay_upload_argv, scp_argv};
 use termigator_core::proto::ssh::{self, ssh_password_env};
-use termigator_core::remote::transfers::TransferJob;
+use termigator_core::remote::host_move::{self, MoveSource};
+use termigator_core::remote::listing::{RemoteOps, display_name};
+use termigator_core::remote::relay;
+use termigator_core::remote::transfers::{
+    RelayPlan, TransferJob, host_target, local_target, written_path,
+};
 use termigator_core::vault::{self, Revealed, Secret};
 
 use crate::files_qobj::credentials;
@@ -29,6 +35,8 @@ pub struct Meta {
     pub purpose: String,
     /// Resume the download with sftp `reget` instead of running `argv`.
     pub resume: bool,
+    /// The Commander side that ordered the job ("left" / "right"); "" for a single Files panel.
+    pub owner: String,
 }
 
 /// Hands a job to the queue registered as `queue` in the shared state; false when there is
@@ -59,6 +67,10 @@ pub struct ScpRequest<'a> {
     pub recursive: bool,
     pub preserve: bool,
     pub purpose: String,
+    /// Move instead of copy: the original is deleted once the copy is checked (`host_move`).
+    pub moving: bool,
+    /// The Commander side that ordered the job ("left" / "right"); "" for a single Files panel.
+    pub owner: &'a str,
 }
 
 /// What a saved password says while the vault is locked.
@@ -127,7 +139,34 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
     })?;
     let env = ssh_password_env(&revealed)
         .map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
-    let job = TransferJob::new(
+    if r.moving && !host_move::movable(&r.local, &r.remote, r.upload) {
+        return Err(QueueError::Warn(
+            "This name cannot be moved safely (spaces at its ends, a backslash or ~). Copy it instead."
+                .to_owned(),
+        ));
+    }
+    if r.moving && termigator_core::remote::as_user::active(r.conn).is_some() {
+        return Err(QueueError::Warn(
+            "Files as another user cannot move files, only copy them.".to_owned(),
+        ));
+    }
+    let moving = match (r.moving, r.upload) {
+        (false, _) => None,
+        (true, true) => Some(MoveSource::Local(r.local.clone())),
+        (true, false) => Some(
+            host_move::remote_source(
+                &RemoteOps {
+                    conn: r.conn,
+                    launch: &launch,
+                    env: &ssh::Env::system(),
+                },
+                &r.remote,
+                &r.local,
+            )
+            .map_err(QueueError::Warn)?,
+        ),
+    };
+    let mut job = TransferJob::new(
         r.upload,
         r.local.clone(),
         r.remote.clone(),
@@ -135,13 +174,184 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
         argv.into_iter().map(String::into_bytes).collect(),
         env,
     );
+    job.moving = moving;
+    job.writes = vec![if job.upload {
+        let mut path = job.remote.clone();
+        if path.ends_with(b"/") {
+            path.extend_from_slice(&platform::os_str_bytes(
+                job.local.file_name().unwrap_or_default(),
+            ));
+        }
+        host_target(r.conn, &path)
+    } else {
+        local_target(&written_path(&job.local, &job.remote))
+    }];
     let meta = Meta {
         conn: r.conn.clone(),
         recursive: r.recursive,
         purpose: r.purpose,
         resume: false,
+        owner: r.owner.to_owned(),
     };
     if enqueue(app, r.queue, job, meta) {
+        Ok(())
+    } else {
+        Err(QueueError::Status(
+            "The transfer queue is not available.".to_owned(),
+        ))
+    }
+}
+
+/// One item of a host-to-host relay (Commander C4.2): download `source` from host A into a
+/// fresh private folder on this computer, then upload the copy from there into the target
+/// folder on host B. Both connections stay in Rust (the second side's comes from the shared
+/// registry), so no password or connection reaches QML or the job JSON.
+pub struct RelayRequest<'a> {
+    pub queue: &'a str,
+    pub label_a: &'a str,
+    pub label_b: &'a str,
+    pub conn_a: &'a Value,
+    pub conn_b: &'a Value,
+    pub source: Vec<u8>,
+    pub target_folder: Vec<u8>,
+    pub name: Vec<u8>,
+    pub is_dir: bool,
+    pub moving: bool,
+    pub owner: &'a str,
+}
+
+/// Builds the two legs of one relay item through the same scp path as [`queue_scp`] and hands
+/// the download (with the upload and its folder in [`RelayPlan`]) to the queue as ONE job.
+pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), QueueError> {
+    let (launch, creds) = {
+        let state = borrow_handle(app);
+        if !state.transfer_queues.contains_key(r.queue) {
+            return Err(QueueError::Status(
+                "The transfer queue is not available.".to_owned(),
+            ));
+        }
+        (
+            section(&state.cfg, "launch").clone(),
+            credentials(&state.cfg).to_vec(),
+        )
+    };
+    if !termigator_core::remote::commander::valid_name(&r.name) {
+        return Err(QueueError::Warn(format!(
+            "\"{}\" cannot be copied.",
+            display_name(&r.name)
+        )));
+    }
+    if r.moving
+        && (termigator_core::remote::as_user::active(r.conn_a).is_some()
+            || termigator_core::remote::as_user::active(r.conn_b).is_some())
+    {
+        return Err(QueueError::Warn(
+            "Files as another user cannot move files, only copy them.".to_owned(),
+        ));
+    }
+    let revealed_a = reveal_conn(r.conn_a, &creds)
+        .map_err(|e| QueueError::Status(format!("{}: {e}", r.label_a)))?;
+    let revealed_b = reveal_conn(r.conn_b, &creds)
+        .map_err(|e| QueueError::Status(format!("{}: {e}", r.label_b)))?;
+    let dir = relay::new_relay_dir(&relay::relay_base());
+    let local = dir.join(termigator_core::platform::os_str_from_bytes(&r.name));
+    let (Some(local_str), Ok(source), Ok(folder)) = (
+        local.to_str(),
+        std::str::from_utf8(&r.source),
+        std::str::from_utf8(&r.target_folder),
+    ) else {
+        return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
+    };
+    let dl_argv = scp_argv(
+        r.conn_a,
+        &launch,
+        &ScpTransfer {
+            local_path: local_str,
+            remote_path: source,
+            upload: false,
+            recursive: r.is_dir,
+            preserve: false,
+        },
+    )
+    .map_err(|e| {
+        QueueError::Warn(if e.is_empty() {
+            "Could not build the scp command.".to_owned()
+        } else {
+            e
+        })
+    })?;
+    let dl_env = ssh_password_env(&revealed_a)
+        .map_err(|e| QueueError::Status(format!("{}: {e}", r.label_a)))?;
+    let up_argv = relay_upload_argv(
+        r.conn_b,
+        &launch,
+        &ScpTransfer {
+            local_path: local_str,
+            remote_path: folder,
+            upload: true,
+            recursive: r.is_dir,
+            preserve: false,
+        },
+    )
+    .map_err(|e| {
+        QueueError::Warn(if e.is_empty() {
+            "Could not build the scp command.".to_owned()
+        } else {
+            e
+        })
+    })?;
+    let up_env = ssh_password_env(&revealed_b)
+        .map_err(|e| QueueError::Status(format!("{}: {e}", r.label_b)))?;
+    if r.moving && !host_move::movable(&local, &r.source, false) {
+        return Err(QueueError::Warn(
+            "This name cannot be moved safely (spaces at its ends, a backslash or ~). Copy it instead."
+                .to_owned(),
+        ));
+    }
+    let moving = if r.moving {
+        Some(
+            host_move::remote_source(
+                &RemoteOps {
+                    conn: r.conn_a,
+                    launch: &launch,
+                    env: &ssh::Env::system(),
+                },
+                &r.source,
+                &local,
+            )
+            .map_err(QueueError::Warn)?,
+        )
+    } else {
+        None
+    };
+    let label = format!("{}: {} → {}", display_name(&r.name), r.label_a, r.label_b).into_bytes();
+    let mut download = TransferJob::new(
+        false,
+        local.clone(),
+        r.source.clone(),
+        label.clone(),
+        dl_argv.into_iter().map(String::into_bytes).collect(),
+        dl_env,
+    );
+    download.moving = moving;
+    let upload = TransferJob::new(
+        true,
+        local,
+        r.target_folder.clone(),
+        label,
+        up_argv.into_iter().map(String::into_bytes).collect(),
+        up_env,
+    );
+    download.relay = Some(Box::new(RelayPlan { upload, dir }));
+    download.writes = vec![host_target(r.conn_b, &[r.target_folder, r.name].concat())];
+    let meta = Meta {
+        conn: r.conn_a.clone(),
+        recursive: r.is_dir,
+        purpose: String::new(),
+        resume: false,
+        owner: r.owner.to_owned(),
+    };
+    if enqueue(app, r.queue, download, meta) {
         Ok(())
     } else {
         Err(QueueError::Status(

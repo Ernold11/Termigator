@@ -43,6 +43,15 @@ fn check(name: &str, env: &[(&str, &str)]) {
         log.contains("termigator prefs smoke: done"),
         "stderr:\n{log}"
     );
+    let loops: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("Binding loop") && line.contains("qml/preferences/"))
+        .collect();
+    assert!(
+        loops.is_empty(),
+        "binding loop(s) in the settings pages:\n{}\n\nstderr:\n{log}",
+        loops.join("\n")
+    );
     assert!(
         fs::metadata(&run.shot).map(|m| m.len()).unwrap_or(0) > 0,
         "no grab of the dialog"

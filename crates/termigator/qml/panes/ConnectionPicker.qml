@@ -20,7 +20,8 @@ QQC2.Popup {
     property alias text: field.text
     property string error: ""
     property var completions: []
-    readonly property string localLabel: qsTr("Local shell")
+    // The first row; callers that pick files (Commander) name this computer instead of a shell.
+    property string localLabel: qsTr("Local shell")
     // The rows: {text, local}.
     readonly property var rows: {
         const needle = field.text.trim().toLowerCase();

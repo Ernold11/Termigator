@@ -134,6 +134,37 @@ fn moba_unreadable_and_no_bookmarks() {
 }
 
 #[test]
+fn moba_text_names_sessions_with_a_guessed_credential_user() {
+    let dir = scratch("moba-cred");
+    let file = dir.join("s.mxtsessions");
+    let mut text = String::from("[Bookmarks]\n");
+    for i in 0..12 {
+        text.push_str(&format!("S{i:02}=#109#0%h{i}.example%22%[cred]%\n"));
+    }
+    text.push_str("Plain=#109#0%plain.example%22%alice%\n");
+    fs::write(&file, text).expect("write");
+    let mut c = cfg("window: {}\n");
+    let out = moba(&mut c, &file, "me");
+    assert!(out.changed, "{}", out.text);
+    let para = "These sessions use a MobaXterm saved credential, so their user is not known: \
+S00, S01, S02, S03, S04, S05, S06, S07, S08, S09, and 2 more. Check the user in each before connecting.";
+    assert!(out.text.contains(para), "{}", out.text);
+    assert!(!out.text.contains("Plain"), "{}", out.text);
+    let cred = out.text.find("saved credential").expect("credential note");
+    let review = out
+        .text
+        .find("Review imported entries")
+        .expect("review note");
+    assert!(cred < review);
+    let again = moba(&mut c, &file, "me");
+    assert!(
+        !again.changed && !again.text.contains("saved credential"),
+        "{}",
+        again.text
+    );
+}
+
+#[test]
 fn moba_imports_an_ssh_bookmark() {
     let dir = scratch("moba-ssh");
     let file = dir.join("s.mxtsessions");

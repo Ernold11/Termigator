@@ -125,4 +125,13 @@ PrefPage {
         // Not the box's `enabled`: that is false while the page is hidden, and the window is sized then.
         text: closeActionCombo.draft["tray_icon"] === true ? qsTr("In the tray, sessions, transfers and tunnels keep running. File → Quit and the tray's Exit always end them. Choose “Always ask” to bring back the question you told not to ask again.") : qsTr("Without the tray icon the close button always exits.")
     }
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Experimental")
+    }
+    PrefCheck {
+        key: "commander_experimental"
+        text: qsTr("Commander tabs (two file columns)")
+        tip: qsTr("Experimental and not finished. While off, New Commander Tab asks before turning it on; on, the host menu also has Open in Commander.")
+    }
 }
