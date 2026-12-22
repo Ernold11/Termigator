@@ -1,0 +1,6 @@
+{% for section in site.data.nav %}
+<p class="nav-title">{{ section.title }}</p>
+<ul>
+{% for p in section.pages %}<li><a href="{{ p.url | relative_url }}"{% if p.url == page.url %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
+{% endfor %}</ul>
+{% endfor %}

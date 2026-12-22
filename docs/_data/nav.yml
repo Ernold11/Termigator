@@ -1,0 +1,28 @@
+- title: Start
+  pages:
+    - {title: Overview, url: /}
+    - {title: Install, url: /guide/install.html}
+    - {title: Getting started, url: /guide/getting-started.html}
+    - {title: Use cases, url: /guide/use-cases.html}
+- title: Guides
+  pages:
+    - {title: Connections and folders, url: /guide/connections.html}
+    - {title: Terminal, url: /guide/terminal.html}
+    - {title: Files, url: /guide/files.html}
+    - {title: Commander, url: /guide/commander.html}
+    - {title: SSH and tunnels, url: /guide/ssh.html}
+    - {title: "RDP, VNC, telnet, serial", url: /guide/other-protocols.html}
+    - {title: Passwords and keys, url: /guide/passwords.html}
+    - {title: Import and backup, url: /guide/import-export.html}
+- title: Reference
+  pages:
+    - {title: Settings, url: /guide/settings.html}
+    - {title: Keyboard shortcuts, url: /guide/shortcuts.html}
+    - {title: Configuration files, url: /guide/configuration.html}
+    - {title: Resource footer, url: /guide/resource-footer.html}
+    - {title: Windows and macOS, url: /guide/windows-macos.html}
+    - {title: Build from source, url: /guide/building.html}
+- title: Help
+  pages:
+    - {title: Security, url: /guide/security.html}
+    - {title: Troubleshooting, url: /guide/troubleshooting.html}

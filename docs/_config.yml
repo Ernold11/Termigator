@@ -1,0 +1,25 @@
+title: Termigator
+description: SSH, RDP, VNC, telnet and serial connections with a built-in terminal, for Linux and Windows 11.
+url: https://ernold11.github.io
+baseurl: /Termigator
+repository: Ernold11/Termigator
+version: 0.12.0
+theme: null
+markdown: kramdown
+plugins:
+  - jekyll-relative-links
+  - jekyll-seo-tag
+  - jekyll-sitemap
+logo: /images/logo.png
+defaults:
+  - scope: {path: ""}
+    values:
+      layout: default
+      image: /images/social.png
+# Internal notes that sit in docs/ on development branches are never part of the site. They are all
+# named in capitals; the site's own files are lower case.
+exclude:
+  - "[A-Z]*"
+  - audit/
+  - history/
+  - superpowers/

@@ -27,12 +27,12 @@
   <url type="bugtracker">https://github.com/Ernold11/Termigator/issues</url>
   <screenshots>
     <screenshot type="default">
-      <caption>Host tree with labels and a split terminal</caption>
-      <image>https://raw.githubusercontent.com/Ernold11/Termigator/main/assets/screenshots/hosts.png</image>
+      <caption>Host tree with labels and split terminals</caption>
+      <image>https://raw.githubusercontent.com/Ernold11/Termigator/main/docs/images/main.png</image>
     </screenshot>
     <screenshot>
-      <caption>Files panel following a local shell</caption>
-      <image>https://raw.githubusercontent.com/Ernold11/Termigator/main/assets/screenshots/files.png</image>
+      <caption>Files panel following an SSH session</caption>
+      <image>https://raw.githubusercontent.com/Ernold11/Termigator/main/docs/images/files.png</image>
     </screenshot>
   </screenshots>
   <categories>

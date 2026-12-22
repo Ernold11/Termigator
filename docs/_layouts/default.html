@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1b1e20">
+{% seo %}
+<link rel="icon" type="image/png" href="{{ '/images/logo.png' | relative_url }}">
+<link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top">
+  <a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/images/logo.png' | relative_url }}" alt="" width="32" height="32">Termigator</a>
+  <span class="version">{{ site.version }}</span>
+  <nav class="links" aria-label="Project">
+    <a href="{{ '/guide/install.html' | relative_url }}">Install</a>
+    <a href="https://github.com/{{ site.repository }}/releases">Releases</a>
+    <a href="https://github.com/{{ site.repository }}">GitHub</a>
+  </nav>
+</header>
+<details class="menu"><summary>Menu{% unless page.url == '/' %}<span>{{ page.title }}</span>{% endunless %}</summary><nav aria-label="Pages">{% include nav.html %}</nav></details>
+<div class="shell{% if page.url == '/' %} home{% endif %}">
+  <nav class="side" aria-label="Pages">{% include nav.html %}</nav>
+  <main id="content">
+{{ content }}
+{% assign prev = nil %}{% assign next = nil %}{% assign seen = false %}
+{% for section in site.data.nav %}{% for p in section.pages %}
+{% if p.url == page.url %}{% assign seen = true %}{% elsif seen and next == nil %}{% assign next = p %}{% elsif seen == false %}{% assign prev = p %}{% endif %}
+{% endfor %}{% endfor %}
+{% if seen and page.url != '/' %}
+<nav class="pager" aria-label="Previous and next page">
+{% if prev %}<a href="{{ prev.url | relative_url }}"><small>Previous</small>{{ prev.title }}</a>{% endif %}
+{% if next %}<a class="next" href="{{ next.url | relative_url }}"><small>Next</small>{{ next.title }}</a>{% endif %}
+</nav>
+{% endif %}
+<footer class="foot">
+  <a href="https://github.com/{{ site.repository }}/edit/main/docs/{{ page.path }}">Edit this page</a>
+  <a href="https://github.com/{{ site.repository }}/issues">Report a problem</a>
+  <a href="https://github.com/{{ site.repository }}/blob/main/CHANGELOG.md">Changelog</a>
+  <span>MIT license</span>
+</footer>
+  </main>
+  <aside class="toc" aria-label="On this page" hidden><p class="nav-title">On this page</p><ul></ul></aside>
+</div>
+<script>
+(function () {
+  var toc = document.querySelector('.toc'), list = toc.querySelector('ul');
+  var heads = document.querySelectorAll('main h2[id]');
+  if (heads.length > 2 && !document.querySelector('.shell.home')) {
+    heads.forEach(function (h) {
+      var li = document.createElement('li'), a = document.createElement('a');
+      a.href = '#' + h.id; a.textContent = h.textContent; li.appendChild(a); list.appendChild(li);
+    });
+    toc.hidden = false;
+  }
+  document.querySelectorAll('main table').forEach(function (t) {
+    var d = document.createElement('div'); d.className = 'table'; d.tabIndex = 0;
+    t.replaceWith(d); d.appendChild(t);
+  });
+})();
+</script>
+</body>
+</html>
