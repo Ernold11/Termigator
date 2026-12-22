@@ -194,6 +194,14 @@ Item {
         // Ctrl+A also selects the pinned ".."; it must stay out of the multi-row actions: the
         // drag rows, the Delete question and the row menu count only the three entries.
         () => {
+            // The prompt closed above hands the focus back later: Ctrl+A sent before that is lost.
+            if (panel.prompt.visible || panel.messageBox.visible)
+                return false;
+            if (!local.list.activeFocus) {
+                shell.requestActivate();
+                local.list.forceActiveFocus();
+                return false;
+            }
             local.selection = [];
             local.currentRow = -1;
             press(Qt.Key_A, Qt.ControlModifier);
@@ -216,7 +224,7 @@ Item {
                 problems.push("Delete question \"" + (panel.askBox.visible ? panel.askBox.text : "none") + "\"");
             if (panel.askBox.visible)
                 panel.askBox.close();
-            expect(problems.length === 0, problems.join("; "));
+            expect(problems.length === 0, problems.join("; ") + "; focus " + local.list.activeFocus + ", selection " + JSON.stringify(local.selection));
         },
         () => {
             if (local.currentDir() !== dir || rowOf("a.txt") < 0)
