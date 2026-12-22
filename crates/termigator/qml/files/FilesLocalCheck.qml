@@ -173,7 +173,11 @@ Item {
         () => {
             if (Qt.platform.os === "windows")
                 return;
-            if (!panel || !panel.local || panel.local.model < 2)
+            // Readable after all (CI runs as root): the empty folder lists only "..", so this goes
+            // before the row count below.
+            if (deniedTried && panel.local.path.replace(/\\/g, "/").endsWith("/denied"))
+                return;
+            if (!panel || !panel.local || (!deniedTried && panel.local.model < 2))
                 return false;
             if (!deniedTried) {
                 deniedTried = true;
@@ -183,8 +187,6 @@ Item {
             }
             if (panel.local.status === deniedBefore || panel.local.status.indexOf("Listing ") === 0)
                 return false;
-            if (panel.local.path.replace(/\\/g, "/").endsWith("/denied"))
-                return; // readable (e.g. root): no listing error to show
             const status = panel.statusText;
             expect(status.indexOf("Cannot open") >= 0 || status.toLowerCase().indexOf("permission denied") >= 0, "denied folder status: " + status);
         },
