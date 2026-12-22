@@ -507,14 +507,12 @@ mod unix {
     #[test]
     fn a_pipe_is_left_where_it_is() {
         let d = Dir::new("pipe");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            d.at("src/d/pipe"),
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from(0o600),
-            0,
-        )
-        .expect("mkfifo");
+        // The command: rustix has no mknodat on macOS.
+        let made = std::process::Command::new("mkfifo")
+            .arg(d.at("src/d/pipe"))
+            .status()
+            .expect("mkfifo");
+        assert!(made.success(), "mkfifo {made}");
         let job = d.job(Operation::Move, &["src/d"]);
         let report = go_far(&job, &|| false, &mut |_, _| {}).expect("move");
         assert!(report.notes[0].contains("left out"), "{report:?}");
