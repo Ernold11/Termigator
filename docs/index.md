@@ -57,5 +57,5 @@ running on the OpenSSH you already have. [SSH and tunnels](guide/ssh.md)
 - The macOS build has had little real-world use: one user has reported that it works.
 - Termigator is most tested on KDE Plasma. Other Linux desktops work but see less use.
 
-This documentation describes version 0.12.0. The [changelog](https://github.com/Ernold11/Termigator/blob/main/CHANGELOG.md)
+This documentation describes version 0.12.1. The [changelog](https://github.com/Ernold11/Termigator/blob/main/CHANGELOG.md)
 lists what changed in each release.

@@ -4,6 +4,8 @@ All notable changes to Termigator. The format follows [Keep a Changelog](https:/
 versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.12.1] - 2026-12-26
 ### Fixed
 
 - Security: on a host whose login shell is fish, opening a folder with a specially made name (with a
