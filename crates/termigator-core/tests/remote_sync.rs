@@ -18,9 +18,10 @@ use termigator_core::config::doc::Value;
 use termigator_core::proto::ssh::Env;
 use termigator_core::remote::listing::RemoteOps;
 use termigator_core::remote::sync::{
-    CopyJob, Direction, Node, OLDER_HERE, OLDER_THERE, OUTSIDE_MSG, RunPlan, SyncAction, SyncOp,
-    Tree, compare_roots, expanded_local_root, local_target, op_label, parse_remote_tree, plan_json,
-    plan_sync, remote_tree_argv, safe_rel, scan_local,
+    CopyJob, Direction, Node, OLDER_HERE, OLDER_THERE, OTHER_SIZE, OUTSIDE_MSG, RunPlan,
+    SYNC_MARKER, SyncAction, SyncOp, Tree, compare_roots, expanded_local_root, local_target,
+    op_label, parse_remote_tree, plan_json, plan_sync, remote_tree_argv, safe_rel, scan_local,
+    scan_sync,
 };
 
 fn fix_dir() -> String {
@@ -196,6 +197,11 @@ fn parse_matches_golden() {
         let n = common::name(case);
         let (tree, rejected) = parse_remote_tree(&common::bytes(&case["input"]));
         let want = tree_from(&case["expect"]["tree"]);
+        // Since the Python oracle: what is no file or folder is kept, to never be copied over.
+        let tree: Tree = tree
+            .into_iter()
+            .filter(|(_, n)| n.size != OTHER_SIZE)
+            .collect();
         assert_eq!(tree, want, "{n}");
         let want_rej: Vec<Vec<u8>> = case["expect"]["rejected"]
             .as_array()
@@ -302,6 +308,17 @@ fn argv_matches_golden() {
                 .expect("expect")
                 .iter()
                 .map(|a| replace_fix(&common::bytes(a), &fix))
+                .collect();
+            // Since the oracle: the listing takes every kind, so links are seen.
+            let filter = br"\( -type f -o -type d \) ";
+            let want = want
+                .into_iter()
+                .map(|mut a| {
+                    if let Some(i) = a.windows(filter.len()).position(|w| w == filter) {
+                        a.drain(i..i + filter.len());
+                    }
+                    a
+                })
                 .collect();
             let want = common::requoted(want, ops.windows());
             assert_eq!(got, Ok(common::platform_argv(want)), "{n}");
@@ -520,4 +537,39 @@ fn compare_roots_expands_a_leading_tilde() {
         expanded_local_root("~/sub", Some("/home/u")),
         PathBuf::from("/home/u/sub")
     );
+}
+
+/// A link or a special file is never copied over: `scp` would write through it into another file,
+/// and what lies below a linked folder is another folder.
+#[test]
+fn a_link_at_the_destination_is_never_copied_over() {
+    let out = [
+        SYNC_MARKER.as_bytes(),
+        b"\nl\x005\x001700000000\x00link\x00l\x005\x001700000000\x00dir\x00",
+    ]
+    .concat();
+    let (remote, _) = parse_remote_tree(&out);
+    let dir = tmp("links");
+    fs::write(dir.join("link"), "new").expect("write");
+    fs::create_dir(dir.join("dir")).expect("mkdir");
+    fs::write(dir.join("dir/a"), "a").expect("write");
+    for direction in [Direction::Upload, Direction::Download, Direction::Both] {
+        let plan = plan_sync(&scan_sync(&dir), &remote, direction);
+        assert!(
+            plan.iter().all(|a| a.op == SyncOp::Conflict),
+            "{direction:?}: {plan:?}"
+        );
+    }
+    // And the same with the links on this computer.
+    let here = tmp("links-here");
+    std::os::unix::fs::symlink(dir.join("link"), here.join("link")).expect("symlink");
+    let there = scan_sync(&dir);
+    let plan = plan_sync(&scan_sync(&here), &there, Direction::Download);
+    assert!(
+        plan.iter()
+            .all(|a| a.rel != b"link" || a.op == SyncOp::Conflict),
+        "{plan:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&here);
 }

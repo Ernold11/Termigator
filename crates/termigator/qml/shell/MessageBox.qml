@@ -160,6 +160,7 @@ QtObject {
                         Layout.fillWidth: true
                         visible: box.informativeText !== ""
                         text: box.informativeText
+                        textFormat: box.richText ? Text.RichText : Text.PlainText
                         wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
                     }

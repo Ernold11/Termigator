@@ -15,6 +15,11 @@ import Termigator
 FocusScope {
     id: fl
 
+    // A tooltip has no textFormat: markup in a server's name is shown, never rendered.
+    function plainTip(s) {
+        return "<span style='white-space:pre-wrap'>" + s.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</span>";
+    }
+
     required property var panel
     required property var files
     // Object names start with it ("remote": remoteListView, remoteHBar, …).
@@ -771,6 +776,7 @@ FocusScope {
                                 Layout.minimumWidth: Math.max(0, fl.nameWidth - 20)
                                 Layout.leftMargin: 4
                                 text: item.name
+                                textFormat: Text.PlainText // a server's name is no markup
                                 elide: Text.ElideMiddle
                                 color: item.textColor
                             }
@@ -816,7 +822,7 @@ FocusScope {
                             drag.target: item.kind === "entry" ? dragProxy : null
                             drag.threshold: Application.styleHints.startDragDistance
                             QQC2.ToolTip.visible: containsMouse && item.tooltip !== ""
-                            QQC2.ToolTip.text: item.tooltip
+                            QQC2.ToolTip.text: fl.plainTip(item.tooltip)
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             onPressed: mouse => {
                                 listView.forceActiveFocus(Qt.MouseFocusReason);

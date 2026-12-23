@@ -85,6 +85,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     text: host.panel.files.listingError
+                    textFormat: Text.PlainText
                 }
             }
             // Wraps in the narrow side dock instead of pushing the frame wider.

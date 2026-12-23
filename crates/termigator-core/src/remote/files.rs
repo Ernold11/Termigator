@@ -719,6 +719,14 @@ impl Default for FilesService {
     }
 }
 
+/// A server's name that would leave the folder it is downloaded into, on an `os` computer: a
+/// backslash or a drive letter is a plain character everywhere but on Windows.
+fn name_escapes(os: &str, name: &[u8]) -> bool {
+    matches!(name, b"" | b"." | b"..")
+        || name.contains(&b'/')
+        || (os == "windows" && name.iter().any(|b| matches!(b, b'\\' | b':')))
+}
+
 impl FilesService {
     pub fn new() -> Self {
         Self {
@@ -1966,6 +1974,12 @@ impl FilesService {
         let mut fx = Vec::new();
         for e in self.entries_of(rows) {
             let name = display_name(&e.name);
+            if name_escapes(std::env::consts::OS, &e.name) {
+                fx.push(FilesEffect::Say(format!(
+                    "Not downloaded: {name} is no file name on this computer."
+                )));
+                continue;
+            }
             if skip_clashes && present(target_dir.join(&name).as_path()) {
                 continue;
             }

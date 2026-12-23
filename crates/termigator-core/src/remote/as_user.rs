@@ -836,7 +836,11 @@ pub fn transfer(
     }
     let local = if !upload && local.is_dir() {
         let name = remote.rsplit(|c| *c == b'/').next().unwrap_or_default();
-        local.join(String::from_utf8_lossy(name).as_ref())
+        let name = String::from_utf8_lossy(name);
+        if cfg!(windows) && name.contains(['\\', ':']) {
+            return Err(format!("{name} is no file name on this computer."));
+        }
+        local.join(name.as_ref())
     } else {
         local.to_path_buf()
     };

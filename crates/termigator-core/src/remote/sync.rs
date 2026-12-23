@@ -73,7 +73,11 @@ pub fn compare_roots(
     Ok((local_path, remote))
 }
 
-/// One file or folder of a tree: its kind, size and whole-second mtime.
+/// The size of a [`Node`] that is neither a file nor a folder (a link, a socket…): never copied,
+/// never copied over.
+pub const OTHER_SIZE: i64 = -1;
+
+/// One entry of a tree: its kind, size and whole-second mtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Node {
     /// A folder (its children are separate entries).
@@ -173,7 +177,7 @@ impl SyncAction {
 /// A tree keyed by relative path (byte order, same as sorting the UTF-8 text).
 pub type Tree = BTreeMap<Vec<u8>, Node>;
 
-/// Every file and folder under `root`: `type NUL size NUL mtime NUL relpath NUL`, after a marker
+/// Every entry under `root`: `type NUL size NUL mtime NUL relpath NUL`, after a marker
 /// line and a GNU `find` check (BusyBox / BSD hosts exit 3 with a clear message).
 pub fn remote_tree_argv(ops: &RemoteOps<'_>, root: &[u8]) -> Result<Argv, String> {
     if ops.windows() {
@@ -185,7 +189,7 @@ pub fn remote_tree_argv(ops: &RemoteOps<'_>, root: &[u8]) -> Result<Argv, String
         b" || exit 1; find . -maxdepth 0 -printf '' >/dev/null 2>&1 || ",
         b"{ echo 'GNU find is needed on the server' >&2; exit 3; }; echo ",
         SYNC_MARKER.as_bytes(),
-        br"; find . -mindepth 1 \( -type f -o -type d \) -printf '%y\0%s\0%T@\0%P\0'",
+        br"; find . -mindepth 1 -printf '%y\0%s\0%T@\0%P\0'",
     ]
     .concat();
     ops.exec_argv(&[b"exec sh -c ".as_slice(), &quote_bytes(&script)].concat())
@@ -264,8 +268,8 @@ pub(crate) fn parse_int_bytes(s: &[u8]) -> Option<i64> {
 }
 
 /// The remote listing (the output after [`SYNC_MARKER`] and a newline); unsafe paths (see
-/// [`safe_rel`]) are left out of the tree and returned as the second value. Records with an
-/// unknown type or unparsable numbers are skipped silently.
+/// [`safe_rel`]) are left out of the tree and returned as the second value. An entry that is no
+/// file or folder gets [`OTHER_SIZE`]; records with unparsable numbers are skipped silently.
 pub fn parse_remote_tree(out: &[u8]) -> (Tree, Vec<Vec<u8>>) {
     let marker = [SYNC_MARKER.as_bytes(), b"\n"].concat();
     let mut tree = Tree::new();
@@ -275,7 +279,7 @@ pub fn parse_remote_tree(out: &[u8]) -> (Tree, Vec<Vec<u8>>) {
     };
     let fields: Vec<&[u8]> = out[at + marker.len()..].split(|b| *b == 0).collect();
     for &[kind, size_s, mtime_s, rel] in fields.as_chunks::<4>().0 {
-        if rel.is_empty() || (kind != b"f" && kind != b"d") {
+        if rel.is_empty() {
             continue;
         }
         if !safe_rel(rel) {
@@ -283,10 +287,10 @@ pub fn parse_remote_tree(out: &[u8]) -> (Tree, Vec<Vec<u8>>) {
             continue;
         }
         let is_dir = kind == b"d";
-        let size = if is_dir {
-            Some(0)
-        } else {
-            parse_int_bytes(size_s)
+        let size = match kind {
+            b"d" => Some(0),
+            b"f" => parse_int_bytes(size_s),
+            _ => Some(OTHER_SIZE),
         };
         let mtime = parse_float(mtime_s)
             .filter(|f| f.is_finite())
@@ -315,11 +319,18 @@ pub(crate) fn mtime_of(md: &fs::Metadata) -> i64 {
 /// files and folders are. A `root` that is not a folder gives an empty tree.
 pub fn scan_local(root: &Path) -> Tree {
     let mut tree = Tree::new();
-    walk(root, &[], &mut tree);
+    walk(root, &[], false, &mut tree);
     tree
 }
 
-fn walk(dir: &Path, rel: &[u8], tree: &mut Tree) {
+/// [`scan_local`] for a Synchronize plan: the links and special files too, as [`OTHER_SIZE`].
+pub fn scan_sync(root: &Path) -> Tree {
+    let mut tree = Tree::new();
+    walk(root, &[], true, &mut tree);
+    tree
+}
+
+fn walk(dir: &Path, rel: &[u8], others: bool, tree: &mut Tree) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -342,13 +353,22 @@ fn walk(dir: &Path, rel: &[u8], tree: &mut Tree) {
                     mtime: mtime_of(&md),
                 },
             );
-            walk(&entry.path(), &key, tree);
+            walk(&entry.path(), &key, others, tree);
         } else if md.is_file() {
             tree.insert(
                 key,
                 Node {
                     is_dir: false,
                     size: i64::try_from(md.len()).unwrap_or(i64::MAX),
+                    mtime: mtime_of(&md),
+                },
+            );
+        } else if others {
+            tree.insert(
+                key,
+                Node {
+                    is_dir: false,
+                    size: OTHER_SIZE,
                     mtime: mtime_of(&md),
                 },
             );
@@ -377,8 +397,28 @@ pub fn plan_sync(local: &Tree, remote: &Tree, direction: Direction) -> Vec<SyncA
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     let rels: BTreeSet<&Vec<u8>> = local.keys().chain(remote.keys()).collect();
+    let other = |n: Option<&Node>| n.is_some_and(|n| n.size == OTHER_SIZE);
     for rel in rels {
         let (lo, re) = (local.get(rel), remote.get(rel));
+        // What lies below a link or a special file belongs to another folder.
+        let below_other = rel.iter().enumerate().any(|(i, b)| {
+            let parent = &rel[..i];
+            *b == b'/' && (other(local.get(parent)) || other(remote.get(parent)))
+        });
+        if below_other {
+            continue;
+        }
+        if other(lo) || other(re) {
+            if lo.is_some() && re.is_some() {
+                files.push(act(
+                    SyncOp::Conflict,
+                    rel,
+                    "a link or a special file on one side",
+                    0,
+                ));
+            }
+            continue;
+        }
         if let (Some(l), Some(r)) = (lo, re)
             && l.is_dir != r.is_dir
         {
@@ -731,8 +771,8 @@ mod tests {
         assert!(rejected.is_empty());
     }
 
-    /// Records with an unknown type, a non-numeric size or an inf / nan mtime are skipped
-    /// silently; only the paths that leave the folder are reported.
+    /// Records with a non-numeric size or an inf / nan mtime are skipped silently; only the paths
+    /// that leave the folder are reported. A link is kept as [`OTHER_SIZE`].
     #[test]
     fn records_with_unusable_fields_are_skipped() {
         let mut out = [SYNC_MARKER.as_bytes(), b"\n"].concat();
@@ -745,7 +785,8 @@ mod tests {
         out.extend(record(b"f", b"3", b"1700000000", b"../up"));
         let (tree, rejected) = parse_remote_tree(&out);
         let keys: Vec<&[u8]> = tree.keys().map(Vec::as_slice).collect();
-        assert_eq!(keys, [b"dir".as_slice(), b"keep.txt"]);
+        assert_eq!(keys, [b"dir".as_slice(), b"keep.txt", b"link"]);
+        assert_eq!(tree[b"link".as_slice()].size, OTHER_SIZE);
         assert_eq!(tree[b"keep.txt".as_slice()].mtime, 1_700_000_000);
         assert_eq!(rejected, [b"../up".to_vec()]);
     }

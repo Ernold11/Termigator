@@ -20,7 +20,7 @@ use termigator_core::proto::ssh_master::with_control_master_no;
 use termigator_core::remote::listing::{RemoteOps, display_name};
 use termigator_core::remote::sync::{
     Direction, RunPlan, SyncAction, SyncOp, compare_roots, expanded_local_root, parse_remote_tree,
-    plan_sync, remote_tree_argv, scan_local,
+    plan_sync, remote_tree_argv, scan_sync,
 };
 
 // The pure view of the plan lives in core (`remote::sync`); re-exported so the
@@ -355,7 +355,14 @@ impl qobject::FileSyncCore {
                 if out.cancelled {
                     return;
                 }
-                let (rc, stdout, stderr) = if out.timed_out {
+                // The runner caps the output: what a cut list leaves out would look missing.
+                let (rc, stdout, stderr) = if out.stdout_truncated {
+                    (
+                        1,
+                        Vec::new(),
+                        b"the folder is too large to compare.".to_vec(),
+                    )
+                } else if out.timed_out {
                     (124, Vec::new(), b"Timed out after 300s.".to_vec())
                 } else {
                     (out.code(), out.stdout, out.stderr)
@@ -367,7 +374,7 @@ impl qobject::FileSyncCore {
                     ))
                 } else {
                     let (tree, rejected) = parse_remote_tree(&stdout);
-                    let plan = plan_sync(&scan_local(&local_path), &tree, direction);
+                    let plan = plan_sync(&scan_sync(&local_path), &tree, direction);
                     Ok((plan, rejected))
                 };
                 let _ = thread.queue(move |mut c: Pin<&mut qobject::FileSyncCore>| {

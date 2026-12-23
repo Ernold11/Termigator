@@ -328,3 +328,31 @@ fn a_user_with_a_slash_goes_in_user_option_not_the_target() {
         Ok("scp u@h:/r /tmp/x".to_owned())
     );
 }
+
+/// A name from a listing keeps its spaces: `notes ` is not `notes`.
+#[test]
+fn a_transfer_keeps_the_spaces_of_a_name() {
+    let env = Env {
+        which: Box::new(|n| Some(format!("/usr/bin/{n}"))),
+        control_dir: None,
+        home: None,
+    };
+    let conn = Value::from_json(&serde_json::json!({"host": "h", "user": "u"}));
+    let argv = scp_argv_with(
+        &conn,
+        &Value::Null,
+        &ScpTransfer {
+            local_path: "/tmp/out/notes ",
+            remote_path: "/srv/notes ",
+            upload: false,
+            recursive: false,
+            preserve: false,
+        },
+        &env,
+    )
+    .expect("argv");
+    assert_eq!(
+        &argv[argv.len() - 2..],
+        ["u@h:/srv/notes ", "/tmp/out/notes "]
+    );
+}

@@ -13,6 +13,11 @@ import Termigator
 ColumnLayout {
     id: view
 
+    // A tooltip has no textFormat: markup in a server's name is shown, never rendered.
+    function plainTip(s) {
+        return "<span style='white-space:pre-wrap'>" + s.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</span>";
+    }
+
     required property var transfers
     readonly property alias jobs: jobs
     readonly property alias list: list
@@ -248,6 +253,7 @@ ColumnLayout {
                 QQC2.Label {
                     Layout.fillWidth: true
                     text: item.label
+                    textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: item.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
                 }
@@ -269,6 +275,7 @@ ColumnLayout {
                     objectName: "transferState"
                     Layout.preferredWidth: 110
                     text: item.stateText
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: item.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
                 }
@@ -287,7 +294,7 @@ ColumnLayout {
                         view.menu(item.id);
                 }
                 QQC2.ToolTip.visible: containsMouse
-                QQC2.ToolTip.text: item.tooltip + (item.jobState === "failed" ? "\n" + item.stateText : "")
+                QQC2.ToolTip.text: view.plainTip(item.tooltip + (item.jobState === "failed" ? "\n" + item.stateText : ""))
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
         }

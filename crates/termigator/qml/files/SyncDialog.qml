@@ -285,9 +285,10 @@ QQC2.Dialog {
                 QQC2.Label {
                     Layout.fillWidth: true
                     text: row.rel
+                    textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     QQC2.ToolTip.visible: hover.hovered
-                    QQC2.ToolTip.text: row.rel
+                    QQC2.ToolTip.text: "<span style='white-space:pre-wrap'>" + row.rel.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</span>"
                     HoverHandler {
                         id: hover
                     }

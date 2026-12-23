@@ -74,7 +74,9 @@ pub fn build_scp_command_with(
     upload: bool,
     env: &Env,
 ) -> Result<String, String> {
-    build_scp_command_impl(conn, local_path, remote_path, upload, env, true)
+    // Typed by a person: the spaces around are a slip. A listing's names go in as they are.
+    let (local, remote) = (strip_space(local_path), strip_space(remote_path));
+    build_scp_command_impl(conn, local, remote, upload, env, true)
 }
 
 fn build_scp_command_impl(
@@ -94,8 +96,8 @@ fn build_scp_command_impl(
         return Err(e);
     }
 
-    let local = expand_user(strip_space(local_path), env.home.as_deref());
-    let remote = strip_space(remote_path);
+    let local = expand_user(local_path, env.home.as_deref());
+    let remote = remote_path;
     if local.is_empty() {
         return Err("Local path is missing.".to_owned());
     }

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::name_escapes;
 use super::*;
 
 /// `which` finds everything; no ControlMaster options (no control directory needed).
@@ -2025,4 +2026,14 @@ fn memory_without_mem_available_is_free_plus_caches() {
     let out = b"MemTotal: 8388608 kB\nMemFree: 2097152 kB\nBuffers: 1048576 kB\nCached: 1048576 kB\n/dev/sda1 100000000 50000000 25165824 67% /\nCPU 1\nNET 0 0\n";
     let stats = parse_resource_output(out).expect("an old kernel still has metrics");
     assert_eq!((stats.ram_total, stats.ram_used), (8.0, 4.0));
+}
+
+/// A server's name must not walk out of the chosen folder on a Windows computer.
+#[test]
+fn a_download_name_with_a_windows_separator_is_refused_on_windows_only() {
+    for name in [&b"..\\..\\x.bat"[..], b"C:x", b"a/b", b".."] {
+        assert!(name_escapes("windows", name), "{name:?}");
+    }
+    assert!(!name_escapes("linux", b"back\\slash: fine"));
+    assert!(!name_escapes("windows", b"a b.txt"));
 }

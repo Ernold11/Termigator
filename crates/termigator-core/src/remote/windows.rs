@@ -44,9 +44,18 @@ function Native([string]$p) {
 function Out([string]$s) { [Console]::Out.Write($s) }
 "#;
 
-/// A PowerShell single-quoted string (`'` doubled; the bytes as UTF-8, lossy).
+/// A PowerShell single-quoted string (every quote doubled; the bytes as UTF-8, lossy). The
+/// typographic quotes end such a string too.
 fn ps_string(b: &[u8]) -> String {
-    format!("'{}'", String::from_utf8_lossy(b).replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in String::from_utf8_lossy(b).chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 /// The remote command running `body` after [`PRELUDE`].
@@ -141,6 +150,15 @@ mod tests {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16(&units).unwrap()
+    }
+
+    /// PowerShell ends a single-quoted string at the typographic quotes too.
+    #[test]
+    fn every_quote_character_of_powershell_is_doubled() {
+        for q in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+            let got = ps_string(format!("x{q};y").as_bytes());
+            assert_eq!(got, format!("'x{q}{q};y'"));
+        }
     }
 
     #[test]

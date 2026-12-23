@@ -4,6 +4,17 @@ All notable changes to Termigator. The format follows [Keep a Changelog](https:/
 versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+
+- Security: on a host whose login shell is fish, opening a folder with a specially made name (with a
+  backslash) could run a command from that name.
+- Security: on a Windows host, opening a folder whose name holds a typographic quote (`’`) could run a
+  command from that name.
+- Security: file names and link targets from a server are shown as plain text, never as markup.
+- Synchronize no longer copies over a link or a special file, which wrote into the file it points to,
+  and stops when a folder is too large to list instead of taking the rest for missing.
+- Files: downloading, viewing or editing a file whose name ends in a space reached the file without it.
+- Windows: a name with a backslash from a server cannot leave the download folder.
 
 ## [0.12.0] - 2026-12-23
 
