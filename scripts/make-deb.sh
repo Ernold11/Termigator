@@ -179,7 +179,7 @@ log "cargo build --release -p termigator (target dir $CARGO_TARGET_DIR)"
 # segfaults on the first timer callback. Drop this package's release artifacts; dependencies
 # and the Qt/rust toolchains stay cached.
 cargo clean --release -p termigator
-cargo build --release --locked -p termigator 2>&1 | tail -3
+cargo build --release --locked -p termigator 2>&1 | tail -60
 log "cargo build done"
 
 log "Staging the .deb tree"
