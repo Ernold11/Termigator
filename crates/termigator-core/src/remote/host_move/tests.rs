@@ -106,6 +106,7 @@ fn ok(_: &mut dyn FnMut(Event)) -> Result<(), String> {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU find on the server side")]
 fn a_move_with_nothing_in_the_way_deletes_the_original() {
     let d = Dir::new("plain");
     for (src, p) in [
@@ -145,6 +146,7 @@ fn rule1_failed_or_cancelled_copy_keeps_the_original() {
 
 /// Rule 2: a tree that changed during the copy keeps the original.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU find on the server side")]
 fn rule2_a_change_during_the_copy_keeps_the_original() {
     let d = Dir::new("r2");
     let sources = [MoveSource::Local(d.at("src")), d.remote("src")];
@@ -175,6 +177,7 @@ fn rule2_a_change_during_the_copy_keeps_the_original() {
 
 /// Rule 3: links and special files keep the original (the copy is still made).
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU find on the server side")]
 fn rule3_links_and_special_files_keep_the_original() {
     let d = Dir::new("r3");
     std::os::unix::fs::symlink("in.txt", d.at("src/d/link")).expect("link");
@@ -315,6 +318,7 @@ fn rule6_the_host_deletes_through_delete_many_argv() {
 
 /// A deletion that fails after a good copy says so; the job still succeeds.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU find on the server side")]
 fn a_failed_delete_is_a_note() {
     let d = Dir::new("del");
     let MoveSource::Remote { check, .. } = d.remote("src") else {
@@ -359,6 +363,7 @@ fn a_cut_tree_is_unreadable() {
 
 /// A cancel that comes during the deletion does not stop it, and the job says what happened.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU find on the server side")]
 fn a_cancel_during_the_delete_says_the_original_is_gone() {
     let d = Dir::new("late-cancel");
     let src = d.remote("src");
@@ -418,6 +423,7 @@ fn rule7_names_differing_only_by_case_keep_the_original() {
 /// Rule 8: a download that lacks a file, or has it with another size, keeps the original; one
 /// merged into a folder with other files is whole.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs GNU find on the server side")]
 fn rule8_the_original_stays_when_the_download_is_not_whole() {
     let d = Dir::new("whole");
     fs::create_dir_all(d.at("dst/src/d")).expect("dst");

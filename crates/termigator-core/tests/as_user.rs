@@ -677,6 +677,10 @@ fn starts(h: &std::path::Path) -> usize {
     fs::read_to_string(h.join("starts")).map_or(0, |s| s.lines().count())
 }
 
+/// A stand-in that logs in. `TG_PID` is the connection's own shell (every `exec` keeps it): `$PPID`
+/// of a request is a subshell of it with macOS's `sh`.
+const READY: &str = "export TG_PID=$$; printf '$ '; exec sh";
+
 fn wait_dead(shell: &Shell) -> bool {
     (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -708,12 +712,12 @@ fn the_footer_tries_once_per_session() {
     drop(asked);
 
     let _again = footer_shell::hold(key.to_owned());
-    let shell = footer(key, &h, "printf '$ '; exec sh", 10).expect("ready");
+    let shell = footer(key, &h, READY, 10).expect("ready");
     assert_eq!(run(&shell, "echo ok", None).stdout, b"ok\n");
     // Dropped by the host: silence again.
-    let _ = shell.exec(b"kill -9 $PPID", None, &|| false, &mut |_| {});
+    let _ = shell.exec(b"kill -9 $TG_PID", None, &|| false, &mut |_| {});
     assert!(wait_dead(&shell));
-    assert!(footer(key, &h, "printf '$ '; exec sh", 4).is_none());
+    assert!(footer(key, &h, READY, 4).is_none());
     assert_eq!(starts(&h), 3, "a dropped connection is not opened again");
     let _ = fs::remove_dir_all(&h);
 }
@@ -725,12 +729,12 @@ fn a_session_back_before_the_drop_is_seen_gets_its_try() {
     let _registry = registry_test_lock();
     let h = home("footer-back");
     let key = "u@footer-back:22";
-    let script = "printf '$ '; exec sh";
+    let script = READY;
     let _a = footer_shell::hold(key.to_owned());
     let mut shell = footer(key, &h, script, 10).expect("ready");
     let _b = footer_shell::hold(key.to_owned());
     for again in [true, false] {
-        let _ = shell.exec(b"kill -9 $PPID", None, &|| false, &mut |_| {});
+        let _ = shell.exec(b"kill -9 $TG_PID", None, &|| false, &mut |_| {});
         assert!(wait_dead(&shell));
         match footer(key, &h, script, if again { 10 } else { 2 }) {
             Some(next) => shell = next,
@@ -749,7 +753,7 @@ fn a_footer_start_put_off_is_not_spent() {
     let key = "u@footer-locked:22";
     let _hold = footer_shell::hold(key.to_owned());
     assert!(footer_shell::shell(key, || None).is_none());
-    assert!(footer(key, &h, "printf '$ '; exec sh", 10).is_some());
+    assert!(footer(key, &h, READY, 10).is_some());
     let _ = fs::remove_dir_all(&h);
 }
 

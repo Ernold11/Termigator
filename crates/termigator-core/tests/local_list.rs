@@ -124,6 +124,10 @@ mod unix {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "APFS refuses names that are not UTF-8"
+    )]
     fn names_are_exact_bytes_and_dots_are_hidden() {
         let d = Dir::new("bytes");
         // Two names that look the same once decoded.
