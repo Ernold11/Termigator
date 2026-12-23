@@ -303,6 +303,7 @@ fn argv_matches_golden() {
                 .iter()
                 .map(|a| replace_fix(&common::bytes(a), &fix))
                 .collect();
+            let want = common::requoted(want, ops.windows());
             assert_eq!(got, Ok(common::platform_argv(want)), "{n}");
         }
     }

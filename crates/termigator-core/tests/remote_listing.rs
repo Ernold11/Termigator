@@ -140,6 +140,11 @@ fn argv_matches_golden() {
             );
             continue;
         }
+        // A backslash in an argument is quoted twice: the fish round-trip test covers that.
+        if !ops.windows() && case.get("error").is_none() && args.iter().any(|a| a.contains(&b'\\'))
+        {
+            continue;
+        }
         if case.get("error").is_some() {
             let msg = case["message"].as_str().expect("message");
             if common::sshpass_error(msg) {
@@ -151,6 +156,7 @@ fn argv_matches_golden() {
                 .into_iter()
                 .map(|a| replace_fix(&a, &fix))
                 .collect();
+            let want = common::requoted(want, ops.windows());
             assert_eq!(got, Ok(common::platform_argv(want)), "{n}");
         }
     }
@@ -537,8 +543,44 @@ fn quote_bytes_round_trips_through_sh_and_matches_shell_quote() {
         c.arg("-c")
             .arg(os(&[b"printf %s ".as_slice(), &q].concat()));
         assert_eq!(c.output().expect("sh").stdout, s, "{s:?}");
-        if let Ok(t) = std::str::from_utf8(s) {
+        // A backslash differs on purpose: fish reads it inside single quotes.
+        if let Ok(t) = std::str::from_utf8(s)
+            && !t.contains('\\')
+        {
             assert_eq!(q, termigator_core::shell::quote(t).into_bytes(), "{t:?}");
+        }
+    }
+}
+
+/// A folder name from the server must stay data for a fish login shell too: the command is
+/// quoted once for `sh -c`, and fish parses that first.
+#[test]
+fn quote_bytes_keeps_a_backslash_name_data_under_fish() {
+    if Command::new("fish").arg("--version").output().is_err() {
+        eprintln!("no fish here: skipped");
+        return;
+    }
+    let samples: [&[u8]; 5] = [
+        br#"x\'\"'\';echo INJECTED #;'"#,
+        br"a\b",
+        br"a\\b",
+        br"end\",
+        br"\' \\' '\",
+    ];
+    for s in samples {
+        let script = [b"printf %s ".as_slice(), &quote_bytes(s)].concat();
+        let line = [b"sh -c ".as_slice(), &quote_bytes(&script)].concat();
+        for shell in ["fish", "sh"] {
+            let mut c = Command::new(shell);
+            if shell == "fish" {
+                c.arg("--no-config");
+            }
+            let out = c.arg("-c").arg(os(&line)).output().expect(shell);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(s),
+                "{shell}"
+            );
         }
     }
 }

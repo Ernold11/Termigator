@@ -113,6 +113,17 @@ pub fn platform_line(s: String) -> String {
 }
 
 /// [`platform_line`] for an argv of byte strings.
+/// The golden argv as `quote_bytes` writes it now: a backslash of the script goes outside the
+/// single quotes (fish), unlike in the Python oracle. Only for scripts quoted once; `windows`
+/// commands are not quoted for a shell.
+pub fn requoted(mut argv: Vec<Vec<u8>>, windows: bool) -> Vec<Vec<u8>> {
+    if !windows && let Some(cmd) = argv.last_mut() {
+        let parts: Vec<&[u8]> = cmd.split(|b| *b == b'\\').collect();
+        *cmd = parts.join(&b"'\\\\'"[..]);
+    }
+    argv
+}
+
 pub fn platform_argv(v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     if !SSHPASS && v.len() >= 2 && v[0] == b"sshpass" && v[1] == b"-e" {
         return v[2..].to_vec();

@@ -9,8 +9,9 @@
 //! ## Quoting of byte names
 //! [`quote_bytes`] is `shlex.quote` over bytes: an empty name is `''`, a name made only of ASCII
 //! `[A-Za-z0-9_@%+=:,./-]` stays as is, anything else (every non-ASCII byte included) is wrapped in
-//! single quotes with `'` written as `'"'"'`. The remote shell receives the original bytes inside
-//! single quotes; for valid UTF-8 the result equals [`crate::shell::quote`]. The remote command is one argv element and is not
+//! single quotes with `'` written as `'"'"'` and `\` as `'\\'` (fish reads it as an escape inside the
+//! quotes). The remote shell receives the original bytes; without a backslash, for valid UTF-8 the
+//! result equals [`crate::shell::quote`]. The remote command is one argv element and is not
 //! re-encoded, so `caf\xe9` reaches the remote shell as the byte `0xe9`.
 //!
 //! ## Listing output
@@ -111,6 +112,10 @@ pub fn quote_bytes(s: &[u8]) -> Vec<u8> {
     for &b in s {
         if b == b'\'' {
             out.extend_from_slice(b"'\"'\"'");
+        } else if b == b'\\' {
+            // fish reads `\\` and `\'` as escapes inside single quotes: outside them `\\` is one
+            // backslash to sh, fish and csh alike.
+            out.extend_from_slice(b"'\\\\'");
         } else {
             out.push(b);
         }
