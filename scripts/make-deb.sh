@@ -314,7 +314,7 @@ $CONTAINER run --rm --user root -v "$OUT:/out" -v "$CACHE/apt-lists-smoke-$DISTR
         apt-get install -y --no-install-recommends "/out/$DEB"
         log "Package install done"
         log "termigator --smoke-check=shell/LookCheck.qml (timeout 60s)"
-        timeout 60 termigator --smoke-check=shell/LookCheck.qml </dev/null 2>&1 | grep -v "does not support" | head -8 || true
+        timeout 60 termigator --smoke-check=shell/LookCheck.qml </dev/null 2>&1 | grep -v "does not support" | head -30 || true
         log "Smoke check finished"
         log "Checking TERMIGATOR_SMOKE_TEST screenshot"
         test -s "/out/$SHOT"'

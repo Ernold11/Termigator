@@ -62,10 +62,10 @@ ColumnLayout {
     signal widthsStored
 
     // A navigation asked for while a listing runs waits for its end (FileActions' queue).
-    readonly property alias pendingTarget: fileSide.actions.pendingTarget
-    readonly property alias pendingForUser: fileSide.actions.pendingForUser
+    readonly property string pendingTarget: fileSide.actions.pendingTarget
+    readonly property bool pendingForUser: fileSide.actions.pendingForUser
     // What the user confirmed while the folder was being read again (FolderWatch): done after it.
-    readonly property alias pendingWork: fileSide.actions.pendingWork
+    readonly property var pendingWork: fileSide.actions.pendingWork
     property string navigatingTarget: ""
     property bool navigateLanded: false
     property string failedTarget: ""

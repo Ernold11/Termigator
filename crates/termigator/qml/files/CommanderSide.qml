@@ -456,7 +456,7 @@ ColumnLayout {
     // Row numbers do not outlive a dialog: find the entries again by name before acting.
     // A change asked for while the folder is being read waits for it: the core refuses a command when busy.
     // FileActions keeps the queue; the side keeps the same name (and runs its own idle step after it).
-    readonly property alias pendingWork: fileSide.actions.pendingWork
+    readonly property var pendingWork: fileSide.actions.pendingWork
 
     function whenIdle(work) {
         return fileSide.actions.whenIdle(work);
