@@ -247,13 +247,16 @@ fn child_starts_clean() {
         fds.sort_unstable();
         fds
     };
+    // Assert on the read that ended the wait: `sleep` opens files of its own while starting.
+    let mut seen = fds();
     for _ in 0..100 {
-        if fds() == ["0", "1", "2"] {
+        if seen == ["0", "1", "2"] {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
+        seen = fds();
     }
-    assert_eq!(fds(), ["0", "1", "2"]);
+    assert_eq!(seen, ["0", "1", "2"]);
     let reset = RESET.iter().fold(0u64, |m, s| m | 1 << (*s as i32 - 1));
     assert_eq!(sig_mask(pid, "SigIgn:") & reset, 0, "ignored signals");
     assert_eq!(sig_mask(pid, "SigBlk:"), 0, "blocked signals");
