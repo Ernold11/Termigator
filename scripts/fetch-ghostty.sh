@@ -50,7 +50,7 @@ for entry in "${files[@]}"; do
         continue
     fi
     log "downloading $name"
-    curl -fsSL --retry 3 -o "$DIR/$name.part" "$BASE/$name"
+    curl -fsSL --retry 5 --retry-all-errors -o "$DIR/$name.part" "$BASE/$name"
     got=$(sha256 "$DIR/$name.part")
     [[ $got == "$sha" ]] || { rm -f "$DIR/$name.part"; echo "$name: sha256 $got != $sha" >&2; exit 1; }
     mv "$DIR/$name.part" "$DIR/$name"

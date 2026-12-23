@@ -101,7 +101,7 @@ set -euo pipefail
 log() { echo "==> [build] $*" >&2; }
 # Download $1 to $3 and check its SHA-256 ($2, from the upstream release) before anything uses it.
 fetch() {
-  curl -fsSL --retry 3 -o "$3.part" "$1"
+  curl -fsSL --retry 5 --retry-all-errors -o "$3.part" "$1"
   echo "$2  $3.part" | sha256sum -c --quiet - || { rm -f "$3.part"; echo "$1: checksum mismatch" >&2; exit 1; }
   mv "$3.part" "$3"
 }
