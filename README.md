@@ -9,6 +9,11 @@
 [Changelog](CHANGELOG.md) ·
 [Report a problem](https://github.com/Ernold11/Termigator/issues)
 
+[![CI](https://github.com/Ernold11/Termigator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ernold11/Termigator/actions/workflows/ci.yml?query=branch%3Amain)
+[![Latest release](https://img.shields.io/github/v/release/Ernold11/Termigator?label=release)](https://github.com/Ernold11/Termigator/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Platforms: Linux, Windows 11, macOS (experimental)](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%2011%20%7C%20macOS%20%28experimental%29-lightgrey)](https://ernold11.github.io/Termigator/)
+
 </div>
 
 <p align="center">
