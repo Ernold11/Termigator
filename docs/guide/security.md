@@ -40,7 +40,11 @@ the system allows it.
   the new target, which needs the master password.
 - Only `password` values are encrypted. Host names, user names, commands, snippets and the rest of the
   configuration stay readable.
-- After unlocking, the key stays in memory while Termigator runs.
+- After unlocking, the key stays in memory while Termigator runs. Its memory is locked, so the system does not
+  write it to swap; if the system refuses the lock, Termigator says so on its standard error output and works on.
+- The lock does not cover hibernation (all memory goes to disk), crash dumps, the short-lived copies made while
+  a password is opened, the master password in the text field you typed it into, or the opened passwords.
+  Encrypt the disk and the swap if someone else could get hold of them.
 - A weak master password can be guessed by someone who has a copy of the files.
 - Setting a master password does not change older backups or `*.before-restore` files. Delete those, or keep
   them as secret as the passwords in them.

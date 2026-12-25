@@ -9,6 +9,7 @@
 //! The shared state reaches the backend through the [`AppStateHandle`] injected in `initialize`
 //! (borrowed only for one call).
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::pin::Pin;
 
@@ -19,6 +20,7 @@ use termigator_core::config::doc::Value;
 use termigator_core::credentials::{normalize_credentials, usage_count};
 use termigator_core::vault;
 use termigator_core::vault_config;
+use zeroize::Zeroizing;
 
 use crate::inject::Injected;
 use crate::shell_qobj::AppState;
@@ -200,6 +202,14 @@ fn qs(text: &str) -> QString {
     QString::from(text)
 }
 
+/// The typed master password, wiped on drop. The room is reserved first (a UTF-16 unit takes at
+/// most 3 bytes): a growing string would leave pieces of it behind.
+fn master_text(master: &QString) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(master.as_slice().len() * 3));
+    let _ = write!(text, "{master}"); // writing to a String cannot fail
+    text
+}
+
 fn parse(invokable: &str, text: &QString) -> J {
     crate::qml_json::value(invokable, &text.to_string()).unwrap_or(J::Null)
 }
@@ -221,7 +231,7 @@ impl qobject::VaultBackend {
 
     fn start_unlock(&self, token: i32, master: &QString) {
         let params = self.with_state(|app| app.cfg.get("vault").cloned().unwrap_or(Value::Null));
-        let master = master.to_string();
+        let master = master_text(master);
         let thread = self.qt_thread();
         run_worker("termigator-unlock", move || {
             let result = vault_config::unlock_outcome(&params, &master);
@@ -249,12 +259,12 @@ impl qobject::VaultBackend {
     }
 
     fn start_set(&self, token: i32, master: &QString) {
-        let master = master.to_string();
+        let master = master_text(master);
         self.start_master(token, move |list| vault_config::master_set(list, &master));
     }
 
     fn start_change(&self, token: i32, master: &QString) {
-        let master = master.to_string();
+        let master = master_text(master);
         self.start_master(token, move |list| match vault::session_key() {
             Some(old) => vault_config::master_change(list, &old, &master),
             None => Err("The vault is locked.".to_owned()),

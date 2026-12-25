@@ -6,6 +6,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use cxx_qt_lib::QString;
+
+use super::master_text;
 use crate::qml_contract::{fields_read, function_body, qml, quoted_after};
 
 #[test]
@@ -57,4 +60,16 @@ fn qml_credentials_rows_are_the_fields_normalize_credentials_reads() {
          which the dialog would not show — rename one side (sent: {sent:?}, read: {read:?}, \
          stored: {written:?})"
     );
+}
+
+/// The copy of the master password never grows (growing leaves pieces of it in freed memory).
+#[test]
+fn master_text_fits_the_room_it_reserved() {
+    for master in ["", "abc", "zażółć gęślą jaźń", "€€€€€€€€€", "🔑🔑🔑"]
+    {
+        let q = QString::from(master);
+        let text = master_text(&q);
+        assert_eq!(*text, master);
+        assert!(text.len() <= q.as_slice().len() * 3);
+    }
 }

@@ -9,7 +9,8 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-aes-gcm = "0.11"
+# zeroize: the expanded AES key is wiped after each use, the vault key can be read back from it.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 base64 = "0.23"
 encoding_rs = "0.8.44"
 filedescriptor = "0.8"
@@ -21,6 +22,8 @@ percent-encoding = "2"
 portable-pty = "0.9"
 quick-xml = "0.42"
 regex = "1"
+# Keeps the vault key out of swap (mlock / VirtualLock) behind a safe API.
+region = "4"
 scrypt = "0.12"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha1 = "0.11.0"

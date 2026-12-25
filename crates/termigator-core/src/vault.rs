@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, Once, PoisonError};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -620,15 +620,51 @@ pub fn strip_plaintext_passwords(conns: &[Value]) -> Vec<Value> {
 
 // ---- per-process key ----------------------------------------------------------
 
-static SESSION_KEY: Mutex<Option<Secret>> = Mutex::new(None);
+/// The session key with its memory page locked out of swap. `_lock` comes first: the page is
+/// unlocked before the key's memory is given back.
+struct HeldKey {
+    _lock: Option<region::LockGuard>,
+    key: Secret,
+}
+
+impl HeldKey {
+    /// Moving a [`Secret`] does not move its bytes, so they are locked where they are.
+    fn new(key: Secret) -> Self {
+        let lock = region::lock(key.0.as_ptr(), key.0.len());
+        if let Err(e) = &lock {
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                eprintln!("termigator: the vault key may be written to swap, locking its memory failed: {e}");
+            });
+        }
+        Self {
+            _lock: lock.ok(),
+            key,
+        }
+    }
+}
+
+impl Drop for HeldKey {
+    /// Wiped while the page is still locked.
+    fn drop(&mut self) {
+        self.key.0.zeroize();
+    }
+}
+
+static SESSION_KEY: Mutex<Option<HeldKey>> = Mutex::new(None);
 
 pub fn remember_key(key: Option<Secret>) {
-    *SESSION_KEY.lock().unwrap_or_else(PoisonError::into_inner) = key;
+    let mut held = SESSION_KEY.lock().unwrap_or_else(PoisonError::into_inner);
+    // The old key goes first: page locks do not nest, so releasing it later would unlock a new
+    // key on the same page.
+    *held = None;
+    *held = key.map(HeldKey::new);
 }
 
 pub fn session_key() -> Option<Secret> {
     SESSION_KEY
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+        .as_ref()
+        .map(|held| held.key.clone())
 }

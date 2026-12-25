@@ -17,6 +17,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   and stops when a folder is too large to list instead of taking the rest for missing.
 - Files: downloading, viewing or editing a file whose name ends in a space reached the file without it.
 - Windows: a name with a backslash from a server cannot leave the download folder.
+- Security: the key made from the master password is kept out of swap while Termigator runs, and more of the
+  temporary copies of the key and the master password are wiped after use. The
+  security guide says what this does not cover.
 
 ## [0.12.0] - 2026-12-23
 
