@@ -10,9 +10,15 @@
 [Report a problem](https://github.com/Ernold11/Termigator/issues)
 
 [![CI](https://github.com/Ernold11/Termigator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ernold11/Termigator/actions/workflows/ci.yml?query=branch%3Amain)
-[![Latest release](https://img.shields.io/github/v/release/Ernold11/Termigator?label=release)](https://github.com/Ernold11/Termigator/releases/latest)
+[![CodeQL](https://github.com/Ernold11/Termigator/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/Ernold11/Termigator/actions/workflows/github-code-scanning/codeql)
+[![Latest release](https://img.shields.io/github/v/release/Ernold11/Termigator?label=release&logo=github)](https://github.com/Ernold11/Termigator/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Ernold11/Termigator/total?label=downloads&logo=github&color=blue)](https://github.com/Ernold11/Termigator/releases)
+[![Stars](https://img.shields.io/github/stars/Ernold11/Termigator?style=flat&label=stars&logo=github&color=blue)](https://github.com/Ernold11/Termigator)
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Platforms: Linux, Windows 11, macOS (experimental)](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%2011%20%7C%20macOS%20%28experimental%29-lightgrey)](https://ernold11.github.io/Termigator/)
+[![Platforms: Linux, Windows 11, macOS (experimental)](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%2011%20%7C%20macOS%20%28experimental%29-lightgrey?logo=linux&logoColor=white)](https://ernold11.github.io/Termigator/guide/install.html)
+[![Rust 1.99+](https://img.shields.io/badge/Rust-1.99%2B-CE412B?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Qt 6.10+](https://img.shields.io/badge/Qt-6.10%2B-41CD52?logo=qt&logoColor=white)](https://www.qt.io/)
 
 </div>
 
