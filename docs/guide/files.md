@@ -59,7 +59,8 @@ time.
 2. Press **Compare** to see the plan.
 3. Press **Synchronize** to carry it out.
 
-Files are never deleted. The server needs GNU `find`, so this does not work with BusyBox or Windows servers.
+Files are never deleted. Links and special files are never copied or replaced, and a folder too large to list
+completely is refused. The server needs GNU `find`, so this does not work with BusyBox or Windows servers.
 
 ## After sudo or su
 

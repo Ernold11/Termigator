@@ -44,7 +44,9 @@ the system allows it.
   write it to swap; if the system refuses the lock, Termigator says so on its standard error output and works on.
 - The lock does not cover hibernation (all memory goes to disk), crash dumps, the short-lived copies made while
   a password is opened, the master password in the text field you typed it into, or the opened passwords.
-  Encrypt the disk and the swap if someone else could get hold of them.
+- **Encrypt the whole disk, swap included**, if someone else could get hold of the computer or its disk. That
+  covers what reaches the disk in these cases, and also passwords saved as plain text. It protects a computer
+  that is switched off or hibernated, not one that is running and unlocked.
 - A weak master password can be guessed by someone who has a copy of the files.
 - Setting a master password does not change older backups or `*.before-restore` files. Delete those, or keep
   them as secret as the passwords in them.

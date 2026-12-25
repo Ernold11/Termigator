@@ -2,8 +2,8 @@
 
 | Part | License | Text |
 |---|---|---|
-| Termigator's own code (`crates/termigator`, `crates/termigator-core`, `crates/termigator-term-bridge`) | MIT | `MIT.txt` (also `../LICENSE`) |
-| `ghostty-vt` / `ghostty-vt-sys` crates (Rust wrapper, `crates/termigator-term-bridge`) | Apache-2.0 | in the crate (`LICENSE`); copied into `THIRD-PARTY-RUST.txt` of every package |
+| Termigator's own code (`crates/termigator`, `crates/termigator-core`, `crates/termigator-term`, `crates/termigator-term-bridge`) | MIT | `MIT.txt` (also `../LICENSE`) |
+| `ghostty-vt` / `ghostty-vt-sys` crates (Rust wrapper, `crates/termigator-term`) | Apache-2.0 | in the crate (`LICENSE`); copied into `THIRD-PARTY-RUST.txt` of every package |
 | libghostty-vt 1.0.1 (the terminal engine inside those crates) and the code it vendors (simdutf, highway, …) | MIT © Mitchell Hashimoto, Ghostty contributors; vendored parts MIT / Apache-2.0 / BSD-3-Clause | `LICENSE-GHOSTTY` in the crate and the release's licence files, in `THIRD-PARTY-RUST.txt` |
 | Distribution logos (`assets/distros/*.svg`, the badge of a detected Linux distribution) | CC0-1.0, except `nixos.svg`: CC-BY-4.0 | from [Simple Icons](https://simpleicons.org) (unmodified); see the trademark note below. `nixos.svg`: the NixOS snowflake by Tim Cuthbertson, © NixOS Foundation, [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (https://github.com/NixOS/nixos-artwork). A distribution whose logo is under a stricter licence (Garuda Linux: GPL-3.0) or not in Simple Icons (Oracle Linux, Amazon Linux) shows Tux (`linux.svg`, CC0-1.0) |
 | Termigator logo and icons (`assets/termigator-*`, `assets/termigator.ico`, `assets/icons/`, `assets/status/`) | MIT | made for this project with ChatGPT (OpenAI) image generation; released with the code under `MIT.txt` to the extent they are protected (AI-generated images may not be copyrightable in some jurisdictions) |
@@ -31,11 +31,12 @@ Licenses of crates.io dependencies are policed by `deny.toml` (cargo-deny in CI)
 - `THIRD-PARTY-RUST.txt` — every crates.io crate linked into the binary (name, version, licence, source and
   the crate's licence files) plus libghostty-vt and the code it vendors, from the pinned release. In every
   package: `.deb` (`/usr/share/doc/termigator/`), Arch (`/usr/share/licenses/termigator/`), AppImage and the
-  bundled `.deb` (`usr/share/licenses/termigator/`), Windows (`share\licenses\termigator\`).
-- `packages/` — for the trees that bundle libraries (AppImage, bundled `.deb`, Windows installer): one folder of
+  bundled `.deb` (`usr/share/licenses/termigator/`), Fedora (`/usr/share/licenses/termigator/`), Windows
+  (`share\licenses\termigator\`), macOS (`Contents/Resources/licenses/termigator/` in the app).
+- `packages/` — for the trees that bundle libraries (AppImage, bundled `.deb`, Windows installer, macOS app): one folder of
   licence texts per distribution package a bundled file comes from (Qt, KF6, glibc, ICU, fonts, …) and
-  `PACKAGES.txt` with name, version, licence and homepage. The native `.deb` and Arch packages use the system's
-  libraries, so they need none. On Windows the texts come from the Linux packages of the same projects
+  `PACKAGES.txt` with name, version, licence and homepage. The native `.deb`, Arch and Fedora packages use the system's
+  libraries, so they need none. On Windows and macOS the texts come from the Linux packages of the same projects
   (`scripts/windows-share.sh`); `make-windows-installer.ps1` stops when a DLL has no licence folder.
 
 LGPL libraries (Qt, KF6, glibc, …) are linked dynamically and can be replaced in the bundled trees.
@@ -50,5 +51,6 @@ same download page), and `SOURCES.txt` beside `PACKAGES.txt` lists them:
   staged file comes from (matched by path and SHA-256 with Craft's install database), the source archive
   Craft builds from and its blueprint with the patches; plus KDE's release archives of the Breeze colour
   schemes and dark icons in `share\` (`scripts/make-windows-installer.ps1`, `scripts/windows-share.sh`).
+- `Termigator-<version>-macos-arm64-sources.tar` — the same for the macOS app, made by `scripts/make-macos.sh`.
 
-The native `.deb` and the Arch package bundle nothing: the distribution provides those sources.
+The native `.deb`, the Arch and the Fedora package bundle nothing: the distribution provides those sources.

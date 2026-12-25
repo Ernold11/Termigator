@@ -18,14 +18,14 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Distribution and desktop (e.g. Arch Linux, KDE Plasma 6.5, Wayland) or Windows version
+      description: Distribution and desktop (e.g. Arch Linux, KDE Plasma 6.5, Wayland) or Windows / macOS version
     validations:
       required: true
   - type: dropdown
     id: install
     attributes:
       label: Installed from
-      options: [.deb, bundled .deb (Mint / Ubuntu 24.04), Arch package, AppImage, Windows installer, source (install.sh / cargo)]
+      options: [.deb, bundled .deb (Mint / Ubuntu 24.04), Arch package, Fedora package (.rpm), AppImage, Windows installer, macOS image (.dmg), source (install.sh / cargo)]
     validations:
       required: true
   - type: textarea

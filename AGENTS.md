@@ -8,7 +8,8 @@ Termigator is an SSH / RDP / VNC / telnet / serial launcher with an embedded ter
 (edition 2024, 1.99+), Qt 6.10+ through cxx-qt 0.10 (pinned `=0.10.0`), QML, KF6. Linux, Windows 11 and, experimental,
 macOS on Apple Silicon. CI (`.github/workflows/ci.yml`) runs the Linux checks and the core on Windows and macOS;
 `.github/workflows/release.yml` (a tag `v*`) builds every package, the Windows installer too, smoke-tests them,
-signs the installer for the updater and makes a draft GitHub Release. The end-to-end tests against a real OpenSSH
+signs the installer for the updater and makes a draft GitHub Release; `dependencies.yml` runs `cargo deny` weekly and
+opens a pull request with a full `cargo update`; `clients.yml` (by hand) tries the real RDP and VNC clients. The end-to-end tests against a real OpenSSH
 server run only locally (`scripts/e2e-sshd.sh`, then `cargo test -p termigator --test e2e_ssh -- --ignored --test-threads=1`). Run the checks below locally before pushing.
 
 ## Commands

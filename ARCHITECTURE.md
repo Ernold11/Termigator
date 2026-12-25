@@ -270,18 +270,26 @@ the Qt thread queue. Nothing blocking runs on the GUI thread, with these known e
 8. Network tools: host matches `^[A-Za-z0-9_.:%\-]+$` and has no leading `-`.
 9. `private_runtime_dir`: mode 0700, owned by the current uid, not a symlink (ControlPath, control
    socket).
-10. Sync: `safe_rel` (no empty, `.`, `..`, leading `/`) and `local_target` (inside the root).
+10. Sync: `safe_rel` (no empty, `.`, `..`, leading `/`) and `local_target` (inside the root). Links and special
+    files are never copied or copied over, nor anything below them; a listing cut at the output limit is refused.
 11. `rm -rf` rejects `""`, `/`, `.`, `..`.
-12. Every remote path goes through `shell::quote`; `sftp_quote` for sftp batch files.
+12. Every remote path is quoted for the shell that reads it: single quotes with a backslash kept outside
+    them (fish reads it as an escape inside), doubled quotes including the typographic ones for PowerShell,
+    `sftp_quote` for sftp batch files.
 13. With a vault configured, plain-text passwords are stripped before writing to disk.
 14. Key generation never overwrites an existing file; the name does not start with `-`.
 15. The terminal opens only http/https/ftp/mailto/file links.
 16. Commands run through the host's login shell (copy, move, delete, folder size, free space) refuse
     paths with a backslash (fish reads it as an escape).
 17. Names written on this computer from a host must not contain `\`, `/`, `:` or control characters,
-    nor end in a dot or space: downloads and relays refuse them, view/edit copies are named `file`
-    instead. The relay folder and the temporary copies are private to the user.
+    nor end in a dot or space: Commander downloads and relays refuse them, view/edit copies are named
+    `file` instead. A Files download refuses only a name that would leave the folder (`/`, `..`, on Windows
+    also `\` and `:`). The relay folder and the temporary copies are private to the user.
 18. Viewing or editing a file never opens an executable type with the default application.
+19. The vault key is held in memory locked out of swap (`region`; when the system refuses, one warning on
+    stderr and the key is kept unlocked) and wiped when replaced, forgotten or dropped. Pages do not count
+    locks, so the old key is released before the new one is locked.
+20. Text from a server (file names, link targets) is shown as plain text, never as markup.
 
 Other attack surface: the cxx FFI (byte types and ids only, no raw pointers in the Rust API), the
 C++ code (review security-sensitive changes), and `unsafe`, which is forbidden in `termigator-core`.
@@ -516,7 +524,8 @@ development; the app uses the normal `termigator` directory and socket (section 
 **Status:** Accepted. All code (Rust, QML, C++ glue) is MIT and so is the binary as a whole; the
 terminal engine (ghostty-vt / libghostty-vt) is permissively licensed. Built-in colour schemes in
 `color-schemes/` are original palette definitions (MIT). `LICENSES/README.md` tabulates licences and
-`cargo-deny` (`deny.toml`) checks dependency licences with no GPL exception.
+`cargo-deny` (`deny.toml`) checks dependency licences with no GPL exception, and advisories: in CI and weekly
+(`.github/workflows/dependencies.yml`, which also opens a pull request with a full `cargo update`).
 
 ### ADR-15: Terminal engine on ghostty-vt
 

@@ -44,6 +44,9 @@ If you do not have the master password at hand, type the password again.
 
 Removing the master password writes the saved passwords back as plain text.
 
+A master password does not replace disk encryption. On a laptop, or wherever someone else could get hold of the
+disk, encrypt the whole disk and the swap too: [Security](security.md#saved-passwords) says why.
+
 ## Share one login between entries
 
 **Tools → Credentials…** stores a named login. Pick it under **Credential** in an SSH or RDP entry. When the password
