@@ -1,7 +1,8 @@
 # Weekly update pull requests for the crates.io dependencies and the GitHub Actions of the CI.
 # cxx-qt and ghostty-vt are pinned exactly on purpose (Cargo.toml) and are updated by hand.
-# So is cxx: cxx-gen (used by cxx-qt-build) must have the same release number or linking fails, and
-# Dependabot leaves it behind. Before each release: cargo update -p cxx -p cxx-build -p cxx-gen
+# cxx, cxx-build and cxx-gen (used by cxx-qt-build) must have the same release number or linking
+# fails, and Dependabot leaves cxx-gen behind: the weekly cargo update (workflows/dependencies.yml)
+# moves the three together.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -12,6 +13,9 @@ updates:
     ignore:
       - dependency-name: "cxx*"
       - dependency-name: "ghostty-vt"
+      # Patch releases come with the weekly cargo update (workflows/dependencies.yml).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]
       # termigator-core uses the versions portable-pty requires (nix 0.28, winreg 0.10), so the
       # binary has one copy of each; a newer one comes with a portable-pty that needs it.
       - dependency-name: "nix"

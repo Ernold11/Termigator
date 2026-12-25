@@ -1,0 +1,82 @@
+# Weekly, also when nobody pushes: cargo-deny against new advisories, and a pull request with a full
+# `cargo update` (Cargo.lock only). Dependabot proposes the updates that change Cargo.toml.
+# The branch deps/cargo-update is overwritten by every run: do not commit to it by hand.
+name: Dependencies
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deny:
+    # Gitea Actions reads .github/workflows too; this belongs to GitHub only.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: System packages (cargo-deny)
+        run: pacman -Syu --noconfirm --needed nodejs git cargo-deny
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: cargo deny
+        run: cargo deny check
+
+  # Resolves versions only: no dependency's code runs next to the write token.
+  update:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      # A release younger than this is left for the next week.
+      CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: "7 days"
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: deps/cargo-update
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain (pinned; the publish age needs Cargo 1.100+)
+        run: |
+          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+
+      - name: cargo update
+        run: cargo update --color never 2>&1 | tee "$RUNNER_TEMP/update.log"
+
+      # cxx-qt-build uses cxx-gen: another release number than cxx fails at link time.
+      - name: cxx, cxx-build and cxx-gen must match
+        run: |
+          ver() { grep -A1 "^name = \"$1\"$" Cargo.lock | sed -n 's/^version = ".*\.\([0-9]*\)"$/\1/p'; }
+          echo "cxx $(ver cxx), cxx-build $(ver cxx-build), cxx-gen $(ver cxx-gen)"
+          test -n "$(ver cxx)"
+          test "$(ver cxx)" = "$(ver cxx-gen)"
+          test "$(ver cxx)" = "$(ver cxx-build)"
+
+      - name: Pull request
+        run: |
+          if git diff --quiet -- Cargo.lock; then echo "Nothing to update"; exit 0; fi
+          { echo '```'; cat "$RUNNER_TEMP/update.log"; echo '```'; } > "$RUNNER_TEMP/body.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -m "Weekly cargo update" -- Cargo.lock
+          git push --force origin "$BRANCH"
+          # Not a fork's pull request from a branch of the same name.
+          number=$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository | not) | .number')
+          if [ -n "$number" ]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -F body=@"$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "Weekly cargo update" --body-file "$RUNNER_TEMP/body.md"
+          fi
