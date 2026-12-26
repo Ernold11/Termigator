@@ -42,7 +42,14 @@ the system allows it.
   configuration stay readable.
 - After unlocking, the key stays in memory while Termigator runs. Its memory is locked, so the system does not
   write it to swap; if the system refuses the lock, Termigator says so on its standard error output and works on.
-- The lock does not cover hibernation (all memory goes to disk), crash dumps, the short-lived copies made while
+- **Tools → Lock saved passwords** wipes the key, and so does a coming sleep or, if you turn it on, a time without
+  input ([how](passwords.md#lock-the-saved-passwords)). It also drops the passwords typed into Files and those kept for
+  finished transfers. It does not end what is connected: an open session stays open, and while OpenSSH keeps a
+  shared connection to a host, Files still reaches that host. Copies the interface made of a password you typed are
+  released, not overwritten.
+- On macOS nothing locks before a sleep. On Windows computers with Modern Standby Termigator asks to be told about
+  a sleep, but Microsoft does not promise that every one is announced.
+- Keeping the key out of swap does not cover hibernation (all memory goes to disk), crash dumps, the short-lived copies made while
   a password is opened, the master password in the text field you typed it into, or the opened passwords.
 - **Encrypt the whole disk, swap included**, if someone else could get hold of the computer or its disk. That
   covers what reaches the disk in these cases, and also passwords saved as plain text. It protects a computer
@@ -99,7 +106,7 @@ prompt, not the jump host's.
 The installed Windows version can download and install an update after you choose it. It checks the
 installer's signature against a key built into the app
 ([details](https://github.com/Ernold11/Termigator/blob/main/packaging/windows/UPDATES.md)). The installer
-itself is not Authenticode-signed, so check your first download against `SHA256SUMS`.
+itself is not Authenticode-signed, so [check your first download](install.md#check-the-download).
 
 ## Other things to know
 

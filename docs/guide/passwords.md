@@ -44,6 +44,22 @@ If you do not have the master password at hand, type the password again.
 
 Removing the master password writes the saved passwords back as plain text.
 
+## Lock the saved passwords
+
+**Tools → Lock saved passwords** makes Termigator forget the master password, as if you had just started it. The
+next time a saved password is needed, it asks again. The passwords also lock on their own:
+
+- **Before the computer sleeps** (Linux with systemd-logind, and Windows). On by default.
+- **When idle:** after 5, 15, 30 or 60 minutes without a key press or mouse move in Termigator. Off by default. A running
+  transfer is waited for.
+
+Both are under **Settings → Configure Termigator… → Application**.
+
+Open sessions, tunnels and the transfers already running go on. A transfer still waiting in the queue, or the second
+half of one between two hosts, may fail where the built-in helper hands over the password (Windows, macOS, jump
+hosts): retry it. A tab that reconnects by itself waits and says that the saved passwords
+are locked; unlock once and all of them connect. Passwords you typed into the Files panel are forgotten too.
+
 A master password does not replace disk encryption. On a laptop, or wherever someone else could get hold of the
 disk, encrypt the whole disk and the swap too: [Security](security.md#saved-passwords) says why.
 

@@ -30,6 +30,13 @@ sha256sum -c SHA256SUMS --ignore-missing
 On Windows, compare the output of `Get-FileHash .\termigator-<version>-setup.exe` in PowerShell with the line in
 `SHA256SUMS`.
 
+From version 0.12.2 you can also check that a file was built by this repository's release workflow and not
+replaced later. This needs the [GitHub CLI](https://cli.github.com/), signed in:
+
+```bash
+gh attestation verify termigator-<version>-setup.exe --repo Ernold11/Termigator
+```
+
 ## Linux
 
 ### Ubuntu and Linux Mint

@@ -89,6 +89,8 @@ window:
   check_updates: false          # default true
   close_action: ask             # ask, tray or exit
   quick_history_limit: 0        # default 20; 0 remembers nothing
+  vault_lock_on_sleep: true     # forget the master password before a sleep; default true
+  vault_lock_idle_minutes: 15   # and when idle: 5, 15, 30 or 60; default 0, never
 
 launch:
   ssh_keepalive_seconds: 15

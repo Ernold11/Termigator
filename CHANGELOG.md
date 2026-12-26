@@ -5,6 +5,54 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-26
+
+### Added
+
+- **Tools > Lock saved passwords** forgets the master password until a saved password is needed again; open sessions
+  go on. The passwords also lock before the computer sleeps (Linux, Windows) and, if you turn it on, after a time
+  without input: Settings > Application.
+- Every release file carries a signed statement of the commit and workflow it was built from:
+  `gh attestation verify <file> --repo Ernold11/Termigator`.
+
+### Changed
+
+- The CPU / RAM / disk / network row takes the background and opacity of the pane it is in. A new "Footer style" in Settings > Appearance can keep it grey until a value needs attention ("Quiet").
+- KDE Plasma: with the interface theme on Automatic, Termigator takes the desktop's color scheme and icons with every
+  application style (Darkly, Klassy, Kvantum, …), not only with Breeze. Pick Light or Dark for the former Breeze colors.
+- Windows: the interface is drawn by KDE's Qt Quick Breeze style (LGPL); a saved "Breeze" choice carries over.
+- Windows: the installer shows the terms of the Microsoft libraries it carries; an update from inside the app asks
+  for them once.
+- Windows: the buttons of the Settings window no longer end up behind the taskbar.
+- With thousands of hosts the list, its search, editing a host and opening the connection editor respond faster.
+- Hosts and Files: the icons, texts and keys of the context menus line up, every entry of a host's menu has its own
+  icon, and a menu cut by a small window shows its scroll bar at once.
+
+### Fixed
+
+- Reconnect, Duplicate and the retry of a transfer work after the master password was changed; the open tabs and
+  jobs kept a password that no longer opened. Tabs now also use a password changed in the entry meanwhile.
+- Close pane asks before it drops a Files or Commander tab with unfinished transfers or files opened with Edit.
+- Files and Commander: moving on a host whose login shell is csh or tcsh works.
+- Synchronize: the "Why" column wraps, so the warning about replacing a newer file is read whole.
+- Files: a `cd` typed in the terminal while a file operation runs is followed after it, not dropped.
+- Files and Commander: an operation started while another one runs says "Busy" instead of doing nothing.
+- Files: a Windows folder reported by the terminal (an ssh to a Windows machine inside the session) no longer
+  switches a Linux host's panel to Windows mode.
+- Commander: `F5` / `F6` no longer acts on another folder's files when the source side changed folders
+  under the destination window.
+- Closing a Files or Commander tab in which a file was opened with Edit, or quitting, asks first: later saves
+  are not uploaded. The question names those files.
+- Files: Permissions, Edit and New Folder refuse a path with a backslash, as delete and copy already do
+  (with a `fish` login shell a crafted name could run a command on the host).
+- Commander: names with `:` or a trailing dot or space copy between Linux / macOS sides instead of refusing
+  the whole selection.
+- Files: after a failed delete, move or copy on a host the folder lists again.
+- Ubuntu 26.04 / Mint (Qt 6.10): a right click on the sidebar's Hosts / Files tabs only opens the menu,
+  without switching the tab.
+- Packages carry the licence notice of PyYAML, which part of the YAML code is ported from, and the macOS one
+  the GPL text of KDE's Breeze widget style (it named only the LGPL).
+
 ## [0.12.1] - 2026-12-25
 ### Fixed
 

@@ -288,7 +288,11 @@ the Qt thread queue. Nothing blocking runs on the GUI thread, with these known e
 18. Viewing or editing a file never opens an executable type with the default application.
 19. The vault key is held in memory locked out of swap (`region`; when the system refuses, one warning on
     stderr and the key is kept unlocked) and wiped when replaced, forgotten or dropped. Pages do not count
-    locks, so the old key is released before the new one is locked.
+    locks, so the old key is released before the new one is locked. `vault::lock()` is the only way to
+    forget it: it also ends the askpass tokens and raises the generation, so an unlock still running cannot
+    bring the key back. `VaultHost.lockNow()` (menu, sleep, idle) adds what the UI keeps: passwords typed into
+    Files, environments of ended transfers and of command tabs. Whatever starts a login again (Reconnect,
+    Retry) reads the password from the current entry; tabs keep none.
 20. Text from a server (file names, link targets) is shown as plain text, never as markup.
 
 Other attack surface: the cxx FFI (byte types and ids only, no raw pointers in the Rust API), the
@@ -399,6 +403,8 @@ provides no native `MessageDialog` for QtQuick.Dialogs).
 context menus and tray through `Qt.labs.platform` (QMenu/QSystemTrayIcon under QApplication, SNI
 tray); file and message dialogs through `QtQuick.Dialogs`; forms in `Kirigami.FormLayout`;
 preferences in `kirigami-addons` ConfigurationView; mnemonics from qqc2-desktop-style.
+On Windows the default style is KDE's `org.kde.breeze` (LGPL, built by `scripts/build-breeze-style.ps1`
+with our patch): `org.kde.desktop` draws through the Breeze widget style, which is GPL and not shipped there.
 
 **Alternatives.** QWidget + QQuickWidget hybrid (more C++, mixes two UI paradigms); GTK4 + VTE and
 iced/egui (look foreign on Plasma, different terminal engine).

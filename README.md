@@ -117,9 +117,11 @@ privately, as described in [SECURITY.md](SECURITY.md).
 Termigator's own code is MIT (`LICENSE`). The binary also links permissively licensed third-party
 code: Ghostty's terminal engine (libghostty-vt, MIT; its Rust wrapper `ghostty-vt`, Apache-2.0), other
 Rust crates (MIT, Apache-2.0, BSD, ISC, Zlib, one MPL-2.0) — every package carries their texts in
-`THIRD-PARTY-RUST.txt`. Qt and the KDE Frameworks (LGPL) are linked dynamically; the packages that carry
-them (AppImage, the Mint package, the macOS image, the Windows installer, which also carries Microsoft's Visual C++ runtime)
-include their licences, and their sources are published with each release (`SOURCES.txt`). The logo was
+`THIRD-PARTY-RUST.txt`. Its YAML code is ported in part from PyYAML (MIT, © Ingy döt Net, Kirill Simonov).
+Qt and the KDE Frameworks (LGPL) are linked dynamically. The AppImage, the Mint package, the macOS image and the
+Windows installer carry them, the first three also KDE's Breeze widget style (GPL-2.0-or-later), the Windows one
+`qqc2-breeze-style` (LGPL) and Microsoft's Visual C++ runtime (terms: `packaging/windows/MICROSOFT-RUNTIME.txt`).
+They include the licences, and the sources are published with each release (`SOURCES.txt`). The logo was
 made for this project with an image generator (ChatGPT). Distribution logos come from Simple Icons
 (CC0-1.0; the NixOS logo CC-BY-4.0). See `LICENSES/README.md` and `ARCHITECTURE.md` (ADR-14).
 
