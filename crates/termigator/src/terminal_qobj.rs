@@ -118,6 +118,15 @@ pub mod qobject {
         #[qinvokable]
         fn restart_requested(self: Pin<&mut TerminalCore>);
 
+        /// The replacement of this tab cannot start (`restart`, `reconnect`, `retry_plain`): the
+        /// tab stays and says why; `locked`: until `unlocked`.
+        #[qinvokable]
+        fn start_refused(self: Pin<&mut TerminalCore>, reason: &QString, locked: bool);
+
+        /// The master password was entered: a tab waiting for it goes on.
+        #[qinvokable]
+        fn unlocked(self: Pin<&mut TerminalCore>);
+
         /// The tab became the current tab of an active window.
         #[qinvokable]
         fn tab_seen(self: Pin<&mut TerminalCore>);

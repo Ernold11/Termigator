@@ -1,0 +1,6 @@
+# zizmor (the "workflows" job of ci.yml).
+rules:
+  # archlinux:latest on purpose: every job starts with a full pacman -Syu, so a pinned image would
+  # end up with the same packages.
+  unpinned-images:
+    disable: true

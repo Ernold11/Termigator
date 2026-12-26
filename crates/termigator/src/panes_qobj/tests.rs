@@ -752,3 +752,179 @@ fn qml_panes_snapshot_records_keys_are_parsed_by_parse_records() {
          (sent: {sent:?}, read: {read:?})"
     );
 }
+
+// ---- logging a tab in again (reconnect, R, duplicate) ------------------------------------------
+
+fn vault_key(master: &str) -> Secret {
+    termigator_core::vault::create_vault_with_salt(master, &[1; 16], &[2; 12], (1 << 10, 8, 1))
+        .expect("vault")
+        .1
+}
+
+/// `yaml` (a flow map) with `password` sealed for it.
+fn sealed(yaml: &str, password: &str, key: &Secret) -> Value {
+    let mut e = entry(yaml);
+    let token = termigator_core::vault::seal_entry(key, password, &e).expect("seal");
+    set(&mut e, "password", Value::Str(token));
+    e
+}
+
+fn config(connections: Vec<Value>) -> Value {
+    let mut c = cfg("vault: {salt: abc, check: def}\n");
+    set(&mut c, "connections", Value::Seq(connections));
+    c
+}
+
+fn set(map: &mut Value, key: &str, value: Value) {
+    let Value::Map(pairs) = map else { panic!() };
+    pairs.retain(|(k, _)| *k != Value::Str(key.to_owned()));
+    pairs.push((Value::Str(key.to_owned()), value));
+}
+
+fn login(cfg: &Value, conn: &Value, key: Option<&Secret>) -> Result<TabLogin, Stop> {
+    tab_login(cfg, conn, key, StartSizes::default())
+}
+
+fn names(l: &TabLogin) -> Vec<&str> {
+    l.env.iter().map(|(k, _)| k.as_str()).collect()
+}
+
+const WEB: &str = "{label: web, host: h, user: u}";
+
+#[test]
+fn tab_login_after_a_new_master_opens_the_current_entry() {
+    let (old, new) = (vault_key("old"), vault_key("new"));
+    let tab = sealed(WEB, "pw", &old);
+    let c = config(vec![sealed(WEB, "pw", &new)]);
+    let l = login(&c, &tab, Some(&new)).expect("the tab logs in with the entry's password");
+    assert!(names(&l).contains(&"SSH_ASKPASS"), "{:?}", names(&l));
+    assert_eq!(l.inner, None, "an SSH tab keeps its command");
+}
+
+#[test]
+fn tab_login_never_takes_the_password_of_another_target() {
+    let key = vault_key("m");
+    let tab = entry(WEB);
+    let c = config(vec![
+        sealed("{label: web, host: other, user: u}", "pw", &key),
+        sealed("{label: elsewhere, host: h, user: u}", "pw", &key),
+    ]);
+    let l = login(&c, &tab, Some(&key)).expect("nothing to decrypt");
+    assert!(l.env.is_empty(), "{:?}", names(&l));
+}
+
+/// One private address behind two jump hosts is two machines, also once the tab's own entry is gone.
+#[test]
+fn tab_login_never_takes_the_password_of_the_same_address_behind_another_jump_host() {
+    let key = vault_key("m");
+    let via =
+        |jump: &str| format!("{{label: router, host: 10.0.0.1, user: u, proxy_jump: {jump}}}");
+    let tab = entry(&via("b"));
+    let both = config(vec![
+        sealed(&via("a"), "pw-a", &key),
+        sealed(&via("b"), "pw-b", &key),
+    ]);
+    let l = login(&both, &tab, Some(&key)).expect("login");
+    assert_eq!(
+        answer(&l, "u@10.0.0.1's password: ").as_deref(),
+        Some("pw-b\n")
+    );
+    let other = config(vec![sealed(&via("a"), "pw-a", &key)]);
+    let l = login(&other, &tab, Some(&key)).expect("nothing to decrypt");
+    assert!(l.env.is_empty(), "{:?}", names(&l));
+}
+
+/// The same behind two SSH gateways (RDP, VNC).
+#[test]
+fn tab_login_never_takes_the_password_of_the_same_address_behind_another_gateway() {
+    let key = vault_key("m");
+    let via = |gw: &str| {
+        format!("{{label: pc, protocol: vnc, host: 10.0.0.1, user: u, ssh_gateway: {gw}}}")
+    };
+    let c = config(vec![
+        sealed(&via("a"), "pw-a", &key),
+        sealed(&via("b"), "pw-b", &key),
+    ]);
+    let got = termigator_core::credentials::reveal_current(&c, &entry(&via("b")), Some(&key))
+        .expect("reveal");
+    assert_eq!(got.get("password"), Some(&Value::Str("pw-b".to_owned())));
+}
+
+/// "Open terminal here" with a password typed into Files: the entry has none saved.
+#[test]
+fn tab_login_keeps_a_typed_password_when_none_is_saved() {
+    let tab = entry("{label: web, host: h, user: u, password: typed}");
+    let c = config(vec![entry(WEB)]);
+    let l = login(&c, &tab, None).expect("login");
+    assert_eq!(answer(&l, "u@h's password: ").as_deref(), Some("typed\n"));
+}
+
+/// The tab's command still goes through its jump host: the helper must answer the target only.
+#[test]
+fn tab_login_keeps_the_jump_host_of_the_tab() {
+    let key = vault_key("m");
+    let tab = entry("{label: web, host: h, user: u, proxy_jump: jump}");
+    let c = config(vec![sealed(
+        "{label: web, host: h, user: u, proxy_jump: jump}",
+        "pw",
+        &key,
+    )]);
+    let l = login(&c, &tab, Some(&key)).expect("login");
+    assert!(!names(&l).contains(&"SSHPASS"));
+    assert_eq!(answer(&l, "u@jump's password: "), None);
+    assert_eq!(answer(&l, "u@h's password: ").as_deref(), Some("pw\n"));
+}
+
+/// What the askpass helper would answer to `prompt` with the tab's environment.
+fn answer(l: &TabLogin, prompt: &str) -> Option<String> {
+    use termigator_core::proto::askpass::{CHANNEL_ENV, TOKEN_ENV, fetch};
+    let get = |name: &str| {
+        let (_, v) = l.env.iter().find(|(k, _)| k == name).expect("askpass env");
+        String::from_utf8(v.expose().to_vec()).expect("text")
+    };
+    fetch(
+        std::path::Path::new(&get(CHANNEL_ENV)),
+        &get(TOKEN_ENV),
+        prompt,
+    )
+    .expect("the broker answers")
+    .map(|b| String::from_utf8(b).expect("text"))
+}
+
+/// An RDP tab through a gateway: the command and the passwords come from the same gateway entry.
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))] // SSHPASS, and mstsc has no SSH gateway
+fn tab_login_of_a_gateway_rdp_follows_the_edited_gateway() {
+    let key = vault_key("m");
+    let rdp = sealed(
+        "{label: win, protocol: rdp, host: w, user: a, ssh_gateway: gw}",
+        "rpw",
+        &key,
+    );
+    let gw = sealed("{label: gw, host: new-gw, user: g}", "gpw", &key);
+    let mut c = config(vec![rdp.clone(), gw]);
+    // A client that is there on every machine: only its presence matters.
+    set(&mut c, "launch", entry("{rdp_client: /bin/sh}"));
+    let l = login(&c, &rdp, Some(&key)).expect("login");
+    assert!(
+        l.inner.as_deref().is_some_and(|i| i.contains("new-gw")),
+        "{:?}",
+        l.inner
+    );
+    let value = |name: &str| {
+        let found = l.env.iter().find(|(k, _)| k == name);
+        found.map(|(_, v)| String::from_utf8_lossy(v.expose()).into_owned())
+    };
+    assert_eq!(value("TERMIGATOR_RDP_PW").as_deref(), Some("rpw"));
+    assert_eq!(value("SSHPASS").as_deref(), Some("gpw"));
+}
+
+#[test]
+fn tab_login_says_locked() {
+    let key = vault_key("m");
+    let tab = sealed(WEB, "pw", &key);
+    let c = config(vec![tab.clone()]);
+    assert!(login(&c, &tab, None).is_err_and(|s| s.locked));
+    // Nothing sealed: nothing to unlock.
+    assert!(login(&c, &entry("{label: x, host: x}"), None).is_ok_and(|l| l.env.is_empty()));
+}

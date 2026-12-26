@@ -13,6 +13,7 @@ use std::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QMap, QMapPair_QString_QVariant, QString, QVariant};
 use serde_json::json;
+use termigator_core::config::doc::Value;
 use termigator_core::config::model::section;
 use termigator_core::hosttree::touch_recent;
 use termigator_core::panes::actions::{
@@ -193,6 +194,16 @@ pub mod qobject {
         /// `_reopen_tab_record` for a restored connection tab: `{inner, env}`, `{}` = drop it.
         #[qinvokable]
         fn reopen_plan(self: &PanesController, entry_json: &QString) -> QVariant;
+
+        /// What logs an open tab in again ([`plans::tab_login`]): `{env, inner, password}`, or
+        /// `{stop, locked}`. `screen` / `pane` as for `connection_plan`.
+        #[qinvokable]
+        fn tab_login(
+            self: &PanesController,
+            conn_json: &QString,
+            screen: &QString,
+            pane: &QString,
+        ) -> QVariant;
 
         /// `_quick_connect` ([`super::quick_plan`]): `{entry}`, `{error}` or `{inner, title,
         /// mode, conn}`; an entry or a session puts the target first in `quick_history` (not
@@ -480,10 +491,7 @@ impl qobject::PanesController {
         };
         let display = std::env::var("DISPLAY").ok();
         let (screen, pane) = (screen.to_string(), pane.to_string());
-        let sizes = StartSizes {
-            screen: Some(screen.as_str()).filter(|s| !s.is_empty()),
-            pane: Some(pane.as_str()).filter(|s| !s.is_empty()),
-        };
+        let sizes = StartSizes::of(&screen, &pane);
         let key = vault::session_key();
         let out = self.with_state(|app| {
             let plan = connection_plan(&app.cfg, &entry, key.as_ref(), display.as_deref(), sizes);
@@ -525,6 +533,17 @@ impl qobject::PanesController {
                 |(inner, env)| reopen_json(&inner, &env, locked),
             );
         crate::qml_variant::from_json(&out)
+    }
+
+    fn tab_login(&self, conn_json: &QString, screen: &QString, pane: &QString) -> QVariant {
+        let key = vault::session_key();
+        let (screen, pane) = (screen.to_string(), pane.to_string());
+        let conn = parse_entry("tab_login", conn_json).unwrap_or(Value::Null);
+        let login = self.with_state(|app| {
+            let sizes = StartSizes::of(&screen, &pane);
+            tab_login(&app.cfg, &conn, key.as_ref(), sizes)
+        });
+        crate::qml_variant::from_json(&tab_login_json(&login))
     }
 
     fn quick_plan(&self, text: &QString) -> QVariant {

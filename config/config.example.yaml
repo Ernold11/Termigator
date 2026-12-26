@@ -10,7 +10,8 @@ window:
   # Default for "New local shell" / "+" when not using a list entry:
   default_terminal: embedded # or: external
   # Qt Quick Controls style, also set in Settings > Configure Termigator > Appearance.
-  # Empty/absent = org.kde.desktop. Applies after a restart.
+  # Empty/absent = org.kde.desktop; on Windows org.kde.breeze (a saved org.kde.desktop counts
+  # as that there). Applies after a restart.
   # quick_style: org.kde.desktop
   # The Hosts / Files panel left or right of the terminals (Settings > Appearance).
   # sidebar_side: left
@@ -37,6 +38,8 @@ window:
   # The CPU / RAM / disk / network row under terminals and file lists. false: nothing is read and,
   # on Windows, no extra connection is opened. Also in Settings > Appearance.
   # resource_footer: true
+  # Its colors. true: "Quiet", gray until a value needs attention. Settings > Appearance.
+  # resource_footer_quiet: false
   # Starting Termigator again brings the running window forward (also from the tray) instead of
   # opening a second one. Off: independent instances. Also in Settings > Application.
   # single_instance: true
@@ -46,6 +49,11 @@ window:
   # Open the host folders that were expanded when Termigator last closed, and keep a collapsed
   # Recent shut (kept in expanded_folders / recent_collapsed). Also in Settings > Application.
   # remember_folders: true
+  # With a master password: forget it before the computer sleeps (not on macOS), and after this
+  # many minutes without a key press or mouse move in Termigator (0 = never, 5, 15, 30 or 60). It
+  # is asked for again when a saved password is needed. Also in Settings > Application.
+  # vault_lock_on_sleep: true
+  # vault_lock_idle_minutes: 0
 
 launch:
   shell: bash

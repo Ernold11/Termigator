@@ -92,6 +92,20 @@ impl Env {
     /// The real machine: `$PATH`, [`private_runtime_dir`], `$HOME`.
     pub fn system() -> Env {
         Env {
+            // Win32-OpenSSH has no ControlMaster.
+            control_dir: if cfg!(windows) {
+                None
+            } else {
+                ssh_control_dir()
+            },
+            ..Env::without_control_dir()
+        }
+    }
+
+    /// [`Env::system`] without making and checking the ControlPath directory, for a line that
+    /// is built only to see whether it can be.
+    pub fn without_control_dir() -> Env {
+        Env {
             // A plain name through the remembered lookup: the host list asks for every entry.
             which: Box::new(|name| match crate::platform::env_var("PATH") {
                 Some(_) if !name.contains('/') => {
@@ -99,12 +113,7 @@ impl Env {
                 }
                 path => which(name, path.as_deref()),
             }),
-            // Win32-OpenSSH has no ControlMaster.
-            control_dir: if cfg!(windows) {
-                None
-            } else {
-                ssh_control_dir()
-            },
+            control_dir: None,
             home: crate::platform::env_var("HOME")
                 .or_else(|| std::env::home_dir().map(|p| p.to_string_lossy().into_owned())),
         }
@@ -172,7 +181,7 @@ pub fn quote_repr(s: &str) -> String {
 
 /// `str.isprintable` for one character (controls, separators, format and private-use characters
 /// that matter in practice are not printable).
-fn printable(c: char) -> bool {
+pub(crate) fn printable(c: char) -> bool {
     let u = c as u32;
     if c == ' ' {
         return true;

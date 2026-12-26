@@ -29,8 +29,8 @@ pub use termigator_core::remote::sync::plan_json;
 
 use crate::app::gates::Released;
 use crate::files_qobj::{
-    SupervisedError, build, classify_ssh, command_env, credentials, err_text, int_list, qs,
-    report_exit, run_blocking_on, spawn_attempt, stripped,
+    SupervisedError, build, classify_ssh, command_env, err_text, int_list, qs, report_exit,
+    run_blocking_on, spawn_attempt, stripped,
 };
 use crate::gate_start::{Begun, begin_gated, settle};
 use crate::inject::Injected;
@@ -89,6 +89,10 @@ pub mod qobject {
         /// The text of the compare / synchronize inputs changed: the plan is void.
         #[qinvokable]
         fn invalidate(self: Pin<&mut FileSyncCore>);
+
+        /// The saved passwords were locked: a typed one is forgotten too.
+        #[qinvokable]
+        fn forget_passwords(self: Pin<&mut FileSyncCore>);
 
         #[qinvokable]
         fn shutdown(self: Pin<&mut FileSyncCore>);
@@ -170,15 +174,10 @@ impl FileSyncCoreRust {
         f(&mut app)
     }
 
-    /// The launch section and the stored credentials as owned snapshots; the borrow ends at
-    /// the clones, before any argv building or worker spawn.
-    fn snapshots(&self) -> (Value, Vec<Value>) {
-        self.with_state(|app| {
-            (
-                section(&app.cfg, "launch").clone(),
-                credentials(&app.cfg).to_vec(),
-            )
-        })
+    /// The launch section as an owned snapshot; the borrow ends at the clone, before any argv
+    /// building or worker spawn.
+    fn launch_section(&self) -> Value {
+        self.with_state(|app| section(&app.cfg, "launch").clone())
     }
 }
 
@@ -211,7 +210,7 @@ impl qobject::FileSyncCore {
         let Some(conn) = self.conn.clone() else {
             return;
         };
-        let (launch, creds) = self.snapshots();
+        let launch = self.launch_section();
         let argv = match build(&conn, &launch, |o| remote_tree_argv(o, &remote)) {
             Ok(a) => a,
             Err(e) => {
@@ -224,7 +223,7 @@ impl qobject::FileSyncCore {
                 return;
             }
         };
-        let env = match command_env(&conn, &creds, &self.label) {
+        let env = match self.with_state(|app| command_env(&app.cfg, &conn, &self.label)) {
             Ok(e) => e,
             Err(e) => {
                 msg(self, "error", &e);
@@ -505,7 +504,7 @@ impl qobject::FileSyncCore {
         let Some(conn) = self.conn.clone() else {
             return;
         };
-        let (launch, creds) = self.snapshots();
+        let launch = self.launch_section();
         let sys_env = Env::system();
         let ops = RemoteOps {
             conn: &conn,
@@ -528,7 +527,7 @@ impl qobject::FileSyncCore {
             self.enqueue_copies(&plan);
             return;
         };
-        let env = match command_env(&conn, &creds, &self.label) {
+        let env = match self.with_state(|app| command_env(&app.cfg, &conn, &self.label)) {
             Ok(e) => e,
             Err(e) => {
                 msg(self, "error", &e);
@@ -668,6 +667,12 @@ impl qobject::FileSyncCore {
         );
         self.as_mut().rust_mut().plan.clear();
         self.queued();
+    }
+
+    fn forget_passwords(mut self: Pin<&mut Self>) {
+        if let Some(conn) = &mut self.as_mut().rust_mut().conn {
+            termigator_core::vault::forget_plain_password(conn);
+        }
     }
 
     fn shutdown(mut self: Pin<&mut Self>) {

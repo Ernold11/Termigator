@@ -471,7 +471,7 @@ fn a_parked_shell_start_of_another_round_is_stale() {
 
 /// The field half of the terminal-user contract (audit 2 D-4): every `u.<field>` the Files
 /// banners read from `terminalUser` is a key of the JSON `user_probe_done`
-/// (termigator-core/src/remote/files.rs) puts into `FilesEffect::UserProbed`. A renamed key
+/// (termigator-core/src/remote/files/side.rs) puts into `FilesEffect::UserProbed`. A renamed key
 /// would hide the "runs as another user" notice instead of failing anywhere.
 #[test]
 fn qml_terminal_user_fields_are_sent_by_user_probed() {
@@ -479,9 +479,9 @@ fn qml_terminal_user_fields_are_sent_by_user_probed() {
 
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../termigator-core/src/remote/files.rs"),
+            .join("../termigator-core/src/remote/files/side.rs"),
     )
-    .expect("termigator-core/src/remote/files.rs");
+    .expect("termigator-core/src/remote/files/side.rs");
     let sent = literal_keys(function_body(&source, "fn user_probe_done("));
 
     let read: std::collections::BTreeSet<String> =

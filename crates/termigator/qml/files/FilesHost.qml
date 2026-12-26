@@ -78,6 +78,32 @@ Item {
         return s;
     }
 
+    // What closing a card would lose: unfinished transfers, and edits still being watched.
+    function closeQuestion(session, cores) {
+        return [session.transfers.question(), editsQuestion(cores)].filter(t => t !== "").join("\n\n");
+    }
+
+    function editsQuestion(cores) {
+        const names = [];
+        for (const c of cores)
+            if (c)
+                names.push(...JSON.parse(c.editNames()));
+        if (names.length === 0)
+            return "";
+        const shown = names.slice(0, 10).map(n => "  • " + n);
+        if (names.length > 10)
+            shown.push("  …");
+        return qsTr("Opened with Edit here:\n%1\n\nChanges saved after closing are not uploaded. Close anyway?").arg(shown.join("\n"));
+    }
+
+    // The same for quitting: every session still alive (the side panel's, the cards').
+    function quitQuestion() {
+        const cores = [];
+        for (const s of host.children)
+            cores.push(s.files, s.leftSide && s.leftSide.files, s.rightSide && s.rightSide.files);
+        return editsQuestion(cores);
+    }
+
     // The host's files in a tab of their own, no terminal.
     function openTab(entryJson) {
         const area = shell.panesArea;
@@ -94,7 +120,7 @@ Item {
         });
         const session = ensureSession(tab);
         session.files.setTarget(entryJson, label);
-        tab.closeQuestion = () => session.transfers.question();
+        tab.closeQuestion = () => closeQuestion(session, [session.files]);
         tab.closing.connect(() => {
             session.shutdown(); // stop its scp jobs
             delete byTab[tab.tabId];
@@ -143,7 +169,7 @@ Item {
             "toolTip": qsTr("Commander — two file columns with one transfer queue")
         });
         const session = ensureCommanderSession(tab);
-        tab.closeQuestion = () => session.transfers.question();
+        tab.closeQuestion = () => closeQuestion(session, [session.leftSide && session.leftSide.files, session.rightSide && session.rightSide.files]);
         shell.ownSidebar(tab, false); // the two columns get the whole width
         tab.closing.connect(() => {
             shell.dropSidebar(tab);

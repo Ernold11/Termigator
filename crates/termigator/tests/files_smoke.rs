@@ -223,12 +223,12 @@ fn files_panel_runs_offscreen_against_a_local_host() {
             let _ = child.kill();
             panic!(
                 "termigator did not quit in time, stderr:\n{}",
-                fs::read_to_string(&log_path).unwrap_or_default()
+                common::read_log(&log_path)
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    let log = fs::read_to_string(&log_path).unwrap_or_default();
+    let log = common::read_log(&log_path);
     assert!(status.success(), "exit {status}, stderr:\n{log}");
     assert!(
         log.contains("FILES_DONE"),

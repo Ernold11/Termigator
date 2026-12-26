@@ -5,8 +5,12 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::name_escapes;
+use serde_json::Value as J;
+
+use super::edit::is_executable_on;
+use super::transfer::name_escapes;
 use super::*;
+use crate::remote::panel::Fingerprint;
 
 /// `which` finds everything; no ControlMaster options (no control directory needed).
 fn fake_env() -> Env {
@@ -529,14 +533,18 @@ fn op_success_refreshes_and_op_failure_says_the_prefix() {
         "",
     );
     assert_eq!(
-        fx,
-        vec![
+        fx[..2],
+        [
             FilesEffect::SetBusy(false),
             FilesEffect::Say(
                 "Could not create the folder: mkdir: cannot create directory 'other'".to_owned()
             ),
         ]
     );
+    let [(_, purpose)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    assert_eq!(purpose, &RunPurpose::List(b"/srv".to_vec()));
 }
 
 /// Commander C4.1: copying and moving on the same host is one cp / mv command on the panel's
@@ -601,6 +609,40 @@ fn host_transfer_runs_cp_or_mv_and_refreshes() {
     assert!(
         line.starts_with("exec sh -c ") && line.ends_with(" sh /srv/dst /srv/a.txt"),
         "{line}"
+    );
+}
+
+/// A `mv` that failed on one name may have moved the others: the folder lists again, and
+/// the error is still what the status says afterwards.
+#[test]
+fn a_failed_host_move_lists_again_and_keeps_its_error() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.host_transfer(
+        &ctx,
+        true,
+        vec![b"/srv/a.txt".to_vec()],
+        b"/srv/dst".to_vec(),
+    );
+    let [(op, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.command_done(&ctx, &mut store, op, 1, b"", b"mv: nope", true, "", "");
+    let [(refresh, purpose)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    assert_eq!(purpose, &RunPurpose::List(b"/srv".to_vec()));
+    let fx = svc.command_done(&ctx, &mut store, refresh, 0, LS_OUT, b"", true, "", "");
+    assert_eq!(
+        says(&fx).last().map(String::as_str),
+        Some("Could not move: mv: nope"),
+        "{fx:?}"
     );
 }
 
@@ -2028,6 +2070,236 @@ fn memory_without_mem_available_is_free_plus_caches() {
     assert_eq!((stats.ram_total, stats.ram_used), (8.0, 4.0));
 }
 
+/// Edit cannot `stat` a name with a backslash, so a save could never go back: refused at once.
+#[test]
+fn edit_refuses_a_name_it_could_not_save_back() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let out = b"/srv\ndrwxr-xr-x 1 u g 0 Jan  1 00:00 sub\n-rw-r--r-- 1 u g 5 Jan  1 00:00 a\\b\n";
+    let mut svc = listed_with(&ctx, &mut store, out);
+    let fx = svc.edit_entry(2, PathBuf::from("/tmp/termigator-test-edit/a"));
+    assert!(enqueues(&fx).is_empty(), "{fx:?}");
+    assert_eq!(
+        says(&fx),
+        vec![crate::remote::listing::BACKSLASH_MSG.to_owned()]
+    );
+}
+
+/// The refresh after a failed operation can fail too; its error must not return later.
+#[test]
+fn a_host_op_error_is_not_said_after_a_later_listing() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.mkdir(&ctx, "other");
+    let [(op, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.command_done(&ctx, &mut store, op, 255, b"", b"closed", true, "", "");
+    let [(refresh, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let _ = svc.command_done(&ctx, &mut store, refresh, 255, b"", b"closed", true, "", "");
+    let fx = svc.refresh(&ctx);
+    let [(again, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.command_done(&ctx, &mut store, again, 0, LS_OUT, b"", true, "", "");
+    assert!(
+        !says(&fx).iter().any(|s| s.starts_with("Could not")),
+        "{fx:?}"
+    );
+}
+
+/// The clash question of an upload check, answered after the panel went to another host,
+/// uploads nothing: the files would land on that host.
+#[test]
+fn a_clash_answer_after_the_host_changed_uploads_nothing() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.upload_paths(&ctx, vec!["/tmp/a.txt".to_owned()], 1, false, |_: &Path| {
+        false
+    });
+    let [(token, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let out = b"/srv/sub\n-rw-r--r-- 1 u g 5 Jan  1 00:00 a.txt\n";
+    let _ = svc.command_done(&ctx, &mut store, token, 0, out, b"", true, "", "");
+    let _ = svc.set_target(&mut store, Some(&conn("other")), "other", true, &ctx);
+    let fx = svc.upload_checked(false, |_: &Path| false);
+    assert!(enqueues(&fx).is_empty(), "{fx:?}");
+    assert_eq!(says(&fx).len(), 1, "and it says so: {fx:?}");
+}
+
+/// A service with `a.txt` open for editing and its base stat answered.
+fn editing_service(ctx: &FilesCtx<'_>, store: &mut Value, local: &Path) -> FilesService {
+    let mut svc = listed_service(ctx, store);
+    let _ = svc.edit_entry(2, local.to_path_buf());
+    let job = job_of("done", false, "edit:1", local);
+    let fx = svc.transfer_finished(
+        ctx,
+        &job,
+        1000,
+        |_: &Path| Some((5, "first".to_owned())),
+        |_| Some((SystemTime::UNIX_EPOCH, 5)),
+    );
+    let [(token, _)] = side_runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let _ = svc.side_stat_done(token, 0, b"server-stat");
+    svc
+}
+
+fn job_of(state: &str, upload: bool, purpose: &str, local: &Path) -> J {
+    serde_json::json!({
+        "state": state, "upload": upload, "plainLabel": "a.txt",
+        "local": local, "purpose": purpose, "error": "lost"
+    })
+}
+
+/// Re-opening an edited file: a download that fails or is cancelled says that the open copy
+/// is no longer uploaded, and a Retry of it in Transfers opens the edit again.
+#[test]
+fn a_failed_re_edit_is_said_and_its_retry_opens() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let local = PathBuf::from("/tmp/termigator-test-edit/a.txt");
+    for state in ["failed", "cancelled"] {
+        let mut store = Value::Map(Vec::new());
+        let mut svc = editing_service(&ctx, &mut store, &local);
+        let _ = svc.edit_entry(2, local.clone());
+        let none = |_: &Path| None;
+        let job = job_of(state, false, "edit:2", &local);
+        let fx = svc.transfer_finished(&ctx, &job, 2000, none, |_: &Path| None);
+        assert!(
+            says(&fx).last().is_some_and(|s| s.contains("not uploaded")),
+            "{state}: {fx:?}"
+        );
+        let job = job_of("done", false, "edit:2", &local);
+        let fx = svc.transfer_finished(&ctx, &job, 3000, none, |_: &Path| None);
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, FilesEffect::OpenEditor { .. })),
+            "{state}: {fx:?}"
+        );
+    }
+}
+
+/// The first Edit of a file has no open copy to warn about.
+#[test]
+fn a_failed_first_edit_says_nothing_about_an_open_copy() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let local = PathBuf::from("/tmp/termigator-test-edit/a.txt");
+    let _ = svc.edit_entry(2, local.clone());
+    let job = job_of("failed", false, "edit:1", &local);
+    let fx = svc.transfer_finished(&ctx, &job, 1000, |_: &Path| None, |_: &Path| None);
+    assert!(!says(&fx).iter().any(|s| s.contains("open copy")), "{fx:?}");
+}
+
+/// A cancelled save is not sent again by itself, but it is said and the next save goes out,
+/// even with the same content.
+#[test]
+fn a_cancelled_save_is_said_and_the_next_save_uploads() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let local = PathBuf::from("/tmp/termigator-test-edit/a.txt");
+    let mut svc = editing_service(&ctx, &mut store, &local);
+    let fp = |_: &Path| Some((7, "second".to_owned()));
+    let at = |s| {
+        [observed(
+            &local,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(s),
+            7,
+        )]
+    };
+    let _ = svc.poll_edits(&ctx, 1001, &at(1), fp);
+    let fx = svc.poll_edits(&ctx, 3000, &at(1), fp);
+    let [(token, _)] = side_runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.side_stat_done(token, 0, b"server-stat");
+    let purpose = enqueues(&fx)[0].purpose.clone();
+    let job = job_of("cancelled", true, &purpose, &local);
+    let fx = svc.transfer_finished(&ctx, &job, 4000, fp, |_: &Path| None);
+    assert!(
+        says(&fx).iter().any(|s| s.contains("Not uploaded")),
+        "{fx:?}"
+    );
+    assert!(svc.poll_edits(&ctx, 60_000, &at(1), fp).is_empty());
+    let _ = svc.poll_edits(&ctx, 61_000, &at(2), fp);
+    let fx = svc.poll_edits(&ctx, 63_000, &at(2), fp);
+    assert_eq!(side_runs(&fx).len(), 1, "{fx:?}");
+}
+
+/// A job that never reached the queue leaves no bookkeeping.
+#[test]
+fn a_refused_edit_download_is_forgotten() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let _ = svc.edit_entry(2, PathBuf::from("/tmp/termigator-test-edit/a.txt"));
+    let _ = svc.enqueue_failed("edit:1", 1000);
+    assert!(svc.edit_pending.is_empty());
+}
+
+/// Binding the same host again drops the folder sizes and tells the view.
+#[test]
+fn a_rebound_target_redraws_the_dropped_folder_sizes() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.request_dir_size(&ctx, 1);
+    let [(token, _)] = side_runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.side_stat_done(token, 0, b"4\t/srv/sub\n");
+    assert!(fx.contains(&FilesEffect::DirSizeChanged), "sized: {fx:?}");
+    let fx = svc.set_target(&mut store, Some(&conn("h")), "box", true, &ctx);
+    assert!(fx.contains(&FilesEffect::DirSizeChanged), "{fx:?}");
+}
+
 /// A server's name must not walk out of the chosen folder on a Windows computer.
 #[test]
 fn a_download_name_with_a_windows_separator_is_refused_on_windows_only() {
@@ -2036,4 +2308,175 @@ fn a_download_name_with_a_windows_separator_is_refused_on_windows_only() {
     }
     assert!(!name_escapes("linux", b"back\\slash: fine"));
     assert!(!name_escapes("windows", b"a b.txt"));
+}
+
+/// The path of the listing an effect list starts.
+fn listed_path(fx: &[FilesEffect]) -> (u64, Vec<u8>) {
+    match runs(fx)[..] {
+        [(token, RunPurpose::List(path))] => (token, path.clone()),
+        _ => panic!("{fx:?}"),
+    }
+}
+
+/// `cd` typed while an operation runs: the panel follows after the refresh, and the error of a
+/// failed operation is said after the last listing.
+#[test]
+fn a_folder_reported_during_an_operation_is_followed_after_the_refresh() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    for (rc, later) in [(0, None), (1, None), (0, Some(b"/var".as_slice()))] {
+        let mut store = Value::Map(Vec::new());
+        let mut svc = listed_service(&ctx, &mut store);
+        let fx = svc.mkdir(&ctx, "other");
+        let [(op, _)] = runs(&fx)[..] else {
+            panic!("{fx:?}")
+        };
+        assert!(runs(&svc.follow_reported(&ctx, b"/tmp", true)).is_empty());
+        let fx = svc.command_done(&ctx, &mut store, op, rc, b"", b"denied", true, "", "");
+        let (refresh, path) = listed_path(&fx);
+        assert_eq!(path, b"/srv");
+        if let Some(newer) = later {
+            assert!(runs(&svc.follow_reported(&ctx, newer, true)).is_empty());
+        }
+        let fx = svc.command_done(&ctx, &mut store, refresh, 0, LS_OUT, b"", true, "", "");
+        let (follow, path) = listed_path(&fx);
+        assert_eq!(path, later.unwrap_or(b"/tmp"));
+        let out = [
+            b"/tmp\n".as_slice(),
+            LS_OUT.splitn(2, |&b| b == b'\n').nth(1).unwrap(),
+        ]
+        .concat();
+        let fx = svc.command_done(&ctx, &mut store, follow, 0, &out, b"", true, "", "");
+        let said = says(&fx)
+            .iter()
+            .any(|t| t.starts_with("Could not create the folder"));
+        assert_eq!(said, rc != 0, "{fx:?}");
+    }
+}
+
+/// A second operation while one runs is refused out loud, and the first still finishes.
+#[test]
+fn an_operation_on_a_busy_panel_says_so() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let fx = svc.mkdir(&ctx, "one");
+    let [(op, _)] = runs(&fx)[..] else {
+        panic!("{fx:?}")
+    };
+    let fx = svc.mkdir(&ctx, "two");
+    assert!(runs(&fx).is_empty(), "{fx:?}");
+    assert_eq!(says(&fx), ["Busy — try again in a moment."]);
+    let fx = svc.command_done(&ctx, &mut store, op, 0, b"", b"", true, "", "");
+    assert_eq!(listed_path(&fx).1, b"/srv");
+}
+
+/// The question before closing names what is still watched, and only that.
+#[test]
+fn edit_names_lists_the_watched_copies() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let local = PathBuf::from("/c/a.txt"); // nothing is read: the fingerprints are stubs
+    assert!(listed_service(&ctx, &mut store).edit_names().is_empty());
+    let mut svc = editing_service(&ctx, &mut store, &local);
+    assert_eq!(svc.edit_names(), ["a.txt (h)"]);
+    // Edit again: watched only once the new download has arrived.
+    let _ = svc.edit_entry(2, local.clone());
+    assert!(svc.edit_names().is_empty());
+    let finish = |svc: &mut FilesService, state: &str| {
+        let job = job_of(state, false, "edit:2", &local);
+        let _ = svc.transfer_finished(
+            &ctx,
+            &job,
+            2000,
+            |_: &Path| Some((5, "first".to_owned())),
+            |_| Some((SystemTime::UNIX_EPOCH, 5)),
+        );
+    };
+    finish(&mut svc, "failed");
+    assert!(svc.edit_names().is_empty());
+    finish(&mut svc, "done");
+    assert_eq!(svc.edit_names(), ["a.txt (h)"]);
+}
+
+/// A lock forgets a password typed into Files: in the panel, for the machine and in the working
+/// copies that are open.
+#[test]
+fn forget_typed_passwords_asks_again() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut svc = FilesService::new();
+    let mut store = Value::Map(Vec::new());
+    svc.set_target(&mut store, Some(&conn("h")), "box", true, &ctx);
+    svc.submit_password(&mut store, "typed", &ctx);
+    let typed = svc.conn().cloned().expect("conn");
+    assert!(typed.get("password").is_some());
+    let local = PathBuf::from("/nonexistent/copy");
+    svc.open_for_edit(
+        &ctx,
+        local.clone(),
+        typed.clone(),
+        b"/r".to_vec(),
+        |_| None,
+        |_| None,
+    );
+    // Under way for a file: a check before a save, a question, a save, two downloads.
+    let up = EditUpload {
+        local: local.clone(),
+        conn: typed.clone(),
+        remote: b"/r".to_vec(),
+    };
+    svc.side_pending.insert(99, SideStat::Check(up.clone()));
+    svc.edit_conflicts.insert(local.clone(), up);
+    svc.save_targets
+        .insert(local.clone(), (typed.clone(), b"/r".to_vec()));
+    svc.edit_pending
+        .insert("edit:9".to_owned(), (typed.clone(), b"/r".to_vec(), false));
+    svc.view_pending
+        .insert("view:9".to_owned(), (typed, b"/r".to_vec()));
+    svc.forget_typed_passwords();
+    for kept in [
+        format!("{:?}", svc.side_pending),
+        format!("{:?}", svc.edit_conflicts),
+        format!("{:?}", svc.save_targets),
+        format!("{:?}", svc.edit_pending),
+        format!("{:?}", svc.view_pending),
+    ] {
+        assert!(!kept.contains("typed"), "{kept}");
+    }
+    assert!(svc.typed_passwords.is_empty());
+    let conn_now = svc.conn().expect("still on the host");
+    assert_eq!(conn_now.get("password"), None);
+    assert!(!format!("{:?}", svc.edits[&local]).contains("typed"));
+    // Typed again: the file open in the editor saves with it too.
+    svc.submit_password(&mut store, "again", &ctx);
+    assert!(format!("{:?}", svc.edits[&local]).contains("again"));
+    // So does what was under way during the lock.
+    for kept in [
+        format!("{:?}", svc.side_pending[&99]),
+        format!("{:?}", svc.edit_conflicts),
+        format!("{:?}", svc.save_targets),
+        format!("{:?}", svc.edit_pending),
+        format!("{:?}", svc.view_pending),
+    ] {
+        assert!(kept.contains("again"), "{kept}");
+    }
 }

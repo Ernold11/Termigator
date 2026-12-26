@@ -263,6 +263,12 @@ Item {
             left.openMenu(tab);
             expect(left.menu.visible && left.menu.count === 15, "menu items " + left.menu.count);
             left.menu.close();
+            const env = area.tabList.find(t => t.title === longTitle);
+            const copy = area.duplicateTab(env);
+            expect(copy.extraEnv.X === "1" && area.restartTab(copy).extraEnv.X === "1", "a command's own environment is lost");
+            area.closeTab(area.activeTab);
+            left.focusCurrent();
+            area.setActive(left.paneId);
             tab.closing.connect(() => ++check.closings);
             area.tabReopened.connect(() => ++check.reopened);
             area.duplicateTab(tab);
@@ -432,6 +438,20 @@ Item {
             area.questionBox.close();
             expect(panes().length === panesBefore && area.tabById(liveTab.tabId) === liveTab, "pane closed although answered No");
             shell.controller.setWindowBool("confirm_close_tab", false);
+            // Close pane asks a tab's own question too (a Files tab: transfers, edits), also with
+            // confirm_close_tab off.
+            const own = area.addTab({
+                "title": "tmp",
+                "embedded": false
+            });
+            own.closeQuestion = () => "Stop it?";
+            area.closePane();
+            expect(area.questionBox.visible && area.questionBox.text === "Stop it?", "close pane skipped the tab's question: " + area.questionBox.text);
+            area.questionBox.buttonClicked(MessageDialog.No, MessageDialog.NoRole);
+            area.questionBox.close();
+            expect(panes().length === panesBefore && area.tabById(own.tabId) === own, "pane closed although the tab's question got No");
+            own.closeQuestion = null;
+            area.closeTab(own);
             // The same question 3×: a fresh dialog each time (a reused MessageDialog gains buttons under the KDE theme).
             const seen = [];
             for (let i = 0; i < 3; i++) {

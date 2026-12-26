@@ -8,7 +8,8 @@ import org.kde.kirigami as Kirigami
 
 // A thin static footer row under a file list or terminal: CPU (percent + 12-sample sparkline),
 // RAM and disk (percent + bar; sizes in the tooltip) and network rates (`FilesCore.resourceStats`). Threshold colours
-// come from `level(pct)`; network stays accent (down) and purple (up). It refreshes every 5 s
+// come from `level(pct)`; network is blue (down) and purple (up). In the quiet style
+// (window.resource_footer_quiet) everything healthy is muted instead. It refreshes every 5 s
 // while on screen and the core keeps at most one request in flight.
 Rectangle {
     id: root
@@ -18,6 +19,8 @@ Rectangle {
     property var prepare: null
     // window.resource_footer. The window's controller, the way EnvMark finds it.
     property bool on: true
+    // window.resource_footer_quiet.
+    property bool quiet: false
     readonly property var hostWindow: Window.window
     function appController() {
         const w = root.hostWindow;
@@ -32,6 +35,7 @@ Rectangle {
     function readSetting() {
         const c = root.appController();
         root.on = c ? c.windowBool("resource_footer", true) : true;
+        root.quiet = c ? c.windowBool("resource_footer_quiet", false) : false;
     }
     onHostWindowChanged: readSetting()
     // Really on screen: the row and every ancestor shown, the window neither hidden nor minimized.
@@ -58,16 +62,25 @@ Rectangle {
     readonly property string cpuLevel: root.stats ? level(root.cpuPct) : "none"
     readonly property string ramLevel: root.stats ? level(root.ramPct) : "none"
     readonly property string diskLevel: root.stats ? level(root.diskPct) : "none"
-    readonly property color netDownColor: "#378ADD"
-    readonly property color netUpColor: "#b875dc"
+    // What the row is drawn with. The terminal sets these to suit its colour scheme.
+    property color ink: Kirigami.Theme.textColor
     // KDE's "neutral" role is its warning colour and follows the light / dark scheme.
-    readonly property color warnColor: Kirigami.Theme.neutralTextColor
+    property color warnColor: Kirigami.Theme.neutralTextColor
+    property color critColor: Kirigami.Theme.negativeTextColor
+    property color okColor: Kirigami.Theme.positiveTextColor
+    property color netDownColor: "#378ADD"
+    property color netUpColor: "#b875dc"
+    property bool separator: true
+    readonly property color muted: Qt.alpha(root.ink, 0.7)
     // What fits: the side panel is narrow, so graphs go first, then network, then icons.
     readonly property bool showGraphs: root.width >= Kirigami.Units.gridUnit * 28
     readonly property bool showNet: root.width >= Kirigami.Units.gridUnit * 21
     // Healthy values stay in the text colour; only a warning or worse colours the label.
     function textColor(lvl) {
-        return lvl === "ok" ? Kirigami.Theme.textColor : root.levelColor(lvl);
+        return lvl === "ok" && !root.quiet ? root.ink : root.levelColor(lvl);
+    }
+    function netColor(down) {
+        return root.quiet ? root.muted : down ? root.netDownColor : root.netUpColor;
     }
     readonly property string details: root.stats ? [
         qsTr("CPU %1%").arg(root.cpuPct),
@@ -109,11 +122,11 @@ Rectangle {
 
     function levelColor(lvl) {
         if (lvl === "crit")
-            return Kirigami.Theme.negativeTextColor;
+            return root.critColor;
         if (lvl === "warn")
             return root.warnColor;
         if (lvl === "ok")
-            return Kirigami.Theme.positiveTextColor;
+            return root.quiet ? root.muted : root.okColor;
         return Kirigami.Theme.disabledTextColor;
     }
 
@@ -180,10 +193,11 @@ Rectangle {
     Layout.fillWidth: true
     // Nothing to show (no shared connection yet, or a system without /proc): take no room.
     implicitHeight: root.hasData ? content.implicitHeight + 2 * Kirigami.Units.smallSpacing : 0
-    color: Kirigami.Theme.alternateBackgroundColor
+    color: "transparent"
     clip: true
 
     Kirigami.Separator {
+        visible: root.separator
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -298,7 +312,7 @@ Rectangle {
                 Layout.preferredHeight: 5
                 Layout.alignment: Qt.AlignVCenter
                 radius: 1
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.18)
+                color: Qt.alpha(root.ink, 0.18)
                 Accessible.ignored: true
 
                 Rectangle {
@@ -335,7 +349,7 @@ Rectangle {
                 Layout.preferredHeight: 5
                 Layout.alignment: Qt.AlignVCenter
                 radius: 1
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.18)
+                color: Qt.alpha(root.ink, 0.18)
                 Accessible.ignored: true
 
                 Rectangle {
@@ -351,7 +365,7 @@ Rectangle {
             Layout.fillWidth: true
         }
 
-        // Network: download (accent blue) and upload (purple), no thresholds.
+        // Network: download and upload, no thresholds.
         RowLayout {
             Layout.fillWidth: false
             visible: root.showNet
@@ -367,7 +381,7 @@ Rectangle {
                 objectName: "resourceFooterNetDownText"
                 Layout.preferredWidth: rateWidth.width
                 text: qsTr("↓ ") + root.formatRate(root.netRx)
-                color: root.netDownColor
+                color: root.netColor(true)
                 font: Kirigami.Theme.smallFont
                 textFormat: Text.PlainText
                 Accessible.role: Accessible.StaticText
@@ -377,7 +391,7 @@ Rectangle {
                 objectName: "resourceFooterNetUpText"
                 Layout.preferredWidth: rateWidth.width
                 text: qsTr("↑ ") + root.formatRate(root.netTx)
-                color: root.netUpColor
+                color: root.netColor(false)
                 font: Kirigami.Theme.smallFont
                 textFormat: Text.PlainText
                 Accessible.role: Accessible.StaticText

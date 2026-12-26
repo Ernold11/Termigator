@@ -1,0 +1,40 @@
+# OpenSSF Scorecard: how well the repository follows supply-chain practices. The scores are in the
+# run's summary, the details in its artifact; nothing is published and no alerts are made.
+name: Scorecard
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scorecard:
+    # Gitea Actions reads .github/workflows too; this belongs to GitHub only.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.json
+          results_format: json
+          publish_results: false
+
+      - name: Scores
+        run: |
+          jq -r '"**Score: \(.score)**", "", "| Check | Score | Why |", "|---|---|---|",
+            (.checks | sort_by(.score)[] | "| \(.name) | \(.score) | \(.reason | gsub("[|\n]"; " ")) |")' \
+            scorecard.json >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard
+          path: scorecard.json

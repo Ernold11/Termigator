@@ -542,6 +542,44 @@ Item {
                 panel.uploadPaths([local + "/lfolder"], -1);
             }
         },
+        // An answer given after the panel moved on uploads nothing.
+        {
+            "name": "moved while asked",
+            "fn": () => {
+                if (!settled())
+                    return false;
+                held.jobsBefore = jobs().length;
+                panel.uploadPaths([local + "/a.txt"], -1);
+            }
+        },
+        {
+            "name": "move under the question",
+            "fn": () => {
+                if (!panel.askBox.visible)
+                    return false;
+                files.navigate(remote + "/sub");
+            }
+        },
+        {
+            "name": "answer after the move",
+            "fn": () => {
+                if (files.busy || files.cwd !== remote + "/sub")
+                    return false;
+                panel.askBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+                panel.askBox.close();
+                expect(panel.messageBox.visible && panel.messageBox.text.startsWith("The folder changed in the meantime."), "stale answer " + panel.messageBox.text);
+                expect(jobs().length === held.jobsBefore, "a stale answer queued a job " + tr.jobsJson());
+                panel.messageBox.close();
+                files.navigate(remote);
+            }
+        },
+        {
+            "name": "back after the move",
+            "fn": () => {
+                if (files.busy || files.cwd !== remote)
+                    return false;
+            }
+        },
         {
             "name": "folder uploaded",
             "fn": () => {
@@ -1692,6 +1730,28 @@ Item {
                 const t = rowsText.join("|");
                 expect(t === "↑ Upload l_only.txt|+ Folder on server sub|↑ Upload sub/deep.txt|↓ Download r_only.txt" || t === "↑ Upload l_only.txt|↑ Upload sub/deep.txt|↓ Download r_only.txt" || held.sync.plan.count >= 3, "plan " + t);
                 expect(held.sync.message.text.indexOf("file(s) to copy") > 0 && held.sync.runnable, "sync message " + held.sync.message.text);
+                // A long reason is read whole, not cut off with its warning.
+                held.sync.plan.append({
+                    "opLabel": "⚠ Upload",
+                    "rel": "long",
+                    "size": "1 B",
+                    "reason": "older here — replaces a newer file on the server",
+                    "checkable": false,
+                    "checked": false,
+                    "replaces": false,
+                    "risky": true
+                });
+            }
+        },
+        {
+            "name": "sync long reason",
+            "fn": () => {
+                const last = held.sync.plan.count - 1;
+                const label = find("syncReason" + last, held.sync.contentItem);
+                if (!label)
+                    return false;
+                expect(!label.truncated && label.lineCount > 1, "reason cut: " + label.lineCount + " line(s), truncated " + label.truncated);
+                held.sync.plan.remove(last);
                 held.sync.synchronize();
             }
         },
@@ -1990,6 +2050,15 @@ Item {
                 shell.controller.persist();
                 console.info("FILES_DONE");
                 shell.requestQuit();
+                // A file was opened with Edit on the way: quitting asks first.
+                expect(shell.closeBox.visible && shell.closeBox.text.indexOf("not uploaded") >= 0 && shell.closeBox.text.indexOf("  • a.txt (") >= 0, "quit after Edit: " + shell.closeBox.text);
+                // Both Commander sides and several tabs make one list, cut at ten.
+                const stub = prefix => ({ editNames: () => JSON.stringify([1, 2, 3, 4, 5, 6].map(n => prefix + n)) });
+                const many = shell.filesHost.editsQuestion([null, stub("a"), stub("b")]);
+                expect(many.split("  • ").length - 1 === 10 && many.indexOf("  …") >= 0, "ten names: " + many);
+                const none = { editNames: () => "[]" };
+                expect(shell.filesHost.editsQuestion([none, none]) === "", "no names, no question");
+                shell.closeBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
             }
         }
     ]

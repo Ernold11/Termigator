@@ -104,7 +104,13 @@ Item {
     function uploadPaths(core, paths, row) {
         const json = JSON.stringify(paths);
         const into = row >= 0 && JSON.parse(core.rowInfo(row)).kind === "entry";
-        const go = into ? held(core, [row], (now, skip) => core.uploadPaths(json, now[0], skip)) : skip => core.uploadPaths(json, row, skip);
+        const shown = core.dragPayload("[]"); // the target and folder the question is about
+        const go = into ? held(core, [row], (now, skip) => core.uploadPaths(json, now[0], skip)) : skip => {
+            if (core.dragPayload("[]") === shown)
+                core.uploadPaths(json, row, skip);
+            else
+                inform(qsTr("The folder changed in the meantime. Nothing was done; please try again."));
+        };
         resolveClashes(core.uploadClashes(json, row), go);
     }
 

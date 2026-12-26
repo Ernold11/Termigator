@@ -20,6 +20,7 @@ use termigator_core::config::doc::Value;
 use termigator_core::credentials::{normalize_credentials, usage_count};
 use termigator_core::vault;
 use termigator_core::vault_config;
+use termigator_core::window::window_bool;
 use zeroize::Zeroizing;
 
 use crate::inject::Injected;
@@ -37,6 +38,10 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, ssh_dir)]
+        // `locked`: sealed passwords cannot be used, the vault's key is not in memory.
+        // `unlocked`: the key is in memory, there is something to lock.
+        #[qproperty(bool, locked)]
+        #[qproperty(bool, unlocked)]
         type VaultBackend = super::VaultBackendRust;
 
         /// `start_unlock` finished: `{ok, error, fatal}` (`fatal`: the vault is unusable, not a
@@ -58,9 +63,18 @@ pub mod qobject {
         #[qinvokable]
         fn needs_unlock(self: &VaultBackend) -> bool;
 
-        /// Forgets the key in memory (Change / Remove re-confirm the current master).
+        /// `window.vault_lock_on_sleep`.
         #[qinvokable]
-        fn forget_key(self: &VaultBackend);
+        fn lock_on_sleep(self: &VaultBackend) -> bool;
+
+        /// `window.vault_lock_idle_minutes`, 0 = never.
+        #[qinvokable]
+        fn lock_idle_minutes(self: &VaultBackend) -> i32;
+
+        /// Forgets the key and the passwords lent to ssh; an unlock in progress is refused.
+        /// (Change / Remove re-confirm the current master this way too.)
+        #[qinvokable]
+        fn lock(self: Pin<&mut VaultBackend>);
 
         /// Checks `master` against the vault off the GUI thread; answers with `unlock_finished`.
         #[qinvokable]
@@ -172,6 +186,8 @@ pub struct VaultBackendRust {
     /// The handed-over application state, shared with the shell (injected in `initialize`).
     deps: Injected,
     ssh_dir: QString,
+    locked: bool,
+    unlocked: bool,
 }
 
 impl Default for VaultBackendRust {
@@ -179,6 +195,8 @@ impl Default for VaultBackendRust {
         Self {
             deps: Injected::default(),
             ssh_dir: QString::from(vault_config::default_ssh_dir().to_string_lossy().as_ref()),
+            locked: false,
+            unlocked: false,
         }
     }
 }
@@ -188,6 +206,7 @@ impl cxx_qt::Initialize for qobject::VaultBackend {
         // Injected once, when QML constructs the backend: the same state `AppController` reads
         // and saves. There is no fallback — a missing `hand_over` fails here, loudly.
         self.as_mut().rust_mut().deps = Injected::from_root();
+        self.lock_changed();
     }
 }
 
@@ -197,6 +216,9 @@ impl VaultBackendRust {
         f(&mut app)
     }
 }
+
+const LOCKED_MEANWHILE: &str =
+    "The saved passwords were locked meanwhile. Enter the master password again.";
 
 fn qs(text: &str) -> QString {
     QString::from(text)
@@ -219,30 +241,46 @@ impl qobject::VaultBackend {
         PathBuf::from(self.ssh_dir().to_string())
     }
 
+    fn lock_on_sleep(&self) -> bool {
+        self.with_state(|app| window_bool(&app.cfg, vault_config::LOCK_ON_SLEEP_KEY, true))
+    }
+
+    fn lock_idle_minutes(&self) -> i32 {
+        self.with_state(|app| vault_config::lock_idle_minutes(&app.cfg) as i32)
+    }
+
     fn needs_unlock(&self) -> bool {
         self.with_state(|app| vault_config::needs_unlock(&app.cfg))
     }
 
-    fn forget_key(&self) {
-        vault::remember_key(None);
-        // Decrypted passwords lent to ssh go with the key.
-        termigator_core::proto::askpass::forget_secrets();
+    fn lock(self: Pin<&mut Self>) {
+        vault::lock();
+        self.lock_changed();
+    }
+
+    /// `locked` / `unlocked` follow the key and the config.
+    fn lock_changed(mut self: Pin<&mut Self>) {
+        let locked = self.needs_unlock();
+        self.as_mut().set_locked(locked);
+        self.set_unlocked(vault::session_key().is_some());
     }
 
     fn start_unlock(&self, token: i32, master: &QString) {
         let params = self.with_state(|app| app.cfg.get("vault").cloned().unwrap_or(Value::Null));
         let master = master_text(master);
         let thread = self.qt_thread();
+        let generation = vault::lock_generation();
         run_worker("termigator-unlock", move || {
             let result = vault_config::unlock_outcome(&params, &master);
             let _ = thread.queue(move |mut m| {
                 let json = match result {
-                    Ok(key) => {
-                        vault::remember_key(Some(key));
+                    Ok(key) if vault::remember_key_if(generation, key.clone()) => {
                         json!({"ok": true, "error": "", "fatal": false})
                     }
+                    Ok(_) => json!({"ok": false, "error": LOCKED_MEANWHILE, "fatal": false}),
                     Err((error, fatal)) => json!({"ok": false, "error": error, "fatal": fatal}),
                 };
+                m.as_mut().lock_changed();
                 m.as_mut().unlock_finished(token, qs(&json.to_string()));
             });
         });
@@ -265,14 +303,17 @@ impl qobject::VaultBackend {
 
     fn start_change(&self, token: i32, master: &QString) {
         let master = master_text(master);
-        self.start_master(token, move |list| match vault::session_key() {
+        // Taken before the worker runs: a lock right after this does not stop it halfway.
+        let key = vault::session_key();
+        self.start_master(token, move |list| match key {
             Some(old) => vault_config::master_change(list, &old, &master),
             None => Err("The vault is locked.".to_owned()),
         });
     }
 
     fn start_remove(&self, token: i32) {
-        self.start_master(token, |list| match vault::session_key() {
+        let key = vault::session_key();
+        self.start_master(token, move |list| match key {
             Some(key) => vault_config::master_remove(list, &key),
             None => Err("The vault is locked.".to_owned()),
         });
@@ -288,6 +329,7 @@ impl qobject::VaultBackend {
         let (mut list, n_conns) = self.with_state(|app| vault_config::combined(&app.cfg));
         let before = list.clone();
         let thread = self.qt_thread();
+        let generation = vault::lock_generation();
         run_worker("termigator-vault", move || {
             let done = work(&mut list).map(|d| (d, list));
             let _ = thread.queue(move |mut m| {
@@ -305,6 +347,10 @@ impl qobject::VaultBackend {
                                 done,
                             )
                         });
+                        // Locked while the worker ran: the new vault is kept, its key is not.
+                        if vault::lock_generation() != generation {
+                            vault::lock();
+                        }
                         if stored {
                             json!({"ok": true, "message": message, "warning": ""})
                         } else {
@@ -313,6 +359,7 @@ impl qobject::VaultBackend {
                     }
                     Err(warning) => json!({"ok": false, "message": "", "warning": warning}),
                 };
+                m.as_mut().lock_changed();
                 m.as_mut().master_finished(token, qs(&json.to_string()));
             });
         });

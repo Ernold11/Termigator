@@ -499,6 +499,18 @@ private:
 };
 #endif
 
+// Whether Plasma's Qt platform theme runs in this process: it supplies the desktop's colours and
+// icons whatever the widget style is. The session's name is not enough: the AppImage lacks the plugin.
+static bool plasmaThemeLoaded()
+{
+#ifdef Q_OS_LINUX
+    static const bool loaded = fileText(QStringLiteral("/proc/self/maps")).contains(QLatin1String("KDEPlasmaPlatformTheme"));
+    return loaded;
+#else
+    return false;
+#endif
+}
+
 void applyFixedLook(const QString &mode, const QString &accentName)
 {
     // The platform's own accent (macOS, Windows), read before any palette of ours replaces it.
@@ -509,8 +521,11 @@ void applyFixedLook(const QString &mode, const QString &accentName)
     QGuiApplication::styleHints()->setColorScheme(mode == QLatin1String("dark") ? Qt::ColorScheme::Dark
                                                   : mode == QLatin1String("light") ? Qt::ColorScheme::Light
                                                                                    : Qt::ColorScheme::Unknown);
-    const bool plasma = QApplication::style()->name().compare(QStringLiteral("breeze"), Qt::CaseInsensitive) == 0;
-    if (mode == QLatin1String("auto") && plasma) {
+    const bool breeze = QApplication::style()->name().compare(QStringLiteral("breeze"), Qt::CaseInsensitive) == 0;
+    if (mode == QLatin1String("auto") && (breeze || plasmaThemeLoaded())) {
+        // The layouts are fitted to Breeze's metrics: other widget styles give only their colours.
+        if (!breeze && QStyleFactory::keys().contains(QStringLiteral("Breeze"), Qt::CaseInsensitive))
+            QApplication::setStyle(QStringLiteral("Breeze"));
         // Plasma's own colours, its accent included; only an accent chosen here changes them.
         const QString kdeglobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals"));
         if (chosen.isValid() && !kdeglobals.isEmpty())

@@ -130,13 +130,13 @@ Window {
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
 
-            Item {
-                Layout.fillWidth: true
-            }
-
+            // The whole rest of the row: org.kde.breeze gives each button an equal share of the box,
+            // and in a box as wide as its buttons a long "Cancel" was cut.
             QQC2.DialogButtonBox {
                 id: buttons
 
+                Layout.fillWidth: true
+                alignment: Qt.AlignRight
                 standardButtons: QQC2.DialogButtonBox.Ok | QQC2.DialogButtonBox.Cancel
                 onAccepted: dlg.accept()
                 onRejected: dlg.reject()

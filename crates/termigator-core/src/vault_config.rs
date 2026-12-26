@@ -22,7 +22,7 @@ use crate::proto::ssh_keys::{
 use crate::proto::vnc::which_in_path;
 use crate::shell;
 use crate::vault::{self, Secret};
-use crate::window::window_bool;
+use crate::window::{window_bool, window_int};
 
 /// `~/.ssh` of the current user: the home folder (`.` when unknown) plus `.ssh`.
 pub fn default_ssh_dir() -> PathBuf {
@@ -84,6 +84,22 @@ fn store_combined(cfg: &mut Value, mut list: Vec<Value>, n_conns: usize) {
 /// memory yet.
 pub fn needs_unlock(cfg: &Value) -> bool {
     cfg.get("vault").is_some_and(vault::is_configured) && vault::session_key().is_none()
+}
+
+/// `window.` key: lock the saved passwords before the computer sleeps (default on).
+pub const LOCK_ON_SLEEP_KEY: &str = "vault_lock_on_sleep";
+/// `window.` key: lock them after this many minutes without input (default 0 = never).
+pub const LOCK_IDLE_KEY: &str = "vault_lock_idle_minutes";
+const LOCK_IDLE_CHOICES: [i64; 5] = [0, 5, 15, 30, 60];
+
+/// [`LOCK_IDLE_KEY`], one of the choices in Settings; anything else is 0.
+pub fn lock_idle_minutes(cfg: &Value) -> i64 {
+    let minutes = window_int(cfg, LOCK_IDLE_KEY, 0);
+    if LOCK_IDLE_CHOICES.contains(&minutes) {
+        minutes
+    } else {
+        0
+    }
 }
 
 /// What `AppController.persist` found before saving.

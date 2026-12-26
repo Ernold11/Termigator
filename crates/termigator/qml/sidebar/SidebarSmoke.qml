@@ -267,9 +267,8 @@ Item {
             expect(menuTexts(env) === "Inherit from folder (none)|Production|Staging|Test|Development", "entry environment menu " + menuTexts(env));
             const envColors = ["#da4453", "#f67400", "#9b59b6", "#27ae60"];
             for (let i = 0; i < envColors.length; ++i) {
-                const item = env.itemAt(i + 1);
-                const dot = item.contentItem;
-                expect(dot !== null && String(dot.dotColor).toLowerCase() === envColors[i], "environment dot " + i + " " + (dot ? dot.dotColor : "?"));
+                const mark = find("labelMark", env.itemAt(i + 1).contentItem);
+                expect(mark && String(mark.color).toLowerCase() === envColors[i], "environment dot " + i + " " + mark?.color);
             }
             m.destroy();
             // Ctrl+A selects every row; the menu on a selected row is the multi one (connections only).
@@ -347,8 +346,16 @@ Item {
             expect(m.startsWith("Connect / Run|Test connection…|Network tools>|Copy RDP command|Copy address|-|Edit…|"), "live menu " + m);
             panel.runNettool("ping", 2);
             expect(inner.join() === "Ping: 10.0.0.7|embedded" || panel.messageBox.text.indexOf("not installed") >= 0, "nettool " + inner + " " + panel.messageBox.text);
+            panel.messageBox.close(); // open without ping installed; it would take the keys below
             find("sidebarShell", panel).clicked();
             expect(shells.join() === "", "shell button " + JSON.stringify(shells));
+        },
+        () => {
+            // The box is a window of its own: wait for it to go and take the activation back.
+            if (panel.messageBox.visible || !shell.active) {
+                shell.requestActivate();
+                return false;
+            }
             // Alt+Down moves the entry (within its folder), persisted.
             panel.setCurrent(rowOf("desk"), true);
             press(Qt.Key_Down, Qt.AltModifier);

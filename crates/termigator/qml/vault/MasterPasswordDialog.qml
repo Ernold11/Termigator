@@ -15,6 +15,7 @@ VaultDialog {
     readonly property alias setButton: setPasswordButton
     readonly property alias changeButton: changePasswordButton
     readonly property alias removeButton: removePasswordButton
+    readonly property alias lockButton: lockPasswordsButton
 
     function refresh() {
         const s = JSON.parse(host.backend.statusJson());
@@ -44,25 +45,31 @@ VaultDialog {
         }, finished);
     }
 
+    // The current master password was not entered: locked for good, like Lock.
+    function stayLocked() {
+        host.lockNow();
+        refresh();
+    }
+
     function changeMaster() {
-        host.backend.forgetKey(); // always re-confirm the current master before re-keying
+        host.backend.lock(); // always re-confirm the current master before re-keying
         host.ensureUnlocked(qsTr("Enter the current master password."), () => {
             host.askPassword(qsTr("Change master password"), qsTr("New master password:"), true, dlg, master => {
                 busy = true;
                 refresh();
                 host.start(t => host.backend.startChange(t, master), finished);
             });
-        }, refresh, dlg);
+        }, stayLocked, dlg);
     }
 
     function removeMaster() {
         host.ask(qsTr("Remove master password"), qsTr("Saved passwords will be decrypted and stored in plain text in session.yaml and config.yaml again.\nContinue?"), dlg, qsTr("Remove Password"), () => {
-            host.backend.forgetKey();
+            host.backend.lock();
             host.ensureUnlocked(qsTr("Enter the current master password."), () => {
                 busy = true;
                 refresh();
                 host.start(t => host.backend.startRemove(t), finished);
-            }, refresh, dlg);
+            }, stayLocked, dlg);
         });
     }
 
@@ -121,6 +128,16 @@ VaultDialog {
 
             text: qsTr("Remove…")
             onClicked: dlg.removeMaster()
+        }
+        QQC2.Button {
+            id: lockPasswordsButton
+
+            text: qsTr("Lock saved passwords")
+            enabled: dlg.host.backend.unlocked && !dlg.busy
+            onClicked: {
+                dlg.host.lockNow();
+                dlg.refresh();
+            }
         }
         Item {
             Layout.fillWidth: true

@@ -58,7 +58,8 @@ const QML_FILES: &[&str] = &[
     "qml/shell/UpdateDialog.qml",
     "qml/shell/UpdateInstallCheck.qml",
     "qml/shell/EnvMark.qml",
-    "qml/shell/KeyedMenuContent.qml",
+    "qml/shell/AppMenu.qml",
+    "qml/shell/AppMenuItem.qml",
     // Lower-case: a JavaScript library imported by path, not a QML type in the qmldir.
     "qml/shell/keys.js",
     "qml/shell/SingleInstanceSmoke.qml",
@@ -115,6 +116,7 @@ const QML_FILES: &[&str] = &[
     "qml/editors/TestConnectionDialog.qml",
     "qml/editors/EditorsSmoke.qml",
     "qml/editors/EditorsLargeCheck.qml",
+    "qml/sidebar/MenuColumnsCheck.qml",
     "qml/sidebar/HostsPanel.qml",
     "qml/sidebar/HostsSelection.qml",
     "qml/sidebar/HostsKeys.qml",
@@ -222,6 +224,8 @@ fn main() {
         .cpp_file("src/message_native.cpp")
         .cpp_file("src/session_native.h")
         .cpp_file("src/session_native.cpp")
+        .cpp_file("src/lock_watch_native.h")
+        .cpp_file("src/lock_watch_native.cpp")
         .cpp_file("src/input_native.h")
         .cpp_file("src/input_native.cpp")
         .cpp_file("src/update_native.h")
@@ -260,6 +264,11 @@ fn main() {
                             QResourceFile::new("../../assets/footer/net.svg")
                                 .alias("qml/assets/footer/net.svg"),
                         )
+                        // The coloured mark of a category in a menu (mask, tinted by the entry).
+                        .file(
+                            QResourceFile::new("../../assets/menu/blank.svg")
+                                .alias("qml/assets/menu/blank.svg"),
+                        )
                         // The logo (empty pane, update dialog) and its chomp (scripts/make-logo.py).
                         .file(
                             QResourceFile::new("../../assets/termigator-croc.png")
@@ -297,6 +306,12 @@ fn main() {
                 ),
             ),
         );
+    // logind's sleep signal (lock_watch_native.cpp).
+    let builder = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        builder.qt_module("DBus")
+    } else {
+        builder
+    };
     // applyFixedLook (shell_native.cpp): KF6 colour schemes and the Breeze icon theme.
     // Windows and macOS: KF6 comes from the same KDE Craft root as qmake (`<root>/bin/qmake`),
     // headers in `<root>/include/KF6`, libraries in `<root>/lib`. With it the Breeze icon theme

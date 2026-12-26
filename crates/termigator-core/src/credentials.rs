@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 use crate::config::doc::Value;
 use crate::config::model::{strip_space, truthy, value_str};
+use crate::hosttree::current_entry;
 use crate::vault::{self, Revealed, Secret, VaultError};
 
 /// `dict[key] = val`: overwrite in place or append.
@@ -134,6 +135,36 @@ pub fn reveal_with_credential(
     let mut out = applied;
     if let Some(password) = opened.get("password") {
         set_key(&mut out, "password", password.clone());
+    }
+    Ok(Revealed(Cow::Owned(out)))
+}
+
+/// `conn` (a copy a tab, a panel or a transfer keeps) as it logs in now: its own settings with the
+/// password its saved entry has now. The copy's may be sealed with an older master password; one
+/// in plain text (typed for this session) stays when the entry has none.
+pub fn reveal_current(
+    cfg: &Value,
+    conn: &Value,
+    key: Option<&Secret>,
+) -> Result<Revealed<'static>, VaultError> {
+    let creds = match cfg.get("credentials") {
+        Some(Value::Seq(s)) => s.as_slice(),
+        _ => &[],
+    };
+    let entry = current_entry(cfg, conn).unwrap_or(conn);
+    let password = reveal_with_credential(entry, creds, key)?
+        .get("password")
+        .filter(|p| truthy(p))
+        .or_else(|| {
+            conn.get("password")
+                .filter(|p| truthy(p) && !vault::is_sealed(p))
+        })
+        .cloned();
+    let mut out = apply_credential(conn, creds);
+    if let Value::Map(pairs) = &mut out {
+        // The credential is applied: opened again later, it would replace the password.
+        pairs.retain(|(k, _)| !matches!(k, Value::Str(s) if s == "password" || s == "credential"));
+        pairs.extend(password.map(|p| (Value::Str("password".to_owned()), p)));
     }
     Ok(Revealed(Cow::Owned(out)))
 }

@@ -153,6 +153,14 @@ pub struct TransferJob {
 }
 
 impl TransferJob {
+    /// Drops the passwords the job was started with, the relay's upload too.
+    pub fn forget_env(&mut self) {
+        self.env.clear();
+        if let Some(relay) = &mut self.relay {
+            relay.upload.env.clear();
+        }
+    }
+
     pub fn new(
         upload: bool,
         local: PathBuf,

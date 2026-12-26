@@ -174,7 +174,7 @@ pub fn scp_plan_json(cfg: &Value, entry: &Value, local: &str, remote: &str, uplo
     if mode != TERMINAL_EMBEDDED {
         cmd.push_str(PAUSE);
     }
-    let revealed = match reveal_conn(&conn, credentials(cfg)) {
+    let revealed = match reveal_conn(cfg, &conn) {
         Ok(r) => r,
         // Locked: the panel asks for the master password and tries again; else the reason.
         Err(e) if e == LOCKED_TEXT => return json!({"locked": true, "text": e}),

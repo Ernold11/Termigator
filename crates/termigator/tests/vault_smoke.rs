@@ -193,3 +193,62 @@ fn the_editor_asks_before_saving_a_plain_password() {
 fn the_credentials_dialog_asks_before_saving_a_plain_password() {
     plain_password_is_asked_about("credentials");
 }
+
+/// logind's sleep signal, from a fake one on a private bus: the passwords are locked before the
+/// delay lock is let go. No computer sleeps.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs dbus-daemon and python3 with dbus and gi"]
+fn saved_passwords_are_locked_before_a_sleep() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Child, Stdio};
+
+    struct Stop(Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut bus = Stop(
+        Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("dbus-daemon"),
+    );
+    let mut address = String::new();
+    BufReader::new(bus.0.stdout.take().expect("stdout"))
+        .read_line(&mut address)
+        .expect("bus address");
+    let env = [("DBUS_SYSTEM_BUS_ADDRESS", address.trim())];
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fake-login1.py");
+    let mut login1 = Stop(
+        Command::new("python3")
+            .arg(script)
+            .envs(env)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("python3"),
+    );
+    let mut said = BufReader::new(login1.0.stdout.take().expect("stdout"));
+    let mut line = String::new();
+    said.read_line(&mut line).expect("fake login1");
+    assert_eq!(line.trim(), "ready");
+
+    let mut run = common::launch_env("u7-sleep", CONFIG, &[CHECK, "--u7-sleep"], &env);
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(
+        status.success() && log.contains("termigator vault smoke: sleep run done"),
+        "exit {status}, stderr:\n{log}"
+    );
+    no_qml_errors(&log);
+    let mut rest = String::new();
+    said.read_to_string(&mut rest).expect("fake login1");
+    assert!(
+        rest.contains("inhibit sleep delay") && rest.contains("released"),
+        "{rest}"
+    );
+}

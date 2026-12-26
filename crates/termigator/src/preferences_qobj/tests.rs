@@ -39,8 +39,25 @@ fn defaults_fill_the_pages() {
 }
 
 #[test]
+fn a_saved_desktop_style_means_the_default_on_windows() {
+    assert_eq!(style_for("", true), "org.kde.breeze");
+    assert_eq!(style_for(" Org.KDE.Desktop ", true), "org.kde.breeze");
+    assert_eq!(style_for("Fusion", true), "Fusion");
+    assert_eq!(style_for("", false), "org.kde.desktop");
+    assert_eq!(style_for("org.kde.breeze", false), "org.kde.breeze");
+}
+
+#[test]
 fn style_choice_is_stored_and_read() {
-    assert_eq!(configured_style(&cfg("{}")), "org.kde.desktop");
+    assert_eq!(configured_style(&cfg("{}")), DEFAULT_QUICK_STYLE);
+    assert_eq!(
+        DEFAULT_QUICK_STYLE,
+        if cfg!(windows) {
+            "org.kde.breeze"
+        } else {
+            "org.kde.desktop"
+        }
+    );
     assert_eq!(
         configured_style(&cfg("window: {quick_style: ' Material '}")),
         "Material"
@@ -48,7 +65,7 @@ fn style_choice_is_stored_and_read() {
     // The legacy key no longer does anything.
     assert_eq!(
         configured_style(&cfg("window: {modern_style: false}")),
-        "org.kde.desktop"
+        DEFAULT_QUICK_STYLE
     );
     // an unchanged page writes nothing
     let mut c = cfg("{}");
@@ -68,12 +85,23 @@ fn style_choice_is_stored_and_read() {
 
 #[test]
 fn startup_falls_back_when_the_style_is_not_installed() {
-    let avail = vec!["org.kde.desktop".to_owned(), "Fusion".to_owned()];
+    let avail = vec![DEFAULT_QUICK_STYLE.to_owned(), "Fusion".to_owned()];
     let c = cfg("window: {quick_style: Material}");
-    assert_eq!(startup_style(&c, &avail), "org.kde.desktop");
+    assert_eq!(startup_style(&c, &avail), DEFAULT_QUICK_STYLE);
     let c = cfg("window: {quick_style: fusion}");
     assert_eq!(startup_style(&c, &avail), "Fusion");
     assert_eq!(startup_style(&cfg("{}"), &[]), "org.kde.desktop");
+    // The default is not installed either (Windows without the built Breeze style).
+    let only_desktop = vec!["org.kde.desktop".to_owned()];
+    assert_eq!(
+        installed_style("Material", "org.kde.breeze", &only_desktop),
+        "org.kde.desktop"
+    );
+    let both = vec!["Fusion".to_owned(), "org.kde.breeze".to_owned()];
+    assert_eq!(
+        installed_style("Material", "org.kde.breeze", &both),
+        "org.kde.breeze"
+    );
 }
 
 #[test]
@@ -410,4 +438,44 @@ fn new_tab_picker_defaults_to_windows_only_and_is_stored_only_when_changed() {
     apply_values(&mut c, &draft);
     assert_eq!(page_values(&c)["new_tab_picker"], !cfg!(windows));
     assert!(section(&c, "window").get("new_tab_picker").is_some());
+}
+
+#[test]
+fn resource_footer_style_is_colour_by_default_and_stored_only_when_changed() {
+    let mut c = cfg("{}");
+    let shown = page_values(&c);
+    assert_eq!(shown["resource_footer_style"], "color");
+    apply_values(&mut c, &shown);
+    assert_eq!(section(&c, "window").get("resource_footer_quiet"), None);
+    let mut draft = page_values(&c);
+    draft["resource_footer_style"] = json!("quiet");
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["resource_footer_style"], "quiet");
+    let mut draft = page_values(&c);
+    draft["resource_footer_style"] = json!("color");
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["resource_footer_style"], "color");
+}
+
+#[test]
+fn vault_lock_settings_are_stored_only_when_changed() {
+    let mut c = cfg("{}");
+    let shown = page_values(&c);
+    assert_eq!(shown["vault_lock_on_sleep"], true);
+    assert_eq!(shown["vault_lock_idle_minutes"], "0");
+    apply_values(&mut c, &shown);
+    let stored = |c: &Value, key: &str| section(c, "window").get(key).cloned();
+    assert_eq!(stored(&c, "vault_lock_on_sleep"), None);
+    assert_eq!(stored(&c, "vault_lock_idle_minutes"), None);
+    let mut draft = page_values(&c);
+    draft["vault_lock_on_sleep"] = json!(false);
+    draft["vault_lock_idle_minutes"] = json!("15");
+    apply_values(&mut c, &draft);
+    assert_eq!(stored(&c, "vault_lock_on_sleep"), Some(Value::Bool(false)));
+    assert_eq!(stored(&c, "vault_lock_idle_minutes"), Some(Value::Int(15)));
+    assert_eq!(page_values(&c)["vault_lock_idle_minutes"], "15");
+    for odd in ["7", "-1", "soon", "[5]"] {
+        let c = cfg(&format!("{{window: {{vault_lock_idle_minutes: {odd}}}}}"));
+        assert_eq!(page_values(&c)["vault_lock_idle_minutes"], "0", "{odd}");
+    }
 }

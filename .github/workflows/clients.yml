@@ -22,6 +22,8 @@ jobs:
       - name: System packages
         run: pacman -Syu --noconfirm --needed git base-devel rustup freerdp tigervnc
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain (pinned, as in ci.yml)
         run: |
           rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
@@ -37,6 +39,8 @@ jobs:
       - name: System packages (as the message says)
         run: sudo apt-get update && sudo apt-get install -y freerdp3-x11 tigervnc-viewer
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain (pinned, as in ci.yml)
         run: |
           rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
@@ -55,6 +59,8 @@ jobs:
           brew install freerdp tiger-vnc
           ls -l "$(brew --prefix)"/bin/*freerdp* "$(brew --prefix)"/bin/vncviewer
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain (pinned, as in ci.yml)
         run: |
           rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
@@ -69,6 +75,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain (pinned, as in ci.yml)
         shell: bash
         run: |

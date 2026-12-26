@@ -167,12 +167,26 @@ FocusScope {
     // Own backgrounds for the tab bar and an empty pane: the window is transparent while the
     // terminals are see-through (Preferences → Terminal).
     Rectangle {
+        // org.kde.breeze paints its bar in the header colour with a line under it: the "+" beside
+        // the bar stands on the same strip.
+        readonly property var bar: barLoader.item // var: `separator` is the style's own, unknown to qmllint
+        readonly property bool headerStrip: bar?.background?.separator !== undefined
+
         x: barRow.x
         y: barRow.y
         width: barRow.width
         height: barRow.height
         visible: barRow.visible
+        Kirigami.Theme.colorSet: Kirigami.Theme.Header
+        Kirigami.Theme.inherit: !headerStrip
         color: Kirigami.Theme.backgroundColor
+
+        Kirigami.Separator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            visible: parent.headerStrip
+        }
     }
     Rectangle {
         anchors.fill: parent
@@ -207,6 +221,12 @@ FocusScope {
                     // flow back up as this bar's (and the pane's) implicit width.
                     implicitWidth: 0
                     currentIndex: view.current
+                    // At once, as in org.kde.desktop: org.kde.breeze glides, so a drag took a moving tab.
+                    Component.onCompleted: {
+                        const list = contentItem as ListView;
+                        if (list)
+                            list.highlightMoveDuration = 0;
+                    }
 
                     Repeater {
                         model: view.tabIds

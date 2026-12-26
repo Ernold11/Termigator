@@ -582,11 +582,17 @@ impl qobject::HostListModel {
             .as_mut()
             .rust_mut()
             .with_list_mut(|list, app| list.reveal(&app.cfg, &kind.to_string(), index));
-        let Some(entry) = entry else {
+        let Some((entry, expanded)) = entry else {
             return -1;
         };
+        // A saved change has already refreshed the rows (`configChanged`): only an expanded
+        // folder, or an entry that is not among them, needs another rebuild.
+        let row = self.list.row_of_entry(&entry);
+        if !expanded && row >= 0 {
+            return row;
+        }
         self.as_mut().refresh();
-        self.as_mut().rust_mut().list.row_of_entry(&entry)
+        self.list.row_of_entry(&entry)
     }
 
     fn group_names(&self) -> QStringList {

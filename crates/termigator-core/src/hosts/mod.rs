@@ -361,10 +361,12 @@ impl HostList {
 
     /// Expands what hides the entry; `None` when `kind`/`index` is not an entry. The
     /// adapter rebuilds afterwards and asks [`Self::row_of_entry`].
-    pub fn reveal(&mut self, cfg: &Value, kind: &str, index: i32) -> Option<EntryRef> {
+    /// The flag is true when something had to be expanded, so the rows must be rebuilt.
+    pub fn reveal(&mut self, cfg: &Value, kind: &str, index: i32) -> Option<(EntryRef, bool)> {
         let entry = entry_ref(kind, index)?;
+        let before = self.state.clone();
         reveal_entry(cfg, &mut self.state, &self.filter, entry);
-        Some(entry)
+        Some((entry, self.state != before))
     }
 
     /// The row of `entry` after a rebuild, -1 when it is not shown.

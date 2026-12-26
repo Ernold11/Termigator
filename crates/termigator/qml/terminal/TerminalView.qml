@@ -314,6 +314,14 @@ FocusScope {
     Component.onDestruction: resourceCore.shutdown()
 
     Connections {
+        target: view.host?.shell.vaultHost ?? null
+
+        function onPasswordsLocked() {
+            resourceCore.forgetPasswords();
+        }
+    }
+
+    Connections {
         target: view.session
 
         function onOverlayActiveChanged() {
@@ -383,6 +391,12 @@ FocusScope {
                 anchors.bottom: parent.bottom
                 orientation: Qt.Vertical
                 policy: QQC2.ScrollBar.AlwaysOn
+                // org.kde.breeze: a see-through background with only a line in the window's colours,
+                // bright on a dark terminal.
+                Component.onCompleted: {
+                    if (background instanceof Rectangle && background.color.a === 0)
+                        background.visible = false;
+                }
                 // Below 1 even with nothing to scroll: the desktop style hides a bar of size 1, Konsole
                 // shows a full-length handle.
                 size: view.term ? Math.min(0.999, view.term.lines / Math.max(1, total - view.term.scrollbarMinimum)) : 0.999
@@ -461,6 +475,19 @@ FocusScope {
         ResourceFooter {
             id: resourceFooter
 
+            // The terminal's last row: its background (as see-through as it) and colours that
+            // read on that scheme, whatever the desktop's theme is.
+            readonly property bool darkBg: !view.term || view.term.fillColor.hslLightness < 0.5
+
+            objectName: "terminalResourceFooter"
+            color: screen.padColor
+            separator: false
+            ink: darkBg ? "#eff0f1" : "#232629"
+            warnColor: darkBg ? "#f67400" : "#9a4800"
+            critColor: darkBg ? "#ed5a66" : "#b5212f"
+            okColor: darkBg ? "#27ae60" : "#17733d"
+            netDownColor: darkBg ? "#4a9be8" : "#1b64b0"
+            netUpColor: darkBg ? "#b875dc" : "#843a9e"
             core: resourceCore
             visible: on && view.session !== null && view.session.finished !== true
             prepare: () => view.configureResourceCore()

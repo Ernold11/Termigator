@@ -145,7 +145,12 @@ fn relay_steps_and_unsafe_moves() {
     );
     assert_eq!(
         route(&from, &to, Op::Move, &[file(b"bad ")]),
-        Err("\"bad \" cannot be moved.".to_owned())
+        Err(if cfg!(windows) {
+            "\"bad \" cannot be moved.".to_owned()
+        } else {
+            "\"bad \" cannot be moved safely (spaces at its ends, a backslash or ~). Copy it instead."
+                .to_owned()
+        })
     );
     // A copy of a backslash name is refused too (a relay writes locally).
     assert_eq!(
@@ -305,6 +310,10 @@ fn rule4_invalid_names() {
 #[test]
 fn rule4_unsafe_names_refused_on_relay_and_download() {
     let names: [&[u8]; 5] = [b"..\\..\\x.bat", b"C:x", b"a:b", b"x\x01y", b"x."];
+    // `:` and a trailing dot only matter to a Windows computer.
+    let names = names
+        .into_iter()
+        .filter(|n| cfg!(windows) || n.contains(&b'\\') || n.contains(&1));
     for name in names {
         for (op, verb) in [(Op::Copy, "copied"), (Op::Move, "moved")] {
             let expected = || {
@@ -532,7 +541,11 @@ fn rule8_unsafe_move_is_refused_whole() {
             Op::Move,
             &[file(b"a ")]
         ),
-        Err("\"a \" cannot be moved.".to_owned())
+        Err(if cfg!(windows) {
+            "\"a \" cannot be moved.".to_owned()
+        } else {
+            safe_message("a ")
+        })
     );
     assert_eq!(
         route(
@@ -979,4 +992,25 @@ fn a_host_side_without_a_folder_is_refused() {
         ),
         Err(err)
     );
+}
+
+/// `:` and a trailing dot or space are ordinary names here unless a Windows side is involved.
+#[cfg(not(windows))]
+#[test]
+fn colon_and_trailing_dot_copy_between_posix_sides() {
+    for name in [&b"log-10:30.txt"[..], b"x.", b"x "] {
+        for from in [host("h1", b"/r/a"), computer(b"/tmp/a")] {
+            for to in [host("h2", b"/r/b"), computer(b"/tmp/b")] {
+                let got = route(&from, &to, Op::Copy, &[file(name)]);
+                assert!(got.is_ok(), "{name:?} {got:?}");
+            }
+        }
+        let got = route(
+            &host("h", b"/r"),
+            &host("w", b"/C:/in"),
+            Op::Copy,
+            &[file(name)],
+        );
+        assert!(got.is_err(), "to Windows {name:?} {got:?}");
+    }
 }

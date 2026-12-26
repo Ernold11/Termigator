@@ -69,5 +69,5 @@ done
 %{_datadir}/icons/hicolor/*/apps/termigator.png
 
 %changelog
-* @DATE@ Termigator contributors <41105075+Ernold11@users.noreply.github.com> - @VERSION@-@RELEASE@
+* @DATE@ Ernold11 <41105075+Ernold11@users.noreply.github.com> - @VERSION@-@RELEASE@
 - Built from git by scripts/make-rpm.sh.

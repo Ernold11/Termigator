@@ -714,6 +714,14 @@
        "tip": "Encrypt saved passwords with a master password",
        "display_only": false,
        "kind": "action"
+      },
+      {
+       "text": "&Lock saved passwords",
+       "keys": [],
+       "checkable": false,
+       "tip": "Ask for the master password again before a saved password is used",
+       "display_only": false,
+       "kind": "action"
       }
      ]
     },

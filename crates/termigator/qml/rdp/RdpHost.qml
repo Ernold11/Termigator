@@ -10,14 +10,14 @@ import Termigator
 //   connectTab(tab, geometry)  connects (again) at `geometry` (PanesController.rdpGeometry)
 //
 // The session (RdpSession, rdp_native.h) belongs to the tab (`tab.session`) and outlives its
-// views (split, detach, attach). The settings and the password stay here per tab for Reconnect:
-// never in the tab, the snapshot or the config.
+// views (split, detach, attach). The settings stay here per tab for Reconnect, the
+// password is read again from the entry each time.
 Item {
     id: rhost
 
     required property var panes
     readonly property alias viewComponent: viewDelegate
-    property var plans: ({}) // tab id -> {settings, password}
+    property var plans: ({}) // tab id -> the session's settings
 
     visible: false
 
@@ -31,10 +31,7 @@ Item {
             "content": viewDelegate,
             "session": session
         });
-        plans[tab.tabId] = {
-            "settings": plan.rdp,
-            "password": plan.password || ""
-        };
+        plans[tab.tabId] = plan.rdp;
         tab.live = Qt.binding(() => session.state === RdpSession.Connecting || session.state === RdpSession.Connected);
         tab.iconName = Qt.binding(() => session.state === RdpSession.Disconnected ? "network-disconnect" : "");
         tab.toolTip = Qt.binding(() => {
@@ -58,8 +55,15 @@ Item {
 
     function connectTab(tab, geometry) {
         const p = plans[tab.tabId];
-        if (p && tab.session)
-            tab.session.connectTo(p.settings, p.password, geometry);
+        if (!p || !tab.session)
+            return;
+        const login = panes.controller.tabLogin(JSON.stringify(tab.conn), "", "");
+        if (login.locked && panes.unlockVault)
+            panes.unlockVault(() => connectTab(tab, geometry));
+        else if (login.stop !== undefined)
+            panes.message(login.stop);
+        else
+            tab.session.connectTo(p, login.password || "", geometry);
     }
 
     Component {

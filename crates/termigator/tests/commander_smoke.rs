@@ -26,9 +26,24 @@ fn mark_hidden(path: &std::path::Path) {
 #[cfg(not(windows))]
 fn mark_hidden(_path: &std::path::Path) {}
 
+// The QML runs either its ordinary steps or the collision checks, so each is a test of its own.
 #[test]
 fn commander_card_has_two_columns_and_one_queue() {
-    let data = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("termigator-commander-data");
+    card(false);
+}
+
+#[test]
+fn commander_card_asks_about_collisions() {
+    if collisions_enabled() {
+        card(true);
+    }
+}
+
+fn card(collision_checks: bool) {
+    let data = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "termigator-commander-data{}",
+        u8::from(collision_checks)
+    ));
     let _ = fs::remove_dir_all(&data);
     let left = data.join("left");
     let right_home = data.join("home");
@@ -100,13 +115,12 @@ fn commander_card_has_two_columns_and_one_queue() {
          launch:\n  files_local_dir: '{left_text}'\n"
     );
     let home = right_home.display().to_string();
-    let collision_checks = collisions_enabled();
     let mut args = vec!["--smoke-check=files/CommanderCheck.qml"];
     if collision_checks {
         args.push("--commander-collisions");
     }
     let mut run = common::launch_env(
-        "commander",
+        &format!("commander{}", u8::from(collision_checks)),
         &config,
         &args,
         &[("HOME", &home), ("USERPROFILE", &home)],
@@ -339,6 +353,17 @@ fn which(name: &str) -> Option<PathBuf> {
 /// this machine (as in files_smoke), so the real scp argv and host_move checks run end to end.
 #[test]
 fn commander_host_upload_and_download_moves() {
+    host_card(false);
+}
+
+#[test]
+fn commander_host_asks_about_collisions() {
+    if collisions_enabled() {
+        host_card(true);
+    }
+}
+
+fn host_card(collision_checks: bool) {
     let (Some(scp), Some(sftp)) = (which("scp"), which("sftp")) else {
         eprintln!("skipped: needs scp and sftp");
         return;
@@ -354,7 +379,10 @@ fn commander_host_upload_and_download_moves() {
         eprintln!("skipped: needs sftp-server");
         return;
     };
-    let data = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("termigator-commander-host");
+    let data = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "termigator-commander-host{}",
+        u8::from(collision_checks)
+    ));
     let _ = fs::remove_dir_all(&data);
     let big = pseudo_random(3 * 1024 * 1024);
     let left = data.join("left");
@@ -572,13 +600,13 @@ fn commander_host_upload_and_download_moves() {
     fs::create_dir_all(&config_dir).expect("config dir");
     fs::write(config_dir.join("config.yaml"), &config).expect("config.yaml");
     let socket = std::env::temp_dir().join(format!(
-        "termigator-commander-host-{}.sock",
-        std::process::id()
+        "termigator-commander-host-{}-{}.sock",
+        std::process::id(),
+        u8::from(collision_checks)
     ));
     let runtime = data.join("runtime");
     fs::create_dir_all(&runtime).expect("runtime dir");
     let log_path = data.join("stderr.log");
-    let collision_checks = collisions_enabled();
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_termigator"));
     command
         .arg("--smoke-check=files/CommanderHostCheck.qml")
@@ -612,12 +640,12 @@ fn commander_host_upload_and_download_moves() {
             let _ = child.kill();
             panic!(
                 "termigator did not quit in time, stderr:\n{}",
-                fs::read_to_string(&log_path).unwrap_or_default()
+                common::read_log(&log_path)
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    let log = fs::read_to_string(&log_path).unwrap_or_default();
+    let log = common::read_log(&log_path);
     if collision_checks {
         let mut lines = Vec::new();
         for line in log

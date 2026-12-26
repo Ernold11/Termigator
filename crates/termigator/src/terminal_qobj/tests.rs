@@ -112,6 +112,7 @@ fn every_effect() -> Vec<Effect> {
             inner: "ssh h".into(),
             log: None,
         },
+        Effect::AskUnlock,
         Effect::CloseTab,
         Effect::SaveOutput,
         Effect::AlertWindow,
@@ -134,6 +135,7 @@ fn every_effect() -> Vec<Effect> {
             | Effect::Restart { .. }
             | Effect::Reconnect { .. }
             | Effect::RetryPlain { .. }
+            | Effect::AskUnlock
             | Effect::CloseTab
             | Effect::SaveOutput
             | Effect::AlertWindow

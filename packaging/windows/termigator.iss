@@ -2,12 +2,14 @@
 ; stages the app (bin\termigator.exe with its Qt/KF6 DLLs, QML and plugins; share\ with the Breeze
 ; colour schemes and fonts) and passes:
 ;   /DAppVersion=<x.y.z>  /DStage=<staged folder>  /DOutDir=<where the setup .exe goes>
+;   /DLicense=<text of the licence page: LICENSE and MICROSOFT-RUNTIME.txt>
 ; The wizard asks whether to install for this user only (no administrator rights,
 ; %LOCALAPPDATA%\Programs) or for all users (Program Files).
 ;
 ; Termigator updates itself with this installer (Help -> Check for Updates; termigator-core
 ; update_install::installer_args): /SILENT /CURRENTUSER|/ALLUSERS /DIR=<its folder> /LOG=<file>
-; plus two parameters of its own, see [Code]: /WAITPID=<pid> and /RELAUNCH=1.
+; plus two parameters of its own, see [Code]: /WAITPID=<pid> and /RELAUNCH=1. /SILENT skips the
+; licence page, so such an update shows the terms of Microsoft's runtime itself (RuntimeTermsAccepted).
 
 #ifndef AppVersion
   #error AppVersion is not set (/DAppVersion=...)
@@ -17,6 +19,9 @@
 #endif
 #ifndef OutDir
   #define OutDir "."
+#endif
+#ifndef License
+  #error License is not set (/DLicense=...)
 #endif
 
 [Setup]
@@ -39,7 +44,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
 OutputBaseFilename=termigator-{#AppVersion}-setup
 SetupIconFile=..\..\assets\termigator.ico
-LicenseFile=..\..\LICENSE
+LicenseFile={#License}
 UninstallDisplayIcon={app}\bin\termigator.exe
 UninstallDisplayName=Termigator
 Compression=lzma2/max
@@ -55,6 +60,8 @@ Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+; First: InitializeSetup reads it before anything else is unpacked.
+Source: "{#Stage}\share\licenses\MICROSOFT-RUNTIME.txt"; Flags: dontcopy
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -100,6 +107,32 @@ var
 function RelaunchRequested: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+// An update from inside the app has no licence page. It asks here, once: when the installed version
+// came without these terms (0.12.1 and older) or with other ones. In the installer, not in the app:
+// the app that starts the update may be older than the terms.
+function RuntimeTermsAccepted: Boolean;
+var
+  Terms, Known: AnsiString;
+begin
+  Result := True;
+  if not RelaunchRequested then
+    exit;
+  ExtractTemporaryFile('MICROSOFT-RUNTIME.txt');
+  if not LoadStringFromFile(ExpandConstant('{tmp}\MICROSOFT-RUNTIME.txt'), Terms) then
+    RaiseException('Cannot read MICROSOFT-RUNTIME.txt');
+  if LoadStringFromFile(AddBackslash(ExpandConstant('{param:DIR|}')) + 'share\licenses\MICROSOFT-RUNTIME.txt', Known)
+    and (Known = Terms) then
+    exit;
+  Result := TaskDialogMsgBox('This update contains Microsoft libraries with their own terms', String(Terms),
+    mbInformation, MB_OKCANCEL, ['I &accept the terms', 'Cancel the update'], 0) = IDOK;
+  Log(Format('Terms of the Microsoft runtime accepted: %d', [Ord(Result)]));
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := RuntimeTermsAccepted;
 end;
 
 // Before the Restart Manager looks for running copies: the copy that started the update quits by

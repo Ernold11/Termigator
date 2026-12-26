@@ -439,6 +439,7 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
         if self.windows() {
             return self.exec_argv(&windows::stat(path));
         }
+        no_backslash(path)?;
         self.exec_argv(&[b"stat -L -c '%s %Y' -- ".as_slice(), &quote_bytes(path)].concat())
     }
 
@@ -446,6 +447,7 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
         if self.windows() {
             return self.exec_argv(&windows::mkdir(path));
         }
+        no_backslash(path)?;
         self.exec_argv(&[b"mkdir -p -- ".as_slice(), &quote_bytes(path)].concat())
     }
 
@@ -564,7 +566,12 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
     ) -> Result<Argv, String> {
         let target = target.as_ref();
         self.transfer_many_guards(sources, target)?;
-        let script = quote_bytes(MOVE_MANY_SCRIPT);
+        // csh takes no line break inside quotes.
+        let line: Vec<u8> = MOVE_MANY_SCRIPT
+            .iter()
+            .map(|&b| if b == b'\n' { b' ' } else { b })
+            .collect();
+        let script = quote_bytes(&line);
         let target_q = quote_bytes(target);
         let mut cmd = [
             b"exec sh -c ".as_slice(),
@@ -645,6 +652,9 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
         if self.windows() {
             return Err("A Windows host has no permission bits to change.".to_owned());
         }
+        for p in paths {
+            no_backslash(p.as_ref())?;
+        }
         let head = format!("chmod {}{mode:04o} --", if recursive { "-R " } else { "" });
         self.exec_argv(&words(head.as_bytes(), paths))
     }
@@ -679,49 +689,52 @@ fn normalized_remote_path(p: &[u8]) -> &[u8] {
 
 /// Merge-move one entry at a time over real folders. Between `[ -e "$d" ]` and `mv`, someone
 /// may create folder `d`; `mv` then puts the entry inside it, nothing is lost.
-const MOVE_MANY_SCRIPT: &[u8] = br#"t=$1; shift
+// Sent as one line (see `move_many_argv`): every statement ends itself, and "!" stands only before
+// a blank or "=", which csh leaves alone.
+const MOVE_MANY_SCRIPT: &[u8] = br#"t=$1; shift;
 m() (
-s=$1; d=$2
+s=$1; d=$2;
 if [ ! -e "$d" ] && [ ! -L "$d" ]; then
-  mv -- "$s" "$d"
-  exit $?
-fi
+  mv -- "$s" "$d";
+  exit $?;
+fi;
 if [ "$s" -ef "$d" ] 2>/dev/null; then
-  printf "termigator: %s and %s are the same\\n" "$s" "$d" >&2
-  exit 1
-fi
+  printf "termigator: %s and %s are the same\\n" "$s" "$d" >&2;
+  exit 1;
+fi;
 if [ -L "$d" ] && [ -d "$d" ]; then
-  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2
-  exit 1
-fi
+  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2;
+  exit 1;
+fi;
 if [ -d "$s" ] && [ ! -L "$s" ]; then
   if [ -d "$d" ] && [ ! -L "$d" ]; then
-    status=0
-    for x in "$s"/* "$s"/.[!.]* "$s"/..?*; do
-      [ -e "$x" ] || [ -L "$x" ] || continue
-      c=${x##*/}
-      m "$x" "$d/$c" || status=1
-    done
-    rmdir -- "$s" || status=1
-    exit "$status"
-  fi
-  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2
-  exit 1
-fi
+    status=0;
+    for x in "$s"/* "$s"/.*; do
+      c=${x##*/};
+      case $c in .|..) continue;; esac;
+      [ -e "$x" ] || [ -L "$x" ] || continue;
+      m "$x" "$d/$c" || status=1;
+    done;
+    rmdir -- "$s" || status=1;
+    exit "$status";
+  fi;
+  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2;
+  exit 1;
+fi;
 if [ -d "$d" ] && [ ! -L "$d" ]; then
-  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2
-  exit 1
-fi
-mv -f -- "$s" "$d"
-exit $?
-)
-status=0
+  printf "termigator: cannot overwrite %s with %s\n" "$d" "$s" >&2;
+  exit 1;
+fi;
+mv -f -- "$s" "$d";
+exit $?;
+);
+status=0;
 for s do
-  b=$s
-  while [ "${b%/}" != "$b" ]; do b=${b%/}; done
-  b=${b##*/}
-  m "$s" "$t/$b" || status=1
-done
+  b=$s;
+  while [ "${b%/}" != "$b" ]; do b=${b%/}; done;
+  b=${b##*/};
+  m "$s" "$t/$b" || status=1;
+done;
 exit "$status"
 "#;
 

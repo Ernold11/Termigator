@@ -201,7 +201,7 @@ Comment: The Rust crates and libghostty-vt linked into the binary are listed wit
  it carries in /opt/termigator/usr/share/licenses.
 
 Files: *
-Copyright: 2026 Termigator contributors
+Copyright: 2026 Ernold11
 License: MIT
  See /usr/share/doc/termigator/LICENSE.
 COPYRIGHT

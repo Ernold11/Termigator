@@ -29,6 +29,10 @@ Item {
     property string searchNormalColor: ""
     property string searchDir: ""
 
+    PreferencesController {
+        id: prefs
+    }
+
     function fail(reason) {
         console.error("termigator commander smoke: FAILED at step " + step + ": " + reason);
         Qt.exit(1);
@@ -1020,6 +1024,8 @@ Item {
             expect(!dlg.canAccept && !dlg.standardButton(QQC2.Dialog.Ok).enabled, "OK enabled with empty mask");
             dlg.maskField.text = "*";
             // Tab order: path, mask, OK, Cancel, the header's close button, path again.
+            // org.kde.breeze has no such button.
+            const breeze = prefs.runningStyle() === "org.kde.breeze";
             dlg.pathField.forceActiveFocus();
             const order = [];
             for (let k = 0; k < 5; ++k) {
@@ -1027,14 +1033,14 @@ Item {
                 const f = shell.activeFocusItem;
                 order.push(f === dlg.maskField ? "mask" : f === dlg.pathField ? "path" : f && f.text ? f.text : String(f));
             }
-            expect(order.join(",") === "mask,OK,Cancel,Close,path", "Tab order " + order.join(","));
+            expect(order.join(",") === (breeze ? "mask,OK,Cancel,path,mask" : "mask,OK,Cancel,Close,path"), "Tab order " + order.join(","));
             const back = [];
             for (let k = 0; k < 5; ++k) {
                 press(Qt.Key_Backtab, Qt.ShiftModifier);
                 const f = shell.activeFocusItem;
                 back.push(f === dlg.maskField ? "mask" : f === dlg.pathField ? "path" : f && f.text ? f.text : String(f));
             }
-            expect(back.join(",") === "Close,Cancel,OK,mask,path", "Shift+Tab order " + back.join(","));
+            expect(back.join(",") === (breeze ? "path,Cancel,OK,mask,path" : "Close,Cancel,OK,mask,path"), "Shift+Tab order " + back.join(","));
             // Enter on the focused Cancel button presses it (Tab from the fields lands on the buttons).
             dlg.standardButton(QQC2.Dialog.Cancel).forceActiveFocus();
             press(Qt.Key_Return);
@@ -1334,6 +1340,34 @@ Item {
             expect(leftSide.messageBox.text.indexOf("already exists") >= 0, "Shift+F5 clash message " + leftSide.messageBox.text);
             expect(lastFinished === null, "Shift+F5 clash queued a job");
             leftSide.messageBox.close();
+        },
+        // F5's window open while the source folder changes: OK does nothing but say so.
+        () => {
+            if (leftSide.files.busy || rowOf(leftSide, "left.txt") < 0 || rowOf(leftSide, "sub") < 0)
+                return false;
+            transfers.clearFinished();
+            lastFinished = null;
+            leftSide.selectRows([rowOf(leftSide, "left.txt")]);
+            view.copySelected();
+            expect(view.transferDialog.visible, "copy dialog did not open");
+            leftSide.activate(rowOf(leftSide, "sub"));
+        },
+        () => {
+            if (leftSide.files.busy || !leftSide.files.cwd.replace(/\\/g, "/").endsWith("/sub"))
+                return false;
+            expect(acceptTransferDialog(), "copy dialog closed by itself");
+        },
+        () => {
+            if (!leftSide.messageBox.visible)
+                return false;
+            expect(leftSide.messageBox.text.indexOf("folder changed") >= 0, "stale source message " + leftSide.messageBox.text);
+            expect(lastFinished === null, "a job was queued from another folder");
+            leftSide.messageBox.close();
+            leftSide.activate(0); // the ".." row
+        },
+        () => {
+            if (leftSide.files.busy || rowOf(leftSide, "left.txt") < 0)
+                return false;
         },
         // Closing the card.
         () => {

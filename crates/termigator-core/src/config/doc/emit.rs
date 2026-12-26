@@ -5,6 +5,8 @@
 //!
 //! Every represented scalar resolves back to its own tag (see `represent`), so no
 //! tag is ever written; strings that would not get the `str` tag are quoted.
+//!
+//! PyYAML is MIT, © Ingy döt Net and Kirill Simonov: `LICENSES/third-party/PyYAML-MIT.txt`.
 
 use super::Value;
 use super::resolve::{self, Tag};

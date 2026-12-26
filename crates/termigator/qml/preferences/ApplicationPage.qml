@@ -125,6 +125,46 @@ PrefPage {
         // Not the box's `enabled`: that is false while the page is hidden, and the window is sized then.
         text: closeActionCombo.draft["tray_icon"] === true ? qsTr("In the tray, sessions, transfers and tunnels keep running. File → Quit and the tray's Exit always end them. Choose “Always ask” to bring back the question you told not to ask again.") : qsTr("Without the tray icon the close button always exits.")
     }
+    // Both work once there is a master password (VaultHost, LockWatch).
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+        Kirigami.FormData.label: qsTr("Saved passwords")
+    }
+    PrefCheck {
+        key: "vault_lock_on_sleep"
+        visible: Qt.platform.os !== "osx"
+        text: qsTr("Lock saved passwords before the computer sleeps")
+        tip: qsTr("With a master password set: it is asked for again after the sleep, when a saved\npassword is needed. Open sessions are not closed.")
+    }
+    PrefCombo {
+        key: "vault_lock_idle_minutes"
+        model: [
+            {
+                "text": qsTr("Never"),
+                "value": "0"
+            },
+            {
+                "text": qsTr("5 minutes"),
+                "value": "5"
+            },
+            {
+                "text": qsTr("15 minutes"),
+                "value": "15"
+            },
+            {
+                "text": qsTr("30 minutes"),
+                "value": "30"
+            },
+            {
+                "text": qsTr("60 minutes"),
+                "value": "60"
+            }
+        ]
+        Kirigami.FormData.label: qsTr("Lock when idle:")
+    }
+    PrefHint {
+        text: qsTr("Idle: no key press or mouse move in Termigator. Running transfers are waited for. Without a master password there is nothing to lock.")
+    }
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
         Kirigami.FormData.label: qsTr("Experimental")

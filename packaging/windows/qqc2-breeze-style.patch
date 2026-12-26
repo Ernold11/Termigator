@@ -1,0 +1,138 @@
+Termigator's changes to KDE's qqc2-breeze-style 6.8.4 (LGPL):
+- borders in a dark theme as visible as those of the Breeze widget style,
+- no TypeError when a button or a segment of a progress bar loses its parent,
+- no binding loop in the width of a combo box and of a scroll bar that is always shown,
+- a menu wide enough for the shortcuts beside its texts,
+- the scroll bar of a menu at the menu's edge, so that it can stand beside the entries.
+
+diff --git a/style/impl/ButtonBackground.qml b/style/impl/ButtonBackground.qml
+index 082753b..cdc94b4 100644
+--- a/style/impl/ButtonBackground.qml
++++ b/style/impl/ButtonBackground.qml
+@@ -16,7 +16,7 @@ Impl.StandardRectangle {
+ 
+     // Segmented button control group properties
+     property T.ButtonGroup buttonGroup: control.T.ButtonGroup.group
+-    property bool zeroOrLessSpacing: control.parent.hasOwnProperty("spacing") && control.parent.spacing <= 0
++    property bool zeroOrLessSpacing: control.parent !== null && control.parent.hasOwnProperty("spacing") && control.parent.spacing <= 0
+     property bool isInButtonGroup: Boolean(buttonGroup)
+     property bool isFirstInButtonGroup: isInButtonGroup && buttonGroup.buttons[0] == control
+     property bool isLastInButtonGroup: isInButtonGroup && buttonGroup.buttons[buttonGroup.buttons.length-1] == control
+diff --git a/style/impl/IconLabelShortcutContent.qml b/style/impl/IconLabelShortcutContent.qml
+index 8439607..c05150e 100644
+--- a/style/impl/IconLabelShortcutContent.qml
++++ b/style/impl/IconLabelShortcutContent.qml
+@@ -6,10 +6,14 @@ pragma ComponentBehavior: Bound
+ 
+ import QtQuick
+ import QtQuick.Templates as T
++import org.kde.kirigami as Kirigami
+ 
+ IconLabelContent {
+     id: root
+ 
++    // The room for the shortcut beside the text, which implicitWidth leaves out.
++    readonly property real shortcutWidth: shortcutLabelLoader.implicitWidth > 0 ? shortcutLabelLoader.implicitWidth + 2 * Kirigami.Units.largeSpacing : 0
++
+     Loader {
+         id: shortcutLabelLoader
+         // rightPadding is actually left side padding when mirrored == true
+diff --git a/style/impl/Theme.qml b/style/impl/Theme.qml
+index ddbbf78..09ddcd4 100644
+--- a/style/impl/Theme.qml
++++ b/style/impl/Theme.qml
+@@ -29,7 +29,7 @@ QtObject {
+         if (Kirigami.ColorUtils.brightnessForColor(bg) === Kirigami.ColorUtils.Light) {
+             return Kirigami.ColorUtils.linearInterpolation(bg, fg, baseRatio);
+         } else {
+-            return Kirigami.ColorUtils.linearInterpolation(bg, fg, baseRatio / 2);
++            return Kirigami.ColorUtils.linearInterpolation(bg, fg, baseRatio);
+         }
+     }
+ }
+diff --git a/style/qtquickcontrols/ComboBox.qml b/style/qtquickcontrols/ComboBox.qml
+index 267cf43..539d94a 100644
+--- a/style/qtquickcontrols/ComboBox.qml
++++ b/style/qtquickcontrols/ComboBox.qml
+@@ -20,8 +20,10 @@ T.ComboBox {
+     property real __indicatorMargin: control.indicator && control.indicator.visible && control.indicator.width > 0 ? control.spacing + indicator.width + control.spacing : 0
+     readonly property bool __isContentItemTextInput: contentItem instanceof TextInput
+ 
+-    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+-                            implicitContentWidth + implicitIndicatorWidth + leftPadding + rightPadding)
++    // The padding first: it reads the indicator, which is created then, and after
++    // implicitIndicatorWidth was read that would change this binding while it runs.
++    implicitWidth: Math.max(leftPadding + rightPadding + implicitContentWidth + implicitIndicatorWidth,
++                            implicitBackgroundWidth + leftInset + rightInset)
+     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+                              implicitContentHeight + topPadding + bottomPadding,
+                              implicitIndicatorHeight + topPadding + bottomPadding)
+diff --git a/style/qtquickcontrols/Menu.qml b/style/qtquickcontrols/Menu.qml
+index 78c6a47..ad47efc 100644
+--- a/style/qtquickcontrols/Menu.qml
++++ b/style/qtquickcontrols/Menu.qml
+@@ -42,6 +42,8 @@ T.Menu {
+     delegate: MenuItem {}
+ 
+     contentItem: ListView {
++        id: listView
++
+         implicitHeight: contentHeight
+         // Cannot use `contentWidth` as this only accounts for Actions, not MenuItems or MenuSeparators
+         implicitWidth: contentItem.visibleChildren.reduce((maxWidth, child) => Math.max(maxWidth, child.implicitWidth), 0)
+@@ -61,7 +63,13 @@ T.Menu {
+         clip: interactive // Only needed when the ListView can be dragged/flicked
+         currentIndex: control.currentIndex || 0
+ 
+-        ScrollBar.vertical: ScrollBar {}
++        // At the menu's edge, not the list's: beside the entries if the menu keeps room for it.
++        ScrollBar.vertical: ScrollBar {
++            parent: listView.parent
++            anchors.top: listView.top
++            anchors.bottom: listView.bottom
++            anchors.right: parent?.right
++        }
+ 
+         // Mimic qtwidgets behaviour regarding menu highlighting
+         // Unselect item when unhover
+diff --git a/style/qtquickcontrols/MenuItem.qml b/style/qtquickcontrols/MenuItem.qml
+index 25b2a9f..6c62ea8 100644
+--- a/style/qtquickcontrols/MenuItem.qml
++++ b/style/qtquickcontrols/MenuItem.qml
+@@ -27,7 +27,7 @@ T.MenuItem {
+     Kirigami.Theme.inherit: !background || !background.visible && !(control.highlighted || control.down)
+ 
+     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+-                            implicitContentWidth + leftPadding + rightPadding,
++                            implicitContentWidth + (contentItem?.shortcutWidth ?? 0) + leftPadding + rightPadding,
+                             implicitIndicatorWidth + leftPadding + rightPadding)
+     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+                              implicitContentHeight + topPadding + bottomPadding,
+diff --git a/style/qtquickcontrols/ProgressBar.qml b/style/qtquickcontrols/ProgressBar.qml
+index 097da8d..c9532da 100644
+--- a/style/qtquickcontrols/ProgressBar.qml
++++ b/style/qtquickcontrols/ProgressBar.qml
+@@ -68,8 +68,8 @@ T.ProgressBar {
+                 Repeater {
+                     model: Math.round(parent.width / (2 * indeterminateFill.__segmentLength))
+                     delegate: Impl.StandardRectangle {
+-                        anchors.top: parent.top
+-                        anchors.bottom: parent.bottom
++                        anchors.top: parent ? parent.top : undefined
++                        anchors.bottom: parent ? parent.bottom : undefined
+                         implicitWidth: indeterminateFill.__segmentLength
+                         radius: Impl.Units.grooveHeight/2
+                         color: Kirigami.Theme.alternateBackgroundColor
+diff --git a/style/qtquickcontrols/ScrollBar.qml b/style/qtquickcontrols/ScrollBar.qml
+index f7e0b67..324a305 100644
+--- a/style/qtquickcontrols/ScrollBar.qml
++++ b/style/qtquickcontrols/ScrollBar.qml
+@@ -39,7 +39,7 @@ T.ScrollBar {
+         color: "transparent"
+         Kirigami.Separator {
+             id: separator
+-            property int thickness: parent.visible ? Math.min(width, height) : 0
++            property int thickness: control.policy === T.ScrollBar.AlwaysOn ? implicitWidth : 0
+             weight: Kirigami.Separator.Weight.Light
+             anchors {
+                 left: parent.left

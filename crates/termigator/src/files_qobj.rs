@@ -221,6 +221,10 @@ pub mod qobject {
         #[qinvokable]
         fn submit_password(self: Pin<&mut FilesCore>, password: &QString);
 
+        /// The saved passwords were locked: the typed ones are forgotten too.
+        #[qinvokable]
+        fn forget_passwords(self: Pin<&mut FilesCore>);
+
         /// List `path` (text of the path bar; blank = home).
         #[qinvokable]
         fn navigate(self: Pin<&mut FilesCore>, path: &QString);
@@ -393,6 +397,10 @@ pub mod qobject {
         /// Looks for saves of the working copies (a timer calls it while `editing`).
         #[qinvokable]
         fn poll_edits(self: Pin<&mut FilesCore>);
+
+        /// `["name (host)"]` of the copies still watched, for the question before closing.
+        #[qinvokable]
+        fn edit_names(self: &FilesCore) -> QString;
 
         /// Optional columns shown: `["permissions", "owner"]`.
         #[qinvokable]

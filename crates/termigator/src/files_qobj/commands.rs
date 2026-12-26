@@ -33,8 +33,8 @@ use crate::gate_start::{Begun, begin_attempt, begin_gated, probe_env, settle};
 use crate::transfers_qobj::{LOCKED_TEXT, QueueError, ScpRequest, queue_scp};
 
 use super::helpers::{
-    LIST_TIMEOUT, SupervisedError, classify_ssh, command_env, credentials, qs, report_exit,
-    shown_time, spawn_attempt,
+    LIST_TIMEOUT, SupervisedError, classify_ssh, command_env, qs, report_exit, shown_time,
+    spawn_attempt,
 };
 use super::qobject;
 
@@ -107,9 +107,8 @@ impl qobject::FilesCore {
         let Some(conn) = self.service.conn().cloned() else {
             return;
         };
-        let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
         let label = self.host_label();
-        let env = match command_env(&conn, &creds, &label) {
+        let env = match self.with_state(|app| command_env(&app.cfg, &conn, &label)) {
             Ok(env) => {
                 self.as_mut().set_vault_locked(false);
                 env
@@ -566,10 +565,9 @@ impl qobject::FilesCore {
             });
             return;
         }
-        // The credentials as an owned snapshot: the borrow ends here, before any worker
-        // or Qt work (the environment reads the stored credential).
-        let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
-        let cmd = command_env(&conn, &creds, &self.host_label()).map(|env| {
+        let label = self.host_label();
+        let env = self.with_state(|app| command_env(&app.cfg, &conn, &label));
+        let cmd = env.map(|env| {
             let mut cmd = Command::new(
                 argv.iter()
                     .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
@@ -645,9 +643,11 @@ impl qobject::FilesCore {
             self.as_mut().rust_mut().footer_hold = Some(footer_shell::hold(key.clone()));
         }
         let shell = footer_shell::shell(&key, || {
-            let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
+            let label = self.host_label();
             // A locked vault: not now.
-            let env = command_env(&conn, &creds, &self.host_label()).ok()?;
+            let env = self
+                .with_state(|app| command_env(&app.cfg, &conn, &label))
+                .ok()?;
             let argv: Vec<_> = argv
                 .into_iter()
                 .map(termigator_core::platform::os_string_from_vec)

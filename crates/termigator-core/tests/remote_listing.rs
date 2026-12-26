@@ -115,6 +115,21 @@ fn argv_matches_golden() {
             env: &env,
         };
         let args = byte_list(&case["args"]);
+        // The login shell runs these too: a path with a backslash must not reach it.
+        let bad: &[u8] = b"/tmp/a\\'b";
+        for (what, argv) in [
+            ("stat", ops.stat_argv(bad)),
+            ("mkdir", ops.mkdir_argv(bad)),
+            ("chmod", ops.chmod_argv(&[bad], 0o644, false)),
+        ] {
+            if !ops.windows() {
+                assert_eq!(
+                    argv,
+                    Err(termigator_core::remote::listing::BACKSLASH_MSG.to_owned()),
+                    "{n} {what}"
+                );
+            }
+        }
         let got = match case["fn"].as_str().expect("fn") {
             "exec" => ops.exec_argv(&args[0]),
             "list" => ops.list_dir_argv(&args[0]),
@@ -131,8 +146,11 @@ fn argv_matches_golden() {
         };
         // Deliberately changed after the Python oracle: a backslash in a path run through the
         // login shell is refused (fish reads it as an escape inside quotes).
-        let is_delete = matches!(case["fn"].as_str(), Some("delete" | "delete_many"));
-        if is_delete && case.get("error").is_none() && args.iter().any(|a| a.contains(&b'\\')) {
+        let refuses = matches!(
+            case["fn"].as_str(),
+            Some("delete" | "delete_many" | "mkdir" | "chmod")
+        ) && !ops.windows();
+        if refuses && case.get("error").is_none() && args.iter().any(|a| a.contains(&b'\\')) {
             assert_eq!(
                 got,
                 Err(termigator_core::remote::listing::BACKSLASH_MSG.to_owned()),
@@ -639,6 +657,14 @@ fn copy_and_move_many_argv_quote_and_guard() {
         .expect("move");
     let cmd = last(mv);
     let cmd_s = String::from_utf8_lossy(&cmd);
+    // csh takes no line break inside quotes, and expands "!" there unless a blank or "=" follows.
+    assert!(!cmd.contains(&b'\n'), "{cmd_s}");
+    assert!(
+        cmd.iter()
+            .zip(cmd.iter().skip(1))
+            .all(|(&c, &next)| c != b'!' || next == b' ' || next == b'='),
+        "{cmd_s}"
+    );
     assert!(cmd.starts_with(b"exec sh -c "), "{cmd_s}");
     assert!(cmd.ends_with(b" sh '/t/it'\"'\"'s dir' /t/a"), "{cmd_s}");
     // Refused sources and empty targets.
@@ -725,6 +751,7 @@ fn real_move_many_merges_folders_and_overwrites_files() {
     std::fs::write(at(&d, &[b"src", b"x", b"a"]), b"new").expect("a");
     std::fs::write(at(&d, &[b"src", b"x", b"b"]), b"B").expect("b");
     std::fs::write(at(&d, &[b"src", b"x", b".h"]), b"H").expect(".h");
+    std::fs::write(at(&d, &[b"src", b"x", b"..x"]), b"X").expect("..x");
     std::fs::write(at(&d, &[b"dst", b"x", b"a"]), b"old").expect("old a");
     std::fs::write(at(&d, &[b"dst", b"x", b"c"]), b"C").expect("c");
 
@@ -1063,4 +1090,49 @@ fn user_probe_needs_the_control_master() {
         env: &none,
     };
     assert!(ops.user_probe_argv().is_err());
+}
+
+/// The move script as a csh login shell reads it.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn real_move_many_under_a_csh_login_shell() {
+    for shell in ["tcsh", "csh"] {
+        if Command::new(shell)
+            .args(["-f", "-c", "exit 0"])
+            .output()
+            .is_err()
+        {
+            eprintln!("no {shell} here: skipped");
+            continue;
+        }
+        let d = scratch(&format!("move_{shell}"));
+        std::fs::create_dir_all(at(&d, &[b"src", b"x"])).expect("src");
+        std::fs::create_dir_all(at(&d, &[b"dst", b"x"])).expect("dst");
+        std::fs::write(at(&d, &[b"src", b"x", b".h"]), b"H").expect(".h");
+        std::fs::write(at(&d, &[b"src", b"x", b"..x"]), b"X").expect("..x");
+
+        let (conn, launch, env) = (conn(), Value::Null, ops_env());
+        let ops = RemoteOps {
+            conn: &conn,
+            launch: &launch,
+            env: &env,
+        };
+        let argv = ops
+            .move_many_argv(&[path_bytes(&d, b"src/x")], path_bytes(&d, b"dst"))
+            .expect("argv");
+        let cmd = argv.last().expect("remote command");
+        let out = Command::new(shell)
+            .args(["-f", "-c"])
+            .arg(os(cmd))
+            .output()
+            .expect(shell);
+        assert!(
+            out.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(at(&d, &[b"dst", b"x", b".h"]).exists(), "{shell}");
+        assert!(at(&d, &[b"dst", b"x", b"..x"]).exists(), "{shell}");
+        assert!(!at(&d, &[b"src", b"x"]).exists(), "{shell}");
+    }
 }

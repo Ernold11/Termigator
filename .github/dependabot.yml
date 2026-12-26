@@ -9,6 +9,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # As the weekly cargo update: a release younger than this waits (security updates do not).
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     ignore:
       - dependency-name: "cxx*"
@@ -32,3 +35,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

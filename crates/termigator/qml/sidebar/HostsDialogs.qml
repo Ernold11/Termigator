@@ -32,8 +32,9 @@ Item {
 
     // A mutation's outcome (sidebar_qobj.rs `Outcome`): save, report, select.
     function finish(o, title) {
-        if (o.changed)
-            panel.shell.controller.persist();
+        // A failed save emits no configChanged: the list still shows the change.
+        if (o.changed && !panel.shell.controller.persist())
+            panel.hosts.refresh();
         if (o.copy)
             copy(o.copy);
         if (o.notice)

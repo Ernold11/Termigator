@@ -20,6 +20,8 @@ QQC2.Dialog {
     // "upload" | "download" | "both": the direction the dialog starts with.
     property string initialDirection: "upload"
     readonly property var info: JSON.parse(binding)
+    // A Files panel has a session, a Commander side the host itself.
+    readonly property var vaultHost: (filesPanel.session?.host ?? filesPanel.host)?.shell.vaultHost ?? null
     // The plan: one row per action, `checked` is the tick.
     readonly property alias plan: plan
     readonly property alias sync: syncCore
@@ -86,6 +88,17 @@ QQC2.Dialog {
     onClosed: {
         syncCore.shutdown();
         destroy();
+    }
+
+    Connections {
+        target: dlg.vaultHost
+
+        function onPasswordsLocked() {
+            syncCore.forgetPasswords();
+            dlg.binding = JSON.stringify(Object.assign({}, dlg.info, {
+                "conn": dlg.vaultHost.withoutPlainPassword(dlg.info.conn)
+            }));
+        }
     }
 
     FileSyncCore {
@@ -298,15 +311,11 @@ QQC2.Dialog {
                     text: row.size
                 }
                 QQC2.Label {
+                    objectName: "syncReason" + row.index
                     Layout.preferredWidth: 180
                     text: row.reason
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                     color: row.risky ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-                    QQC2.ToolTip.visible: reasonHover.hovered && truncated
-                    QQC2.ToolTip.text: row.reason
-                    HoverHandler {
-                        id: reasonHover
-                    }
                 }
             }
         }

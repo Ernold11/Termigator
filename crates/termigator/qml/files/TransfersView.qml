@@ -19,6 +19,7 @@ ColumnLayout {
     }
 
     required property var transfers
+    required property var host // FilesHost
     readonly property alias jobs: jobs
     readonly property alias list: list
     // Ids of the selected jobs (ExtendedSelection).
@@ -92,6 +93,15 @@ ColumnLayout {
         anchorId = id;
     }
 
+    // Resume / Retry: the password is read again, so the saved ones may have to be unlocked first.
+    function again(id, resume) {
+        const r = resume ? transfers.resume(id) : transfers.retry(id);
+        if (r === "locked")
+            host.shell.unlockVault(() => again(id, resume));
+        else if (r !== "")
+            host.warn(r);
+    }
+
     function menu(id) {
         const i = indexOfJob(id);
         if (i < 0)
@@ -109,9 +119,9 @@ ColumnLayout {
             contextMenu.addItem(it);
         };
         if (interrupted && j.resumable)
-            add(qsTr("Resume"), () => transfers.resume(id));
+            add(qsTr("Resume"), () => again(id, true));
         else if (interrupted)
-            add(qsTr("Retry"), () => transfers.retry(id));
+            add(qsTr("Retry"), () => again(id, false));
         if (!finished)
             add(qsTr("Cancel"), () => transfers.cancelIds(JSON.stringify([id])));
         else

@@ -13,6 +13,7 @@ QtObject {
     property string inner          // the command (snapshot, restart, duplicate)
     property string cwd            // working folder of a local shell; "" = home
     property var extraEnv: null    // object of strings for the spawn, or null; never saved
+    property bool loginLost: false // extraEnv was dropped when the saved passwords were locked
     property var conn: null        // the connection entry (as stored), or null for a plain command
     property bool embedded: true   // an embedded terminal: counted, snapshotted, Duplicate/Reconnect
     property Component content: null // this tab's view instead of PanesArea.tabContent (the Files tab)

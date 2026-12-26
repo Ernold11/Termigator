@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
@@ -26,6 +27,21 @@ QQC2.CheckBox {
         const label = contentItem as Text;
         if (label)
             label.wrapMode = Text.Wrap;
+        else // org.kde.breeze: an icon and label layout that only elides
+            contentItem = wrappedLabel.createObject(box);
+    }
+
+    Component {
+        id: wrappedLabel
+
+        QQC2.Label {
+            leftPadding: box.mirrored ? 0 : box.indicator.width + box.spacing
+            rightPadding: box.mirrored ? box.indicator.width + box.spacing : 0
+            text: box.text
+            wrapMode: Text.Wrap
+            verticalAlignment: Text.AlignVCenter
+            Accessible.ignored: true
+        }
     }
     QQC2.ToolTip.text: tip
     QQC2.ToolTip.visible: tip !== "" && hovered

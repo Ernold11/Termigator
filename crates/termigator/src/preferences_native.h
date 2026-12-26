@@ -14,8 +14,9 @@ QStringList monospaceFamilies();
 // File names without ".colorscheme" of the schemes compiled into the terminal bridge.
 QStringList builtinColorSchemes();
 
-// Qt Quick Controls styles that can be loaded: org.kde.desktop (when qqc2-desktop-style is
-// installed) first, then QQuickStyle::availableStyles(). Needs the QGuiApplication.
+// Qt Quick Controls styles that can be loaded: KDE's first (org.kde.desktop when qqc2-desktop-style
+// is installed; on Windows org.kde.breeze instead when that is), then Fusion and FluentWinUI3.
+// Needs the QGuiApplication.
 QStringList availableQuickStyles();
 
 } // namespace termigator::preferences

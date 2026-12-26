@@ -9,7 +9,7 @@ use termigator_core::config::model::{
     TERMINAL_EXTERNAL, connection_protocol, default_terminal_from_cfg, normalize_terminal_mode,
     strip_space, terminal_mode_for_entry, truthy, value_str,
 };
-use termigator_core::credentials::reveal_with_credential;
+use termigator_core::credentials::{reveal_current, reveal_with_credential};
 use termigator_core::hosts::build_conn_command;
 use termigator_core::hosttree::entry_label;
 use termigator_core::panes::{Panes, RestoreSource, RestoreTab, TabId, TabRecord, restore};
@@ -226,11 +226,14 @@ pub enum Plan {
 /// Reveals an entry without the unlock prompt: the entry with its credential applied
 /// and its password decrypted with `key`.
 fn reveal(cfg: &Value, c: &Value, key: Option<&Secret>) -> Result<Revealed<'static>, Stop> {
-    let locked = key.is_none() && cfg.get("vault").is_some_and(vault::is_configured);
-    reveal_with_credential(c, seq(cfg, "credentials"), key).map_err(|e| Stop {
+    reveal_with_credential(c, seq(cfg, "credentials"), key).map_err(|e| cannot_open(cfg, key, &e))
+}
+
+fn cannot_open(cfg: &Value, key: Option<&Secret>, e: &VaultError) -> Stop {
+    Stop {
         text: format!("Cannot decrypt the saved password:\n{e}"),
-        locked,
-    })
+        locked: key.is_none() && cfg.get("vault").is_some_and(vault::is_configured),
+    }
 }
 
 /// Where an RDP start size is measured (`launch.rdp_resolution`): `WxH` in device pixels of the
@@ -239,6 +242,16 @@ fn reveal(cfg: &Value, c: &Value, key: Option<&Secret>) -> Result<Revealed<'stat
 pub struct StartSizes<'a> {
     pub screen: Option<&'a str>,
     pub pane: Option<&'a str>,
+}
+
+impl<'a> StartSizes<'a> {
+    /// From QML, where "" is unknown.
+    pub fn of(screen: &'a str, pane: &'a str) -> Self {
+        StartSizes {
+            screen: Some(screen).filter(|s| !s.is_empty()),
+            pane: Some(pane).filter(|s| !s.is_empty()),
+        }
+    }
 }
 
 /// `openConnection(entry)`: a favorite (the only entries with a
@@ -390,6 +403,58 @@ fn open_connection(
     })
 }
 
+/// What a tab opened earlier needs to log in again (reconnect, R, duplicate).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TabLogin {
+    pub env: Vec<(String, Secret)>,
+    /// The new command, `None` = the tab's own.
+    pub inner: Option<String>,
+    /// Windows: the password of an RDP tab.
+    pub password: Option<Secret>,
+}
+
+/// The login of a tab whose connection is `conn`. The password is the saved entry's as it is now
+/// (`conn` may hold one sealed with an older master password); everything else is the tab's own,
+/// because its command was built from it. RDP and VNC get a new command with it: the address of
+/// their gateway is only there.
+pub fn tab_login(
+    cfg: &Value,
+    conn: &Value,
+    key: Option<&Secret>,
+    sizes: StartSizes,
+) -> Result<TabLogin, Stop> {
+    let revealed = reveal_current(cfg, conn, key).map_err(|e| cannot_open(cfg, key, &e))?;
+    let proto = connection_protocol(conn);
+    if proto == PROTOCOL_SSH {
+        let mut env = secret_pairs(ssh_session_env(conn));
+        env.extend(terminal_password_env(&revealed)?);
+        return Ok(TabLogin {
+            env,
+            ..TabLogin::default()
+        });
+    }
+    if proto != PROTOCOL_RDP && proto != PROTOCOL_VNC {
+        return Ok(TabLogin::default());
+    }
+    match open_connection(cfg, &revealed, proto, key, None, sizes)? {
+        Plan::Open { error, .. } if !error.is_empty() => Err(Stop {
+            text: error,
+            locked: false,
+        }),
+        Plan::Open { inner, env, .. } => Ok(TabLogin {
+            env,
+            inner: Some(inner),
+            password: None,
+        }),
+        Plan::Rdp { password, .. } => Ok(TabLogin {
+            password,
+            ..TabLogin::default()
+        }),
+        Plan::Stop(stop) => Err(stop),
+        Plan::Files => Ok(TabLogin::default()),
+    }
+}
+
 /// The plan of an RDP tab on Windows ([`Plan::Rdp`]); a setting the control cannot take is
 /// shown like a command that cannot be built (an empty `Open` with its error). `revealed`: the
 /// entry with its password decrypted.
@@ -454,6 +519,15 @@ pub(super) fn plan_json(plan: &Plan, recent: bool) -> J {
             password,
         } => json!({"title": title, "recent": recent, "rdp": embedded_rdp_json(settings),
                     "password": password.as_ref().map(|p| String::from_utf8_lossy(p.expose()).into_owned())}),
+    }
+}
+
+/// What `tab_login` hands QML: `{env, inner, password}` or `{stop, locked}`.
+pub fn tab_login_json(login: &Result<TabLogin, Stop>) -> J {
+    match login {
+        Ok(l) => json!({"env": env_json(&l.env), "inner": l.inner,
+            "password": l.password.as_ref().map(|p| String::from_utf8_lossy(p.expose()))}),
+        Err(Stop { text, locked }) => json!({"stop": text, "locked": locked}),
     }
 }
 

@@ -7,7 +7,7 @@
 #![allow(dead_code)] // each test binary uses its own part
 
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,11 +92,17 @@ pub fn qml_errors(log: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A smoke's stderr. Lossy: on Windows Qt writes it in the system's code page, and one "…" printed
+/// by a check used to make the whole log, its errors too, read as empty.
+pub fn read_log(path: &Path) -> String {
+    String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned()
+}
+
 impl Launched {
     /// The smoke's stderr; panics when it holds a JavaScript error from our QML, listing both the
     /// offending lines and the whole log.
     pub fn log(&self) -> String {
-        let log = fs::read_to_string(&self.log_path).unwrap_or_default();
+        let log = read_log(&self.log_path);
         let errors = qml_errors(&log);
         assert!(
             errors.is_empty(),

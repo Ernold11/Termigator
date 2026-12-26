@@ -135,12 +135,15 @@ QtObject {
     property Connections clashQuestions: Connections {
         target: actions.core
 
+        // The answer goes to the panel that asked, whatever `actions.core` is by then.
         function onEditConflict(question, local) {
-            actions.dialogs.confirm(question, qsTr("Upload"), () => actions.core.editOverwrite(local));
+            const core = actions.core;
+            actions.dialogs.confirm(question, qsTr("Upload"), () => core.editOverwrite(local));
         }
 
         function onUploadClashesFound(question) {
-            actions.dialogs.resolveClashes(question, skip => actions.core.uploadChecked(skip));
+            const core = actions.core;
+            actions.dialogs.resolveClashes(question, skip => core.uploadChecked(skip));
         }
     }
 

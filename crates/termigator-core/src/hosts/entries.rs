@@ -125,6 +125,16 @@ fn for_terminal(lo: &Value) -> Value {
     lo
 }
 
+/// [`for_terminal`] for a line that is only checked: folder tracking and the ControlMaster
+/// change the text, never whether there is an error, and cost the most per row.
+fn for_check(lo: &Value) -> Value {
+    let mut lo = for_terminal(lo);
+    for key in ["track_remote_folder", "ssh_control_master"] {
+        set_key(&mut lo, key, Value::Bool(false));
+    }
+    lo
+}
+
 /// The connection entry for "Open terminal here": the same entry with `cd -- <quoted folder>`
 /// typed after login through `startup_commands`, before the entry's own commands. A
 /// files-only entry opens a terminal here too, so `files_only` is dropped from the copy.
@@ -177,7 +187,8 @@ fn conn_command(cfg: &Value, c: &Value, resolve_vnc: bool) -> Result<String, Str
         PROTOCOL_VNC => vnc_command(&c, lo, resolve_vnc),
         PROTOCOL_TELNET => telnet::build_telnet_command(&c, &vnc::which_in_path),
         PROTOCOL_SERIAL => serial::build_serial_command(&c, lo, &vnc::which_in_path),
-        _ => ssh::build_ssh_command(&c, &for_terminal(lo)),
+        _ if resolve_vnc => ssh::build_ssh_command(&c, &for_terminal(lo)),
+        _ => ssh::build_ssh_command_with(&c, &for_check(lo), &Env::without_control_dir()),
     }
 }
 

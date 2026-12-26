@@ -69,6 +69,18 @@ Item {
         onActiveCountChanged: s.host.reportTransfers(s.key, transfersCore.activeCount)
     }
 
+    Connections {
+        target: s.host.shell.vaultHost ?? null
+
+        function onPasswordsLocked() {
+            for (const side of [s.leftSide, s.rightSide])
+                side?.files?.forgetPasswords();
+            transfersCore.forgetPasswords();
+            if (s.openEntry !== "")
+                s.openEntry = JSON.stringify(s.host.shell.vaultHost.withoutPlainPassword(JSON.parse(s.openEntry)));
+        }
+    }
+
     // The queue's events are read, not pushed (transfers_qobj.rs): while something runs.
     Timer {
         interval: 100

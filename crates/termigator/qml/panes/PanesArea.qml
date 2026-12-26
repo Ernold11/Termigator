@@ -314,7 +314,8 @@ FocusScope {
     function applyRename(tab, text) { return tabOps.applyRename(tab, text); }
     function duplicateTab(tab) { return tabOps.duplicateTab(tab); }
     function reconnectTab(tab, sure) { return tabOps.reconnectTab(tab, sure); }
-    function restartTab(tab) { return tabOps.restartTab(tab); }
+    function restartTab(tab, login) { return tabOps.restartTab(tab, login); }
+    function readLogin(tab) { return tabOps.readLogin(tab); }
     function canDetach(tab) { return tabOps.canDetach(tab); }
     function detachTab(tab) { return tabOps.detachTab(tab); }
     function attachTab(tab) { return tabOps.attachTab(tab); }
@@ -600,6 +601,28 @@ FocusScope {
 
         function onConfigChanged() {
             area.newTabPicker = area.readNewTabPicker();
+        }
+    }
+
+    // The saved passwords were locked: a command tab (scp, ssh-copy-id) cannot get its own again,
+    // so Reconnect and Duplicate refuse. A connection's tab reads it from the entry again.
+    Connections {
+        target: area.shell.vaultHost ?? null
+
+        function onPasswordsLocked() {
+            for (const t of area.tabList) {
+                if (t.conn) {
+                    const old = t.conn; // a fresh object on every read
+                    const conn = area.shell.vaultHost.withoutPlainPassword(old);
+                    if (conn !== old)
+                        t.conn = conn;
+                    continue;
+                }
+                if (t.extraEnv === null)
+                    continue;
+                t.extraEnv = null;
+                t.loginLost = true;
+            }
         }
     }
 

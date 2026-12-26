@@ -9,6 +9,8 @@ use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QStri
 use termigator_core::config::doc::Value;
 use termigator_core::credentials::apply_credential;
 use termigator_core::remote::files::RowContent;
+use termigator_core::remote::listing::machine_key;
+use termigator_core::vault::Secret;
 use termigator_core::window::window_bool;
 
 use super::helpers::{ROLES, USER_ROLE, credentials, int_list, qs};
@@ -189,8 +191,21 @@ impl qobject::FilesCore {
             .as_mut()
             .rust_mut()
             .with_service_store(|svc, store, ctx| svc.submit_password(store, &password, ctx));
+        // Retry of a transfer that lost its password in a lock takes this one.
+        let queue = self.transfers_id.to_string();
+        let queue = self.with_state(|app| app.transfer_queues.get(&queue).cloned());
+        if let (Some(queue), Some(conn), false) = (queue, self.service.conn(), password.is_empty())
+        {
+            let (machine, password) = (machine_key(conn), Secret::new(password.into_bytes()));
+            let _ = queue.queue(move |q| q.password_typed(machine, password));
+        }
         self.as_mut().apply(fx);
         self.as_mut().rust_mut().publish_commander_conn();
+    }
+
+    pub(super) fn forget_passwords(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().service.forget_typed_passwords();
+        self.publish_commander_conn();
     }
 
     pub(super) fn navigate(mut self: Pin<&mut Self>, path: &QString) {

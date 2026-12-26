@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -601,6 +601,24 @@ pub fn reveal_connection<'a>(
     Ok(Revealed(Cow::Owned(Value::Map(out))))
 }
 
+/// Removes a plain-text password from `conn` (typed in, or read before the vault was set up); a
+/// sealed one stays. Answers whether there was one.
+pub fn forget_plain_password(conn: &mut Value) -> bool {
+    if !password_of(conn).is_some_and(|p| !is_sealed(p)) {
+        return false;
+    }
+    if let Value::Map(pairs) = conn {
+        pairs.retain_mut(|(k, v)| {
+            let password = matches!(k, Value::Str(s) if s == "password");
+            if password && let Value::Str(p) = v {
+                p.zeroize();
+            }
+            !password
+        });
+    }
+    true
+}
+
 /// Disk-safe copy of a connection list: plain-text passwords dropped, sealed kept.
 pub fn strip_plaintext_passwords(conns: &[Value]) -> Vec<Value> {
     conns
@@ -651,20 +669,60 @@ impl Drop for HeldKey {
     }
 }
 
-static SESSION_KEY: Mutex<Option<HeldKey>> = Mutex::new(None);
+/// The session key and how many times it was locked away ([`lock_generation`]).
+struct Session {
+    generation: u64,
+    key: Option<HeldKey>,
+}
+
+impl Session {
+    /// The old key goes first: page locks do not nest, so releasing it later would unlock a new
+    /// key on the same page.
+    fn set(&mut self, key: Option<Secret>) {
+        self.key = None;
+        self.key = key.map(HeldKey::new);
+    }
+}
+
+static SESSION: Mutex<Session> = Mutex::new(Session {
+    generation: 0,
+    key: None,
+});
+
+fn session() -> MutexGuard<'static, Session> {
+    SESSION.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub fn remember_key(key: Option<Secret>) {
-    let mut held = SESSION_KEY.lock().unwrap_or_else(PoisonError::into_inner);
-    // The old key goes first: page locks do not nest, so releasing it later would unlock a new
-    // key on the same page.
-    *held = None;
-    *held = key.map(HeldKey::new);
+    session().set(key);
+}
+
+/// Locks the saved passwords: the key goes, and with it the decrypted passwords lent to ssh. An
+/// unlock still being checked cannot bring the key back ([`remember_key_if`]).
+pub fn lock() {
+    {
+        let mut held = session();
+        held.generation += 1;
+        held.set(None);
+    }
+    crate::proto::askpass::forget_secrets();
+}
+
+/// Read when an unlock starts, for [`remember_key_if`].
+pub fn lock_generation() -> u64 {
+    session().generation
+}
+
+/// Remembers `key` unless [`lock`] ran since `generation` was read; answers whether it did.
+pub fn remember_key_if(generation: u64, key: Secret) -> bool {
+    let mut held = session();
+    let current = held.generation == generation;
+    if current {
+        held.set(Some(key));
+    }
+    current
 }
 
 pub fn session_key() -> Option<Secret> {
-    SESSION_KEY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(|held| held.key.clone())
+    session().key.as_ref().map(|held| held.key.clone())
 }

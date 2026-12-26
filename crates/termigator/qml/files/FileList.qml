@@ -81,7 +81,12 @@ FocusScope {
     // The list's scroll bars float over it: the rows use the width left of the vertical one, like
     // a QTreeView's viewport, so no row runs under it.
     // Only as much as the handle covers: Breeze reports 21 px for a handle drawn ~8 px wide.
-    readonly property real scrollBarWidth: vbar.visible ? Math.min(vbar.width, 10) : 0
+    readonly property real barWidth: Math.min(vbar.width, 10)
+    // Both bars' need comes from what neither bar changes (not vbar.visible, not the list's own
+    // height): otherwise viewWidth → hbar → list height → vbar → viewWidth loops (org.kde.breeze).
+    readonly property real listRoom: listColumn.height - (headerBox.visible ? headerBox.height : 0)
+    readonly property bool columnsOverflow: nameMin + fixedWidth() + 8 > listView.width - (listView.contentHeight > listRoom ? barWidth : 0) + 1
+    readonly property real scrollBarWidth: listView.contentHeight > listRoom - (columnsOverflow ? hbar.implicitHeight : 0) ? barWidth : 0
     readonly property real viewWidth: listView.width - scrollBarWidth
     // Room for the columns inside a row's 4 px margins without scrolling.
     readonly property real columnsRoom: viewWidth - 8
@@ -441,14 +446,6 @@ FocusScope {
         return menu(row).map(e => e === "-" ? "-" : e.text).join("|");
     }
 
-    // The key of an entry beside its text (KeyedMenuContent), as in HostsPanel.
-    function keyed(item, keys) {
-        item.shortcutText = keys;
-        item.contentItem = keyedContentComponent.createObject(item, {
-            "menuItem": item
-        });
-    }
-
     function openContextMenu(row, x, y) {
         const entries = menu(row);
         if (entries.length === 0)
@@ -462,10 +459,9 @@ FocusScope {
             else {
                 const item = itemComponent.createObject(null, {
                     "text": e.text,
-                    "run": e.fn
+                    "run": e.fn,
+                    "shortcutText": e.keys || ""
                 });
-                if (e.keys)
-                    keyed(item, e.keys);
                 contextMenu.addItem(item);
             }
         }
@@ -555,6 +551,8 @@ FocusScope {
             padding: 1
 
             ColumnLayout {
+                id: listColumn
+
                 anchors.fill: parent
                 spacing: 0
 
@@ -562,6 +560,8 @@ FocusScope {
                 // chooses the optional columns. One header section spans the strip behind the
                 // cells, so the edges outside the columns look like the rest of the header.
                 Item {
+                    id: headerBox
+
                     Layout.fillWidth: true
                     // The cells' own widths must not push the panel wider than the dock.
                     Layout.minimumWidth: 0
@@ -863,11 +863,12 @@ FocusScope {
 
                     objectName: fl.side + "HBar"
                     orientation: Qt.Horizontal
+                    // org.kde.breeze hides an as-needed handle until it is used.
+                    policy: QQC2.ScrollBar.AlwaysOn
                     Layout.fillWidth: true
                     Layout.preferredHeight: implicitHeight
-                    // Compare the same rounded widths the rows use (not contentWidth, which can
-                    // be a frame behind); 1 px of slack for fractional view widths.
-                    visible: fl.rowWidth > fl.viewWidth + 1
+                    // Not against rowWidth or contentWidth, which lag behind viewWidth for a moment.
+                    visible: fl.columnsOverflow
                     // The scrollable width is the content plus the margin kept for the vertical bar
                     // (list.rightMargin): a bar over `contentWidth` alone stops that margin short,
                     // and the last column stays under the vertical bar.
@@ -959,28 +960,13 @@ FocusScope {
     Component {
         id: menuComponent
 
-        QQC2.Menu {}
-    }
-
-    Component {
-        id: keyedContentComponent
-
-        KeyedMenuContent {}
+        AppMenu {}
     }
 
     Component {
         id: itemComponent
 
-        QQC2.MenuItem {
-            property var run: null
-            // The entry's key, drawn by KeyedMenuContent ("" = none).
-            property string shortcutText: ""
-
-            onTriggered: {
-                if (run)
-                    run();
-            }
-        }
+        AppMenuItem {}
     }
 
     Component {

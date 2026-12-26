@@ -27,22 +27,40 @@ use termigator_core::konsole::{XdgDirs, scheme_dirs};
 use termigator_core::proto::rdp;
 use termigator_core::quick_history;
 use termigator_core::terminal_background::{self, BLUR_KEY, MIN_OPACITY, OPACITY_KEY};
+use termigator_core::vault_config;
 
 use crate::inject::Injected;
 use crate::shell_qobj::AppState;
 
 /// The style used when nothing else is chosen: Kirigami's own Breeze look.
-pub const DEFAULT_QUICK_STYLE: &str = "org.kde.desktop";
+pub const DEFAULT_QUICK_STYLE: &str = if cfg!(windows) {
+    "org.kde.breeze"
+} else {
+    "org.kde.desktop"
+};
 
 /// The Qt Quick Controls style `cfg` asks for: `window.quick_style`, else the default. (The
 /// legacy `window.modern_style` key is ignored; there is no fallback for it any more.)
 pub fn configured_style(cfg: &Value) -> String {
-    let chosen = text_of(section(cfg, "window"), "quick_style");
-    let chosen = strip_space(&chosen);
-    if !chosen.is_empty() {
-        return chosen.to_owned();
+    style_for(
+        &text_of(section(cfg, "window"), "quick_style"),
+        cfg!(windows),
+    )
+}
+
+/// [`configured_style`] of the stored text. On Windows a saved `org.kde.desktop` counts as the
+/// default: without the GPL `breeze6.dll` it is drawn by the Windows 11 widget style.
+fn style_for(chosen: &str, windows: bool) -> String {
+    let chosen = strip_space(chosen);
+    if chosen.is_empty() || (windows && chosen.eq_ignore_ascii_case("org.kde.desktop")) {
+        let default = if windows {
+            "org.kde.breeze"
+        } else {
+            "org.kde.desktop"
+        };
+        return default.to_owned();
     }
-    DEFAULT_QUICK_STYLE.to_owned()
+    chosen.to_owned()
 }
 
 /// `window.ui_theme`: "auto" (default; the desktop's light/dark preference), "light" or "dark".
@@ -71,14 +89,18 @@ fn accent_color(text: &str) -> String {
     }
 }
 
-/// The style to start with: the configured one when it is installed, else the default.
+/// The style to start with: the configured one when it is installed, else the default when that
+/// is (a Windows development machine may lack the built Breeze style), else `org.kde.desktop`.
 pub fn startup_style(cfg: &Value, available: &[String]) -> String {
-    let wanted = configured_style(cfg);
-    available
-        .iter()
-        .find(|s| s.eq_ignore_ascii_case(&wanted))
+    installed_style(&configured_style(cfg), DEFAULT_QUICK_STYLE, available)
+}
+
+fn installed_style(wanted: &str, default: &str, available: &[String]) -> String {
+    let find = |name: &str| available.iter().find(|s| s.eq_ignore_ascii_case(name));
+    find(wanted)
+        .or_else(|| find(default))
         .cloned()
-        .unwrap_or_else(|| DEFAULT_QUICK_STYLE.to_owned())
+        .unwrap_or_else(|| "org.kde.desktop".to_owned())
 }
 
 /// Stored when the log file field is left empty.
@@ -478,6 +500,21 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         "resource_footer",
         json!(flag_of(w, "resource_footer", true)),
     );
+    let footer_style = if flag_of(w, "resource_footer_quiet", false) {
+        "quiet"
+    } else {
+        "color"
+    };
+    put("resource_footer_style", json!(footer_style));
+    put(
+        vault_config::LOCK_ON_SLEEP_KEY,
+        json!(flag_of(w, vault_config::LOCK_ON_SLEEP_KEY, true)),
+    );
+    // Text, like every choice of a combo box.
+    put(
+        vault_config::LOCK_IDLE_KEY,
+        json!(vault_config::lock_idle_minutes(cfg).to_string()),
+    );
     put(
         "environment_badge",
         json!(flag_of(w, "environment_badge", true)),
@@ -566,6 +603,36 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
             "window",
             NEW_TAB_PICKER_KEY,
             Value::Bool(flag(NEW_TAB_PICKER_KEY)),
+        );
+    }
+    // Not in the defaults table: stored only when changed.
+    let quiet = text("resource_footer_style") == "quiet";
+    if quiet != flag_of(section(cfg, "window"), "resource_footer_quiet", false) {
+        store(cfg, "window", "resource_footer_quiet", Value::Bool(quiet));
+    }
+    let on_sleep = flag(vault_config::LOCK_ON_SLEEP_KEY);
+    if on_sleep
+        != flag_of(
+            section(cfg, "window"),
+            vault_config::LOCK_ON_SLEEP_KEY,
+            true,
+        )
+    {
+        store(
+            cfg,
+            "window",
+            vault_config::LOCK_ON_SLEEP_KEY,
+            Value::Bool(on_sleep),
+        );
+    }
+    if let Ok(minutes) = text(vault_config::LOCK_IDLE_KEY).parse()
+        && minutes != vault_config::lock_idle_minutes(cfg)
+    {
+        store(
+            cfg,
+            "window",
+            vault_config::LOCK_IDLE_KEY,
+            Value::Int(minutes),
         );
     }
     // Not in the defaults table: stored only when changed, like the style.

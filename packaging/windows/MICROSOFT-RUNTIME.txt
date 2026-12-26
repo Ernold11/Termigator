@@ -1,0 +1,13 @@
+Microsoft Visual C++ runtime libraries
+
+This installer contains runtime libraries made by Microsoft, unmodified: the files in the bin folder named msvcp140*.dll, vcruntime140*.dll, vccorlib140.dll, concrt140.dll and vcomp140.dll. They belong to Microsoft Corporation and its suppliers. Termigator's own license does not cover them. The terms below apply to these files only, and not to Termigator or to any other library installed with it.
+
+By installing Termigator you agree that:
+
+- you may use these files only as a part of Termigator, or as another agreement with Microsoft allows you to;
+- you may pass them on only unmodified and as a part of Termigator, under terms that protect them at least as much as these;
+- you may not modify them, reverse engineer, decompile or disassemble them, or work around their technical limitations, except where the law, or the license of an open source component they contain, allows it in spite of this limit;
+- you may not remove or change Microsoft's notices in them, use Microsoft's trademarks in a way that suggests that Microsoft made or endorses Termigator, or put them under a license that requires their source code to be disclosed or lets others modify them;
+- they come "as is", without any warranty from Microsoft or from Termigator's authors, who are not liable for damage caused by them, as far as the law allows.
+
+You may delete these files and use the same libraries from Microsoft's own package (Visual C++ Redistributable, x64) instead.

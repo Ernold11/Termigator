@@ -116,6 +116,13 @@ fn menu_icons_take_the_longest_prefix() {
     assert_eq!(menu_icon("Connect 2 entries"), Some("media-playback-start"));
     assert_eq!(menu_icon("&Folder…"), Some("folder-new"));
     assert_eq!(menu_icon("Default (by protocol / distro)"), None);
+    // One menu, pictures that differ (in Breeze edit-rename is document-edit's picture).
+    assert_eq!(menu_icon("Copy SSH command"), Some("utilities-terminal"));
+    assert_eq!(menu_icon("Copy address"), Some("edit-link"));
+    assert_eq!(menu_icon("Copy"), Some("edit-copy"));
+    assert_eq!(menu_icon("Open in Commander"), Some("document-swap"));
+    assert_eq!(menu_icon("Label"), Some("tag"));
+    assert_eq!(menu_icon("Sort"), Some("view-sort"));
     // Every entry of the host-list menus has one (test_context_menus_get_theme_icons).
     for t in [
         "Connect / Run",
@@ -830,4 +837,36 @@ fn distro_goes_into_the_equal_saved_entry_only() {
     };
     assert_eq!(list[0].get("distro"), Some(&Value::Str("ubuntu".into())));
     assert_eq!(list[1].get("distro"), Some(&Value::Str("arch".into())));
+}
+
+#[test]
+fn gateway_choices_are_ssh_labels_once_each_in_config_order() {
+    let c = cfg(
+        "connections:\n- {label: b, host: h}\n- {label: a, host: h}\n- {label: ' b ', host: h}\n- {protocol: rdp, label: r, host: h}\n- {host: h}\n",
+    );
+    assert_eq!(editor::ssh_entry_labels(&c), ["b", "a"]);
+}
+
+#[test]
+fn tree_check_finds_the_same_errors_as_connecting() {
+    // The check turns both of these off: they must not change any error.
+    let c = cfg("launch: {ssh_control_master: true, track_remote_folder: true}");
+    for entry in [
+        "{host: h, user: u}",
+        "{host: h}",
+        "{host: h, user: u, extra_ssh_args: \"'\"}",
+        "{host: h, user: u, remote_command: \"'\"}",
+        "{host: h, user: u, port: abc}",
+        "{host: h, user: u, password: p}",
+        "{host: h, user: u, use_mosh: true, password: p}",
+        "{host: h, user: u, proxy_jump: '-bad'}",
+        "{host: h, user: u, local_forwards: 'nonsense'}",
+    ] {
+        let e = map(entry);
+        assert_eq!(
+            check_conn_command(&c, &e).err(),
+            build_conn_command(&c, &e).err(),
+            "{entry}"
+        );
+    }
 }

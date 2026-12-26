@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import org.kde.qqc2desktopstyle.private as StylePrivate
 
 // One column header painted by the widget style (QStyle CE_Header), like QHeaderView and
@@ -17,6 +18,9 @@ Item {
     // the view's margins, so the header runs from frame to frame as a QHeaderView does.
     property real extendLeft: 0
     property real extendRight: 0
+    // Without the Breeze widget style the section is the system's own (Windows 11 puts the arrow
+    // above the text), so the arrow is drawn here.
+    readonly property bool ownArrow: Qt.platform.os === "windows" && section.styleName.toLowerCase() !== "breeze"
 
     implicitWidth: section.implicitWidth
     implicitHeight: section.implicitHeight
@@ -32,11 +36,21 @@ Item {
         elementType: "header"
         // Ascending shows the down-pointing arrow, as QHeaderView does; StyleItem's "up"
         // control paints that one.
-        activeControl: cell.sortState === 1 ? "up" : (cell.sortState === 2 ? "down" : "")
+        activeControl: cell.ownArrow ? "" : cell.sortState === 1 ? "up" : (cell.sortState === 2 ? "down" : "")
         properties: {
             "headerpos": cell.position,
             "textalignment": Text.AlignVCenter | Text.AlignLeft,
             "orientation": Qt.Horizontal
         }
+    }
+
+    Kirigami.Icon {
+        anchors.right: parent.right
+        anchors.rightMargin: Kirigami.Units.smallSpacing
+        anchors.verticalCenter: parent.verticalCenter
+        width: Kirigami.Units.iconSizes.small
+        height: width
+        visible: cell.ownArrow && cell.sortState !== 0
+        source: cell.sortState === 1 ? "arrow-down" : "arrow-up"
     }
 }

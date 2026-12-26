@@ -30,7 +30,7 @@ PrefPage {
     required property var dialog
     readonly property string chosenStyle: prefsWindow?.draft?.quick_style ?? ""
     // An installed style other than the running one (a configured one that is not offered any
-    // more falls back to org.kde.desktop at start: nothing to restart for).
+    // more falls back to the default at start: nothing to restart for).
     readonly property bool styleChanged: page.styles.indexOf(page.chosenStyle) >= 0 && page.chosenStyle.toLowerCase() !== page.runningStyle.toLowerCase()
     // Other styles show Qt's own icons, which keep the old icon theme until a restart.
     // Apply / OK then asks whether to restart now (ShellWindow.askRestart).
@@ -38,7 +38,8 @@ PrefPage {
     // Windows: see-through needs alpha windows, which are only made when it is on at start (an
     // alpha window lets the desktop show through a remote desktop in a tab).
     readonly property bool opacityNeedsRestart: page.windows && ((page.prefsWindow?.draft?.background_opacity ?? 100) < 100) !== page.runningAlpha
-    readonly property bool themeNeedsRestart: page.runningStyle !== "org.kde.desktop" && page.runningTheme !== "" && (page.dialog.draft?.ui_theme ?? page.runningTheme) !== page.runningTheme
+    // KDE's two styles follow the palette live.
+    readonly property bool themeNeedsRestart: !["org.kde.desktop", "org.kde.breeze"].includes(page.runningStyle) && page.runningTheme !== "" && (page.dialog.draft?.ui_theme ?? page.runningTheme) !== page.runningTheme
 
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
@@ -120,7 +121,7 @@ PrefPage {
         key: "quick_style"
         // The configured style stays listed even if it is not installed (it then falls back).
         model: (page.styles.indexOf(page.chosenStyle) < 0 && page.chosenStyle !== "" ? [page.chosenStyle] : []).concat(page.styles).map(s => ({
-            text: s === "org.kde.desktop" ? qsTr("Breeze (KDE, default)") : s,
+            text: s === (page.windows ? "org.kde.breeze" : "org.kde.desktop") ? qsTr("Breeze (KDE, default)") : s,
             value: s
         }))
         Kirigami.FormData.label: qsTr("Interface style:")
@@ -217,6 +218,21 @@ PrefPage {
         key: "resource_footer"
         text: qsTr("Resource footer under terminals and file lists (CPU, RAM, disk, network)")
         tip: qsTr("Off: nothing is read, and no extra connection is opened to a host for it.")
+    }
+    PrefCombo {
+        key: "resource_footer_style"
+        enabled: page.prefsWindow?.draft?.resource_footer ?? true
+        model: [
+            {
+                "text": qsTr("Colorful"),
+                "value": "color"
+            },
+            {
+                "text": qsTr("Quiet (color only on warnings)"),
+                "value": "quiet"
+            }
+        ]
+        Kirigami.FormData.label: qsTr("Footer style:")
     }
     // Shown only once Automatic is picked here: Light and Dark apply at once and need no note.
     PrefHint {

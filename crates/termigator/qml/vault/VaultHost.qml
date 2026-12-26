@@ -30,10 +30,46 @@ Item {
     property var lastChoice: null
     property var lastPlain: null
     property int sequence: 0
+    // Answers of the backend still to come.
+    property int pending: 0
+    property bool lockOnSleep: vaultBackend.lockOnSleep()
+    property int lockIdleMinutes: vaultBackend.lockIdleMinutes()
+    readonly property alias lockWatch: watcher
+    // Not under a running transfer (Retry would need the password again) or while the master
+    // password is being changed; the lock follows once that is over.
+    readonly property bool idleLock: watcher.idleNow && shell.activeTransfers === 0 && pending === 0 && !(lastPrompt?.visible ?? false)
+
+    // Later: locking changes what the binding reads.
+    onIdleLockChanged: if (idleLock)
+        Qt.callLater(lockNow)
     property var waiting: ({})
     property bool sealing: false
     // The callers waiting for the open unlock question: [{done, cancelled}].
     property var unlockWaiters: []
+
+    // The saved passwords were locked on purpose (lockNow): whoever keeps one in memory drops it.
+    // Not `backend.lockedChanged`: changing the master password locks for a moment too.
+    signal passwordsLocked
+
+    // Tools → Lock saved passwords, a sleep, no input for a while. Open sessions go on; the next use of a saved password asks.
+    function lockNow() {
+        vaultBackend.lock();
+        passwordsLocked();
+    }
+
+    // `conn` without a password in plain text (typed, or from before there was a master password).
+    function withoutPlainPassword(conn) {
+        if (!conn?.password || vaultBackend.isSealed(String(conn.password)))
+            return conn;
+        const out = Object.assign({}, conn);
+        delete out.password;
+        return out;
+    }
+
+    // The action is greyed out while there is nothing to lock.
+    function updateLockAction() {
+        shell.shellActions.handle("tools.lock_passwords", vaultBackend.unlocked ? lockNow : null);
+    }
 
     function openMessage(title, text, parentWindow, texts, yes, croc) {
         const dlg = messageComponent.createObject(shell, {
@@ -67,12 +103,14 @@ Item {
     function start(begin, done) {
         const token = ++sequence;
         waiting[token] = done;
+        ++pending;
         begin(token);
     }
 
     function answer(token, json) {
         const done = waiting[token];
         delete waiting[token];
+        --pending;
         if (done)
             done(JSON.parse(json));
     }
@@ -328,6 +366,10 @@ Item {
             host.answer(token, json);
         }
 
+        function onUnlockedChanged() {
+            host.updateLockAction();
+        }
+
         function onMasterFinished(token, json) {
             host.answer(token, json);
         }
@@ -337,10 +379,25 @@ Item {
         }
     }
 
+    LockWatch {
+        id: watcher
+
+        // Also while the master password is being checked: the answer must not open the vault
+        // for whoever wakes the computer.
+        watchSleep: host.lockOnSleep && (vaultBackend.unlocked || host.pending > 0)
+        idleMinutes: vaultBackend.unlocked ? host.lockIdleMinutes : 0
+        onAboutToSleep: host.lockNow()
+    }
+
     // New plain-text passwords were left out of the saved file because the vault is locked: ask,
     // save again; on Cancel say so instead of failing silently.
     Connections {
         target: host.shell.controller
+
+        function onConfigChanged() {
+            host.lockOnSleep = vaultBackend.lockOnSleep();
+            host.lockIdleMinutes = vaultBackend.lockIdleMinutes();
+        }
 
         function onSealNeeded() {
             if (host.sealing)
@@ -360,6 +417,7 @@ Item {
         shell.unlockVault = (retry, cancelled) => ensureUnlocked(qsTr("This connection uses a saved password."), retry, cancelled, shell);
         const a = shell.shellActions;
         a.handle("tools.master_password", openMasterPassword);
+        updateLockAction();
         a.handle("tools.credentials", openCredentials);
         a.handle("tools.ssh_keys", openSshKeys);
     }

@@ -510,13 +510,15 @@ fn group_choices(cfg: &Value) -> Vec<String> {
 /// `_ssh_entry_labels`: labels of SSH entries, the choices for an SSH gateway.
 pub fn ssh_entry_labels(cfg: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    // Membership in a set: a scan of `out` is quadratic with thousands of hosts.
+    let mut seen = std::collections::HashSet::new();
     if let Some(Value::Seq(conns)) = cfg.get("connections") {
         for c in conns {
             if !matches!(c, Value::Map(_)) || connection_protocol(c) != PROTOCOL_SSH {
                 continue;
             }
             let label = strip_space(&sx(Some(c), "label")).to_owned();
-            if !label.is_empty() && !out.contains(&label) {
+            if !label.is_empty() && seen.insert(label.clone()) {
                 out.push(label);
             }
         }

@@ -113,14 +113,20 @@ Item {
     }
 
     // Replaces this tab by a fresh session in the same slot (the R key, auto-reconnect). The
-    // running log goes on in the new tab the attempt count with it.
+    // running log goes on in the new tab the attempt count with it. A login that cannot be had now
+    // (the saved passwords are locked) leaves this tab waiting, without a window in the way.
     function replace(log, attempt) {
+        const login = area.readLogin(tab);
+        if (login.stop !== undefined) {
+            core.startRefused(login.stop, login.locked);
+            return;
+        }
         host.carry = {
             "log": log || "",
             "attempt": attempt
         };
         try {
-            area.restartTab(tab);
+            area.restartTab(tab, login);
         } finally {
             host.carry = null;
         }
@@ -173,6 +179,9 @@ Item {
             // The host could not start the folder-tracking shell (Windows PowerShell, csh, ...).
             tab.inner = e.inner;
             replace(e.log, 0);
+            break;
+        case "ask_unlock":
+            area.unlockVault?.(() => {}, () => {});
             break;
         case "close":
             area.closeTab(tab);
@@ -227,6 +236,9 @@ Item {
             "rows": 24
         };
         const err = core.start(JSON.stringify(request));
+        // A connection's password is read again from its entry when needed (TabOps.loginOf).
+        if (request.conn)
+            tab.extraEnv = null;
         if (err !== "") {
             failStart(err);
             return;
@@ -320,6 +332,15 @@ Item {
         }
         function onMultiexecExcludedChanged() {
             s.host.refreshMultiexec();
+        }
+    }
+
+    Connections {
+        target: s.host.shell.vaultHost?.backend ?? null
+
+        function onLockedChanged() {
+            if (!s.host.shell.vaultHost.backend.locked)
+                core.unlocked();
         }
     }
 

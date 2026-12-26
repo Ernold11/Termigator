@@ -79,7 +79,7 @@ Item {
         } else if (step === "exit") {
             requestQuit();
         } else {
-            shell.closeChoiceBox.informativeText = shell.controller.closeChoiceDetails(shell.liveSessions, shell.activeTransfers, shell.runningTunnels);
+            shell.closeChoiceBox.informativeText = [shell.controller.closeChoiceDetails(shell.liveSessions, shell.activeTransfers, shell.runningTunnels), shell.filesHost.quitQuestion()].filter(t => t !== "").join("\n\n");
             shell.closeChoiceBox.checked = false;
             shell.closeChoiceBox.open();
         }
@@ -105,7 +105,7 @@ Item {
         if (shell.closedForGood || shell.closeBox.visible)
             return;
         shell.closeChoiceBox.close();
-        const question = shell.controller.closeQuestion(shell.liveSessions, shell.activeTransfers, shell.runningTunnels);
+        const question = [shell.controller.closeQuestion(shell.liveSessions, shell.activeTransfers, shell.runningTunnels), shell.filesHost.quitQuestion()].filter(t => t !== "").join("\n\n");
         if (question === "") {
             finishClose();
         } else {

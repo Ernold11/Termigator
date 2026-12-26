@@ -1320,6 +1320,15 @@ Item {
             expect(dlg.localField.text === syncLocal, "sync local " + dlg.localField.text);
             expect(dlg.remoteField.text === syncRemote, "sync remote " + dlg.remoteField.text);
             expect(dlg.direction.currentValue === "upload", "sync direction " + dlg.direction.currentValue);
+            // A lock takes a password typed for the host out of the open dialog.
+            const plain = dlg.binding;
+            dlg.binding = JSON.stringify(Object.assign({}, dlg.info, {
+                "conn": Object.assign({}, dlg.info.conn, {
+                    "password": "typed"
+                })
+            }));
+            dlg.filesPanel.host.shell.vaultHost.passwordsLocked();
+            expect(dlg.info.conn.password === undefined && dlg.info.cwd === JSON.parse(plain).cwd, "a typed password stayed in the sync dialog");
             dlg.compare();
         },
         () => {
@@ -1396,8 +1405,24 @@ Item {
             view.syncDialog.close();
         },
         () => view.syncDialog === null,
+        // F4 on a host file: closing the card now warns, later saves would not be uploaded.
         () => {
+            if (rightSide.files.busy)
+                return false;
+            expect(tab.closeQuestion() === "", "close question before any edit: " + tab.closeQuestion());
+            rightSide.editRow(rowOf(rightSide, "r_only.txt"));
+        },
+        () => {
+            if (!rightSide.files.editing)
+                return false;
+            expect(tab.closeQuestion().indexOf("not uploaded") >= 0 && tab.closeQuestion().indexOf("r_only.txt") >= 0, "close question while editing: " + tab.closeQuestion());
+            // Quitting the application asks too, also with window.confirm_close off.
+            shell.requestQuit();
+            expect(!shell.closedForGood && shell.closeBox.visible && shell.closeBox.text.indexOf("not uploaded") >= 0, "quit while editing: " + shell.closeBox.text);
+            shell.closeBox.buttonClicked(MessageDialog.No, MessageDialog.NoRole);
+            shell.closeBox.close();
             closingId = tab.tabId;
+            tab.closeQuestion = null;
             shell.panesArea.closeTab(tab, false);
         },
         () => {

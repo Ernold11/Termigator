@@ -492,24 +492,29 @@ QQC2.ApplicationWindow {
                     id: sideTabs
 
                     Layout.fillWidth: true
+                    implicitWidth: 0 // the tabs take their width from the bar, not the other way round
 
                     // The two tabs share the dock's width equally.
                     QQC2.TabButton {
                         width: sideTabs.width / 2
                         text: qsTr("Hosts")
 
-                        TapHandler {
+                        // Not a TapHandler: with one, Qt 6.10 leaves this tab checked after a right click.
+                        MouseArea {
+                            anchors.fill: parent
                             acceptedButtons: Qt.RightButton
-                            onTapped: sideTabMenu.popup()
+                            onClicked: sideTabMenu.popup()
                         }
                     }
                     QQC2.TabButton {
                         width: sideTabs.width / 2
                         text: qsTr("Files")
 
-                        TapHandler {
+                        // Not a TapHandler: with one, Qt 6.10 leaves this tab checked after a right click.
+                        MouseArea {
+                            anchors.fill: parent
                             acceptedButtons: Qt.RightButton
-                            onTapped: sideTabMenu.popup()
+                            onClicked: sideTabMenu.popup()
                         }
                     }
                 }

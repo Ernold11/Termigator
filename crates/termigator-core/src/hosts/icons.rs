@@ -203,18 +203,27 @@ pub(super) fn icon_name(icon: &Icon) -> String {
     .to_owned()
 }
 
-/// Theme icons of context-menu entries by text prefix.
+/// Theme icons of context-menu entries by text prefix. Entries of one menu need pictures that
+/// differ, not only names: in Breeze `edit-rename` is `document-edit` and `edit-duplicate` is
+/// `edit-copy`.
 const MENU_ICONS: &[(&str, &str)] = &[
     ("Connect", "media-playback-start"),
     ("Test connection", "network-connect"),
     ("Copy", "edit-copy"),
+    ("Copy SSH command", "utilities-terminal"),
+    ("Copy RDP command", "utilities-terminal"),
+    ("Copy VNC command", "utilities-terminal"),
+    ("Copy Telnet command", "utilities-terminal"),
+    ("Copy serial command", "utilities-terminal"),
+    ("Copy address", "edit-link"),
     ("Cut", "edit-cut"),
     ("Paste", "edit-paste"),
     ("Open files", "folder-remote"),
+    ("Open in Commander", "document-swap"),
     ("Upload", "cloud-upload|go-up"),
     ("Download", "download|go-down"),
     ("Edit", "document-edit"),
-    ("Duplicate entry", "edit-duplicate"),
+    ("Duplicate entry", "window-duplicate|edit-duplicate"),
     ("Duplicate tab", "tab-duplicate"),
     ("Move to", "go-jump"),
     ("Move up", "go-up"),
@@ -222,13 +231,13 @@ const MENU_ICONS: &[(&str, &str)] = &[
     ("Move", "go-jump"),
     ("Delete", "edit-delete"),
     ("Remove", "edit-delete"),
-    ("Rename", "edit-rename"),
+    ("Rename", "edit-select-text|edit-rename"),
     ("Add SSH", "utilities-terminal"),
     ("SSH connection", "utilities-terminal"),
     ("Add RDP", "krdc|computer"),
     ("RDP connection", "krdc|computer"),
-    ("Add VNC", "krdc|computer"),
-    ("VNC connection", "krdc|computer"),
+    ("Add VNC", "krfb|video-display"),
+    ("VNC connection", "krfb|video-display"),
     ("Add Telnet", "network-wired"),
     ("Telnet connection", "network-wired"),
     ("Add serial", "network-modem"),
@@ -248,6 +257,8 @@ const MENU_ICONS: &[(&str, &str)] = &[
     ("Split down", "view-split-top-bottom"),
     ("Close pane", "view-close"),
     ("Close tab", "tab-close"),
+    ("Label", "tag"),
+    ("Sort", "view-sort"),
     ("Set icon", "preferences-desktop-icons"),
     ("Local shell", "utilities-terminal"),
     ("Exclude from MultiExec", "system-run"),

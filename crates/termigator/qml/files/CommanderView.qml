@@ -354,7 +354,9 @@ FocusScope {
         });
         const verb = move ? qsTr("Move") : qsTr("Copy");
         const heading = items.length === 1 ? qsTr("%1 \"%2\" to:").arg(verb).arg(items[0].name) : qsTr("%1 %2 items to:").arg(verb).arg(items.length);
-        transferDialog.ask(verb, heading, to.files.cwd, (destination, mask) => runOperation(move, items, destination, mask, from, to));
+        // The names mean nothing in another folder: OK after the source moved on does nothing.
+        const go = from.held(from.files, rows, (now, destination, mask) => runOperation(move, items, destination, mask, from, to));
+        transferDialog.ask(verb, heading, to.files.cwd, go);
     }
 
     function runOperation(move, itemsArg, destination, mask, fromArg, toArg) {
@@ -501,6 +503,11 @@ FocusScope {
             const start = chosen => {
                 if (chosen.length === 0 || !unchanged())
                     return;
+                // Said in a box: with a selection the status line shows its count instead.
+                if (from.files.busy) {
+                    from.inform(qsTr("Busy — try again in a moment."));
+                    return;
+                }
                 view.hostRefreshFrom = from;
                 view.hostRefreshTo = to;
                 view.hostRefreshArmed = false;
@@ -824,6 +831,7 @@ FocusScope {
         TransfersView {
             Layout.fillWidth: true
             transfers: view.session.transfers
+            host: view.host
         }
 
         TextEdit {

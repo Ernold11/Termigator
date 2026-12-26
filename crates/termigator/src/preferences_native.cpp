@@ -50,6 +50,13 @@ QStringList availableQuickStyles()
             && !styles.contains(QStringLiteral("org.kde.desktop"))) {
             styles.prepend(QStringLiteral("org.kde.desktop"));
         }
+#ifdef Q_OS_WIN
+        // KDE's Qt Quick Breeze style, which the Windows installer ships.
+        if (QFile::exists(path + QStringLiteral("/org/kde/breeze/qmldir"))
+            && !styles.contains(QStringLiteral("org.kde.breeze"))) {
+            styles.prepend(QStringLiteral("org.kde.breeze"));
+        }
+#endif
         const QStringList dirs = QDir(path + QStringLiteral("/QtQuick/Controls"))
                                      .entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
         for (const QString &dir : dirs) {
@@ -66,6 +73,12 @@ QStringList availableQuickStyles()
             }
         }
     }
+#ifdef Q_OS_WIN
+    // Without the Breeze widget style the Windows 11 one would draw org.kde.desktop.
+    if (styles.contains(QStringLiteral("org.kde.breeze"))) {
+        styles.removeAll(QStringLiteral("org.kde.desktop"));
+    }
+#endif
     return styles;
 }
 

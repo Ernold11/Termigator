@@ -1,8 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
-import QtQuick.Dialogs
-import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import QtQuick.Dialogs
 import Termigator
 
 // The host list's menus: the row / empty-space context menu, Add ▾ and the local-shell menu.
@@ -23,37 +22,43 @@ Item {
         });
     }
 
-    function add(menu, text, fn, enabled, iconName, iconColor) {
+    function add(menu, text, fn, enabled, iconName) {
         const item = itemComponent.createObject(null, {
             "text": text,
             "run": fn,
             "enabled": enabled === undefined ? true : enabled,
-            "iconName": iconName === undefined ? panel.hosts.menuIcon(text) : iconName,
-            "iconTint": iconColor || "transparent"
+            "iconName": iconName === undefined ? panel.hosts.menuIcon(text) : iconName
         });
         menu.addItem(item);
         return item;
     }
 
-    // A menu entry with a filled dot in the category's colour. Icon tinting depends on the icon
-    // theme (Breeze's media-record is a fixed red picture), so draw the dot ourselves.
+    // A menu entry with a filled mark in the category's colour. An empty picture makes the style keep
+    // the icon's place, the mark is drawn over it: Kirigami.Icon does not tint pictures from a file.
     function addDot(menu, text, fn, color) {
         const item = add(menu, text, fn, true, "");
-        const content = envItemContentComponent.createObject(item, {
-            "label": text,
-            "dotColor": color,
-            "menuItem": item
+        item.icon.source = Qt.resolvedUrl("../assets/menu/blank.svg");
+        markComponent.createObject(iconOf(item.contentItem), {
+            "color": color
         });
-        item.contentItem = content;
         return item;
     }
 
-    // The key of an entry beside its text (KeyedMenuContent).
+    // The Kirigami.Icon the style made for an entry.
+    function iconOf(part) {
+        if ("isMask" in part)
+            return part;
+        for (const c of part.children) {
+            const icon = iconOf(c);
+            if (icon)
+                return icon;
+        }
+        return null;
+    }
+
+    // The key of an entry at its right edge.
     function keyed(item, keys) {
         item.shortcutText = keys;
-        item.contentItem = keyedContentComponent.createObject(item, {
-            "menuItem": item
-        });
         return item;
     }
 
@@ -339,85 +344,31 @@ Item {
     Component {
         id: menuComponent
 
-        // A submenu's entry takes its icon size from the Menu: unset, Fusion and FluentWinUI3 draw
-        // the theme icon at its natural size, larger than the other entries' 16 px.
-        QQC2.Menu {
+        AppMenu {
             property string menuIconName: ""
 
             icon.name: menuIconName
-            icon.width: Kirigami.Units.iconSizes.small
-            icon.height: Kirigami.Units.iconSizes.small
         }
     }
 
     Component {
-        id: envItemContentComponent
+        id: markComponent
 
-        Item {
-            id: envContent
-
-            property string label: ""
-            property color dotColor: "transparent"
-            property var menuItem: null
-
-            implicitWidth: envRow.implicitWidth
-            implicitHeight: envRow.implicitHeight
-            RowLayout {
-                id: envRow
-
-                anchors.fill: parent
-                anchors.leftMargin: Kirigami.Units.smallSpacing
-                anchors.rightMargin: Kirigami.Units.smallSpacing
-                spacing: Kirigami.Units.largeSpacing
-
-                // The style draws its check indicator outside contentItem; reserve the same space
-                // so the dot does not sit inside the checkbox.
-                Item {
-                    Layout.preferredWidth: envContent.menuItem && envContent.menuItem.checkable ? envContent.menuItem.indicator.width : 0
-                }
-                Rectangle {
-                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.8)
-                    implicitHeight: implicitWidth
-                    radius: Kirigami.Units.smallSpacing * 0.75
-                    color: envContent.dotColor
-                    border.width: 0
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: envContent.label
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
-                    color: envContent.menuItem
-                        ? (envContent.menuItem.highlighted ? envContent.menuItem.palette.highlightedText : envContent.menuItem.palette.windowText)
-                        : Kirigami.Theme.textColor
-                }
-            }
+        Rectangle {
+            objectName: "labelMark"
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Kirigami.Units.cornerRadius / 2
         }
-    }
-
-    Component {
-        id: keyedContentComponent
-
-        KeyedMenuContent {}
     }
 
     Component {
         id: itemComponent
 
-        QQC2.MenuItem {
-            property var run: null
-            // The entry's key, drawn by KeyedMenuContent ("" = none).
-            property string shortcutText: ""
+        AppMenuItem {
             property string iconName: ""
-            property color iconTint: "transparent"
 
             icon.name: iconName
-            icon.color: iconTint
-            onTriggered: {
-                if (run)
-                    run();
-            }
         }
     }
 

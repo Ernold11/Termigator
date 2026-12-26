@@ -51,6 +51,8 @@ pub const GAVE_UP_TOOLTIP: &str = "Session ended — auto-reconnect gave up afte
 pub const GAVE_UP_HEADLINE: &str = "Session stopped — auto-reconnect gave up after 5 attempts";
 /// Default overlay headline.
 pub const STOPPED_HEADLINE: &str = "Session stopped";
+/// Overlay headline of a tab waiting for the master password.
+pub const LOCKED_HEADLINE: &str = "Saved passwords are locked";
 /// Tray message title for a disconnect while the window is not active.
 pub const DISCONNECT_TRAY_TITLE: &str = "Termigator — session ended";
 /// Tooltip of a tab marked by a bell.
@@ -146,6 +148,16 @@ pub enum Event<'a> {
     },
     /// Restart requested outside the overlay (tab menu "Reconnect", disconnect notice).
     RestartRequested,
+    /// The replacement asked for by [`Effect::Restart`], [`Effect::Reconnect`] or
+    /// [`Effect::RetryPlain`] could not start: the tab stays, with `reason` in its overlay.
+    StartRefused {
+        /// Shown to the user.
+        reason: &'a str,
+        /// It needs a saved password and those are locked: [`Event::Unlocked`] goes on.
+        locked: bool,
+    },
+    /// The master password was entered.
+    Unlocked,
     /// The tab became the current tab of an active window.
     TabSeen,
     /// The terminal rang the bell.
@@ -214,6 +226,8 @@ pub enum Effect {
         /// Running session log to keep appending to.
         log: Option<String>,
     },
+    /// Ask for the master password; [`Event::Unlocked`] follows unless the user cancels.
+    AskUnlock,
     /// Close the tab.
     CloseTab,
     /// Ask where to save the terminal output and write it.
@@ -274,6 +288,15 @@ enum Phase {
         attempt: u32,
         shown: u64,
     },
+    /// The GUI replaces the tab now: it closes it, or answers [`Event::StartRefused`].
+    /// `attempt`: auto-reconnect's, `None` for the user's restart.
+    Replacing {
+        attempt: Option<u32>,
+    },
+    /// The replacement waits for [`Event::Unlocked`].
+    Locked {
+        attempt: Option<u32>,
+    },
     Gone,
 }
 
@@ -327,7 +350,7 @@ impl Session {
 
     /// True once the tab is closed or replaced: every further event is ignored.
     pub fn is_gone(&self) -> bool {
-        self.phase == Phase::Gone
+        matches!(self.phase, Phase::Gone | Phase::Replacing { .. })
     }
 
     /// Icon the tab should show now.
@@ -353,10 +376,25 @@ impl Session {
 
     /// Apply `event` at time `now` and return what the GUI must do, in order.
     pub fn handle(&mut self, now: Duration, event: Event<'_>) -> Vec<Effect> {
-        if self.phase == Phase::Gone {
+        if let (Phase::Replacing { attempt }, Event::StartRefused { reason, locked }) =
+            (self.phase, event)
+        {
+            return self.refused(attempt, reason, locked);
+        }
+        if self.is_gone() {
+            if event == Event::UserClosed {
+                self.gone();
+            }
             return Vec::new();
         }
         match event {
+            Event::StartRefused { .. } => Vec::new(),
+            Event::Unlocked => match self.phase {
+                Phase::Locked { attempt } => {
+                    vec![Effect::HideStoppedOverlay, self.replace(attempt)]
+                }
+                _ => Vec::new(),
+            },
             Event::Spawned => self.spawned(now),
             Event::Output(data) => self.output(now, data),
             Event::Tick => self.tick(now),
@@ -369,12 +407,7 @@ impl Session {
                 Vec::new()
             }
             Event::Key { key, modifier } => self.key(key, modifier),
-            Event::RestartRequested => {
-                self.gone();
-                vec![Effect::Restart {
-                    log: self.spec.log_path.clone(),
-                }]
-            }
+            Event::RestartRequested => vec![self.replace(None)],
             Event::TabSeen => self.seen(),
             Event::Bell {
                 current_tab,
@@ -397,6 +430,38 @@ impl Session {
     fn gone(&mut self) {
         self.phase = Phase::Gone;
         self.startup = None;
+    }
+
+    /// Ask for the replacement: auto-reconnect's `attempt`, or the user's restart.
+    fn replace(&mut self, attempt: Option<u32>) -> Effect {
+        self.phase = Phase::Replacing { attempt };
+        self.startup = None;
+        let log = self.spec.log_path.clone();
+        match attempt {
+            Some(attempt) => Effect::Reconnect { attempt, log },
+            None => Effect::Restart { log },
+        }
+    }
+
+    fn refused(&mut self, attempt: Option<u32>, reason: &str, locked: bool) -> Vec<Effect> {
+        self.phase = if locked {
+            Phase::Locked { attempt }
+        } else {
+            Phase::Stopped { overlay: true }
+        };
+        let headline = if locked { LOCKED_HEADLINE } else { reason };
+        let mut out = vec![
+            // The countdown is over.
+            Effect::UpdateTitle(self.spec.title.clone()),
+            Effect::ShowStoppedOverlay {
+                text: stopped_overlay_text(headline),
+            },
+        ];
+        // Only the user's own key opens a question.
+        if locked && attempt.is_none() {
+            out.push(Effect::AskUnlock);
+        }
+        out
     }
 
     /// The tooltip of the tab when no mark is on it.
@@ -490,11 +555,7 @@ impl Session {
         {
             let deadline = started + self.delay;
             if now >= deadline {
-                self.gone();
-                out.push(Effect::Reconnect {
-                    attempt,
-                    log: self.spec.log_path.clone(),
-                });
+                out.push(self.replace(Some(attempt)));
                 return out;
             }
             let rest = deadline - now;
@@ -526,7 +587,8 @@ impl Session {
             && !self.saw_folder
             && code.is_some_and(|c| c != 255)
         {
-            self.gone();
+            self.phase = Phase::Replacing { attempt: None };
+            self.startup = None;
             return vec![Effect::RetryPlain {
                 inner,
                 log: self.spec.log_path.clone(),
@@ -584,19 +646,13 @@ impl Session {
     }
 
     fn key(&mut self, key: StopKey, modifier: bool) -> Vec<Effect> {
-        if self.phase != (Phase::Stopped { overlay: true }) || modifier {
+        let locked = matches!(self.phase, Phase::Locked { .. });
+        if modifier || !(locked || self.phase == (Phase::Stopped { overlay: true })) {
             return Vec::new();
         }
         match key {
-            StopKey::R => {
-                self.gone();
-                vec![
-                    Effect::HideStoppedOverlay,
-                    Effect::Restart {
-                        log: self.spec.log_path.clone(),
-                    },
-                ]
-            }
+            StopKey::R if locked => vec![Effect::AskUnlock],
+            StopKey::R => vec![Effect::HideStoppedOverlay, self.replace(None)],
             StopKey::Enter => {
                 self.gone();
                 vec![Effect::HideStoppedOverlay, Effect::CloseTab]

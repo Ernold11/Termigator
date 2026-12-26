@@ -1,5 +1,6 @@
 import QtQuick
 import org.kde.kirigami as Kirigami
+import Termigator
 
 // Smoke-only check (tests/theme_smoke.rs): every submenu entry of the ☰ menu (Session, Tools,
 // Settings, Help, More and the ones inside) asks for a small icon. Such an entry takes its whole
@@ -12,8 +13,13 @@ Item {
 
     required property var shell
 
+    PreferencesController {
+        id: prefs
+    }
+
     function wrong(menu) {
-        const small = Kirigami.Units.iconSizes.small;
+        // org.kde.breeze gives every entry of a menu the size of its text (14 px on Windows).
+        const small = prefs.runningStyle() === "org.kde.breeze" ? Kirigami.Units.iconSizes.sizeForLabels : Kirigami.Units.iconSizes.small;
         const bad = [];
         for (let i = 0; i < menu.count; ++i) {
             const sub = menu.menuAt(i);

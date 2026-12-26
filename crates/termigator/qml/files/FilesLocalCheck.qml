@@ -89,6 +89,12 @@ Item {
     readonly property var steps: [
         // The resource footer's thresholds and rate formatting (R25 v2).
         () => {
+            // Default: coloured. "Quiet": healthy values are muted, only a warning takes a colour.
+            const c = v => String(footerCheck.textColor(v));
+            expect(!footerCheck.quiet && c("ok") === String(footerCheck.ink) && String(footerCheck.levelColor("ok")) === String(footerCheck.okColor) && footerCheck.color.a === 0, "colour style: " + c("ok") + " " + footerCheck.levelColor("ok") + " " + footerCheck.color);
+            footerCheck.quiet = true;
+            expect(c("ok") === String(footerCheck.muted) && String(footerCheck.levelColor("ok")) === c("ok") && c("warn") !== c("ok") && String(footerCheck.netColor(true)) === c("ok"), "quiet style: " + c("ok") + " " + c("warn"));
+            footerCheck.quiet = false;
             expect(footerCheck.level(0) === "ok", "level 0: " + footerCheck.level(0));
             expect(footerCheck.level(80) === "ok", "level 80: " + footerCheck.level(80));
             expect(footerCheck.level(81) === "warn", "level 81: " + footerCheck.level(81));

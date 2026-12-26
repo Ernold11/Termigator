@@ -166,6 +166,9 @@ Item {
                 const left = find("termPadLeft", v), right = find("termPadRight", v);
                 const termX = v.term.mapToItem(left.parent, 0, 0).x;
                 expect(left && right && Math.abs(left.color.a - 0.7) < 0.01 && left.x + left.width <= termX + 0.5 && right.x >= termX + v.term.width - 0.5, "padding under the terminal " + JSON.stringify([left.x, left.width, termX, v.term.width, right.x]));
+                // The resource footer is the terminal's last row: its background, readable on it.
+                const foot = find("terminalResourceFooter", v);
+                expect(foot && Qt.colorEqual(foot.color, left.color) && Math.abs(foot.ink.hslLightness - v.term.fillColor.hslLightness) > 0.4, "footer " + (foot ? foot.color + " " + foot.ink + " on " + v.term.fillColor : "missing"));
                 v.term.backgroundOpacity = t.session.look.opacity;
                 expect(t.iconName === "" && t.toolTip === "", "icon / tip " + t.iconName);
                 v.term.forceActiveFocus();

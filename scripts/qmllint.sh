@@ -16,12 +16,16 @@ for c in /usr/lib/qt6/bin/qmllint /usr/lib64/qt6/bin/qmllint qmllint-qt6 qmllint
 done
 [[ -n "$Q" ]] || { echo "qmllint.sh: no Qt 6 qmllint (set QMLLINT)" >&2; exit 2; }
 QML_IMPORTS="${QML_IMPORT_PATH:-/usr/lib/qt6/qml}"
-APP_MODULES="${CARGO_TARGET_DIR:-$ROOT/target}/cxxqt/qml_modules"
+# cxx-qt exports into CARGO_TARGET_DIR, else next to the intermediates (cargo's build-dir).
+BUILD_DIR="$(cargo metadata --no-deps --format-version 1 --manifest-path "$ROOT/Cargo.toml" 2>/dev/null |
+    sed -n 's/.*"build_directory":"\([^"]*\)".*/\1/p' || true)"
+APP_MODULES="${CARGO_TARGET_DIR:-${BUILD_DIR:-$ROOT/target}}/cxxqt/qml_modules"
 [[ -f "$APP_MODULES/Termigator/qmldir" ]] || {
     echo "qmllint.sh: $APP_MODULES/Termigator not found — build the workspace first (cargo build -p termigator)" >&2
     exit 2
 }
 mapfile -t FILES < <(git ls-files 'crates/termigator/qml/*.qml')
+[[ ${#FILES[@]} -gt 0 ]] || { echo "qmllint.sh: git lists no QML files (see git's message above)" >&2; exit 2; }
 OUT="$(mktemp)"; trap 'rm -f "$OUT"' EXIT
 "$Q" -I "$QML_IMPORTS" -I "$APP_MODULES" "${FILES[@]}" >"$OUT" 2>&1 || true
 ERRORS="$(grep -c -E '^Error:' "$OUT" || true)"

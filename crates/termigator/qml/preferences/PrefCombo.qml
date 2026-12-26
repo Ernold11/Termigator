@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Templates as T
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
@@ -63,6 +64,7 @@ QQC2.ComboBox {
     QQC2.Label {
         parent: combo.contentItem
         anchors.fill: parent
+        anchors.leftMargin: (combo.contentItem as T.TextField)?.leftPadding ?? 0
         visible: combo.freeText && combo.editText === ""
         text: combo.placeholder
         elide: Text.ElideRight

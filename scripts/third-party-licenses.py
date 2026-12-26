@@ -5,9 +5,10 @@
         Every crates.io crate linked into the `termigator` binary (normal dependencies only, for
         TRIPLE, default: the host): name, version, licence, repository and the crate's own licence
         files, in one text file.
-    third-party-licenses.py system OUTDIR (--files FILE... | --packages PKG...)
+    third-party-licenses.py system OUTDIR [--license PKG=IDS] (--files FILE... | --packages PKG...)
         The distribution packages that own FILEs (or the named packages): OUTDIR/PACKAGES.txt
         (name, version, licence, homepage) and OUTDIR/<package>/ with the package's licence files.
+        --license (Arch): what is bundled of PKG is under these SPDX IDS only.
         Arch (pacman, /usr/share/licenses) and Debian/Ubuntu (dpkg, /usr/share/doc/*/copyright).
 
     third-party-licenses.py sources OUTDIR (--files FILE... | --packages PKG...)
@@ -15,12 +16,15 @@
         deb-src) of the packages that own FILEs, into OUTDIR, plus OUTDIR/SOURCES.txt. For the trees
         that bundle LGPL / GPL libraries (AppImage, bundled .deb): shipped next to the binaries.
     third-party-licenses.py craft-sources STAGE OUTDIR [--craft DIR] [--share-sources FILE] [--macos]
+                             [--own-build NAME VERSION PREFIX SRCDIR]
         Windows: the KDE Craft packages whose files are in STAGE (matched by path and SHA-256 with
         Craft's install.db), their source archives (`craft --fetch`) and blueprints with patches,
         plus the upstream archives listed in FILE (scripts/windows-share.sh), into OUTDIR, plus
         OUTDIR/SOURCES.txt. --macos: STAGE is Termigator.app; macdeployqt rewrote the Mach-O files,
         so they are matched by their path in Craft (Contents/Frameworks = lib, PlugIns = plugins,
         Resources/qml = qml) or, failing that, by a file name only one Craft package has.
+        --own-build (Windows): what we built ourselves and installed under PREFIX (matched by
+        SHA-256); its sources, SRCDIR, go to OUTDIR/NAME/.
 
 Used by scripts/make-appimage.sh, make-deb.sh, make-arch.sh (PKGBUILD), windows-share.sh and
 make-windows-installer.ps1, make-macos.sh.
@@ -41,12 +45,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense|authors)([-_.].*)?$", re.I)
-# Crates whose published package has no licence file: crate -> text under LICENSES/third-party/.
+# Crates whose published package has no licence file, or one without the copyright holders: crate ->
+# text under LICENSES/third-party/.
 OVERRIDES = {
     "cxx-qt": "cxx-qt-MIT.txt",
     "cxx-qt-lib": "cxx-qt-MIT.txt",
     "cxx-qt-lib-extras": "cxx-qt-MIT.txt",
     "yaml-edit": "Apache-2.0.txt",  # Jelmer Vernooĳ, https://github.com/jelmer/yaml-edit
+    "libyaml-safer": "PyYAML-MIT.txt",  # a port of libyaml, by the authors of PyYAML
 }
 
 
@@ -92,6 +98,9 @@ def rust(out: Path, target: str | None) -> None:
         parts.append("=" * 78 + "\n" + head + body)
     if missing:
         sys.exit("crates without a licence file (add them to OVERRIDES):\n  " + "\n  ".join(missing))
+    # Not a crate: our own code ported from another project.
+    text = (REPO / "LICENSES" / "third-party" / "PyYAML-MIT.txt").read_text().strip()
+    parts.append("=" * 78 + f"\nPyYAML (ported in part in termigator-core)\nLicense: MIT\n\n{text}\n")
     parts += ghostty()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
@@ -133,6 +142,9 @@ LEGACY_ARCH = {
     "APACHE": "Apache-2.0",
     "MPL2": "MPL-2.0",
 }
+# Arch packages that declare less than their sources say. breeze: only the colour schemes are LGPL,
+# the widget style (kstyle/) is GPL-2.0-or-later.
+ARCH_LICENSES = {"breeze": "GPL-2.0-or-later LGPL-2.0-or-later"}
 
 
 def run(*cmd: str) -> str:
@@ -155,7 +167,7 @@ def owner(path: str, pacman: bool) -> str:
     raise LookupError(path)
 
 
-def system(outdir: Path, files: list[str], packages: list[str]) -> None:
+def system(outdir: Path, files: list[str], packages: list[str], licenses: dict[str, str]) -> None:
     pacman = shutil.which("pacman") is not None
     if not pacman and not shutil.which("dpkg-query"):
         sys.exit("neither pacman nor dpkg-query found")
@@ -175,6 +187,7 @@ def system(outdir: Path, files: list[str], packages: list[str]) -> None:
         if pacman:
             info = dict(re.findall(r"^(\w[\w ]*?)\s*: (.*)$", run("pacman", "-Qi", name), re.M))
             version, homepage, lic = info["Version"], info.get("URL", ""), info.get("Licenses", "")
+            lic = licenses.get(name) or ARCH_LICENSES.get(name, lic)
             # A provided name (zlib → zlib-ng-compat) keeps its texts under the real package.
             own = Path("/usr/share/licenses") / info["Name"]
             texts = sorted(own.iterdir()) if own.is_dir() else []
@@ -319,7 +332,7 @@ def macos_craft_paths(rel: str) -> list[str]:
 
 
 def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | None,
-                  macos: bool = False) -> None:
+                  macos: bool = False, own_build: list[str] | None = None) -> None:
     import sqlite3
     import urllib.request
 
@@ -347,6 +360,7 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
     revision = (f"craft-blueprints-kde {revs.get('craft/craft-blueprints-kde', '?')}, "
                 f"craft-core {revs.get('craft/craft-core', '?')}")
     used: dict[tuple[str, str], int] = {}
+    own = {sha256(p) for p in Path(own_build[2]).rglob("*") if p.is_file()} if own_build else set()
     unmatched: list[str] = []
     stray: list[str] = []  # macOS: binaries from no Craft package
     for f in sorted(p for p in stage.rglob("*") if p.is_file() and not p.is_symlink()):
@@ -379,10 +393,10 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
         if hit is None:  # same content elsewhere in one package (e.g. windeployqt's own layout)
             cands = {(p, v) for p, v, base in by_hash.get(h, ()) if base == rel.rsplit("/", 1)[-1]}
             hit = next(iter(cands)) if len(cands) == 1 else None
-        if hit is None:
-            unmatched.append(rel)
-        else:
+        if hit is not None:
             used[hit] = used.get(hit, 0) + 1
+        elif h not in own:
+            unmatched.append(rel)
     # Ours, Microsoft's runtime (copied from the MSVC tools) and share/ (from Linux, below).
     if not macos:
         stray = [u for u in unmatched if u.endswith(".dll") and not re.match(
@@ -455,6 +469,12 @@ def craft_sources(stage: Path, outdir: Path, craft: Path, share_sources: Path | 
         if sha256(dest) != want:
             sys.exit(f"{url}: checksum mismatch")
         rows.append(f"{name}\t{ver}\t{dest.name} ({url})")
+    if own_build:
+        name, ver, _, srcdir = own_build
+        shutil.copytree(srcdir, outdir / name, dirs_exist_ok=True)
+        shutil.copy2(REPO / "scripts" / "build-breeze-style.ps1", outdir / name)
+        rows.append(f"{name}\t{ver}\t{name}/ (modified: KDE's release plus Termigator's patch, "
+                    "built by build-breeze-style.ps1)")
     archive = os.environ.get(
         "SOURCES_ARCHIVE", f"termigator-<version>-{'macos' if macos else 'windows'}-sources.tar")
     (outdir / "SOURCES.txt").write_text(
@@ -476,6 +496,7 @@ def main() -> None:
     r.add_argument("--target")
     s = sub.add_parser("system")
     s.add_argument("outdir", type=Path)
+    s.add_argument("--license", action="append", default=[], metavar="PKG=IDS")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--files", nargs="+")
     g.add_argument("--packages", nargs="+")
@@ -489,16 +510,17 @@ def main() -> None:
     c.add_argument("outdir", type=Path)
     c.add_argument("--craft", type=Path, default=Path("C:/CraftRoot"))
     c.add_argument("--share-sources", type=Path)
+    c.add_argument("--own-build", nargs=4, metavar=("NAME", "VERSION", "PREFIX", "SRCDIR"))
     c.add_argument("--macos", action="store_true", help="STAGE is Termigator.app")
     a = ap.parse_args()
     if a.cmd == "rust":
         rust(a.out, a.target)
     elif a.cmd == "system":
-        system(a.outdir, a.files or [], a.packages or [])
+        system(a.outdir, a.files or [], a.packages or [], dict(v.split("=", 1) for v in a.license))
     elif a.cmd == "sources":
         sources(a.outdir, a.files or [], a.packages or [])
     else:
-        craft_sources(a.stage, a.outdir, a.craft, a.share_sources, a.macos)
+        craft_sources(a.stage, a.outdir, a.craft, a.share_sources, a.macos, a.own_build)
 
 
 if __name__ == "__main__":

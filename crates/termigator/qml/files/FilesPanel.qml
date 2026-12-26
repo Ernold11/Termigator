@@ -602,6 +602,7 @@ FocusScope {
 
             Layout.fillWidth: true
             transfers: filesRoot.transfers
+            host: filesRoot.session.host
         }
 
         TextEdit {

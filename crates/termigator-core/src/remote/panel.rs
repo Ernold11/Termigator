@@ -29,6 +29,8 @@ use serde_json::{Value as J, json};
 use sha1::{Digest, Sha1};
 
 use crate::config::doc::Value;
+use crate::config::model::value_str;
+use crate::proto::ssh::printable;
 use crate::remote::listing::{RemoteEntry, browse_conn, display_name, host_key, marked_windows};
 use crate::remote::windows::{is_windows_path, panel_path};
 
@@ -157,6 +159,12 @@ impl PanelState {
     pub fn entries(&self) -> &[RemoteEntry] {
         &self.entries
     }
+    pub fn forget_plain_password(&mut self) {
+        if let Some(conn) = &mut self.conn {
+            crate::vault::forget_plain_password(conn);
+        }
+    }
+
     pub fn conn(&self) -> Option<&Value> {
         self.conn.as_ref()
     }
@@ -295,6 +303,11 @@ impl PanelState {
         }
     }
 
+    /// The completion started another command: the folder waits for that one.
+    pub fn defer_follow(&mut self, path: Vec<u8>) {
+        self.follow_pending = Some(path);
+    }
+
     /// After applying a result: where to go for a deferred follow, if anywhere.
     pub fn follow_after(&self, pending: Vec<u8>) -> Option<Vec<u8>> {
         (pending != self.cwd && !self.busy).then_some(pending)
@@ -358,6 +371,16 @@ impl PanelState {
     /// The active session reported a new directory (OSC 7). A Windows report (`/C:\Users\me`,
     /// from cmd) marks the host and becomes the panel's `/C:/Users/me`.
     pub fn follow_directory(&mut self, path: &[u8], follow_enabled: bool) -> Follow {
+        // A host that listed a POSIX folder is no Windows host: the report comes from an ssh
+        // inside the session.
+        if is_windows_path(path)
+            && self.host().is_some()
+            && !self.is_windows()
+            && !self.cwd.is_empty()
+            && !is_windows_path(&self.cwd)
+        {
+            return Follow::Ignore;
+        }
         let windows_path;
         let path = if is_windows_path(path)
             && (self.host().is_some() || (self.is_local() && cfg!(windows)))
@@ -666,6 +689,25 @@ pub struct EditSession {
 }
 
 impl EditSession {
+    /// "name (host)" for a question: one line, whatever the server called the file.
+    pub fn shown(&self) -> String {
+        let base = self
+            .remote
+            .rsplit(|&b| b == b'/')
+            .next()
+            .unwrap_or_default();
+        let mut name: Vec<char> = display_name(base)
+            .chars()
+            .map(|c| if printable(c) { c } else { '\u{FFFD}' })
+            .collect();
+        if name.len() > 60 {
+            name.splice(40..name.len() - 19, ['…']);
+        }
+        let name: String = name.into_iter().collect();
+        let host = self.conn.get("host").map(value_str).unwrap_or_default();
+        format!("{name} ({host})")
+    }
+
     /// `fingerprint` is the one taken right after the download.
     pub fn new(
         local: PathBuf,
@@ -682,6 +724,10 @@ impl EditSession {
         }
     }
 
+    pub fn conn_mut(&mut self) -> &mut Value {
+        &mut self.conn
+    }
+
     pub fn local(&self) -> &Path {
         &self.local
     }
@@ -689,6 +735,11 @@ impl EditSession {
     /// A file-change event at `now_ms`: (re)start the debounce.
     pub fn changed(&mut self, now_ms: u64) {
         self.due = Some(now_ms + EDIT_DEBOUNCE_MS);
+    }
+
+    /// The user cancelled the upload of the last save: the next one goes even if it is equal.
+    pub fn upload_cancelled(&mut self) {
+        self.last = None;
     }
 
     /// The upload of the last save failed: forget its fingerprint and try again after a pause.

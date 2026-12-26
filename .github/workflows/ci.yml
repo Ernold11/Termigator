@@ -1,5 +1,5 @@
-# CI: Rust workspace (fmt, clippy, QML lint, offscreen tests, release install), cargo-deny, and the
-# core on Windows and macOS. GitHub Actions; Gitea Actions reads .github/workflows too when .gitea/workflows is absent.
+# CI: Rust workspace (fmt, clippy, QML lint, offscreen tests, release install), cargo-deny, a check of
+# these workflows, and the core on Windows and macOS. GitHub Actions; Gitea Actions reads .github/workflows too when .gitea/workflows is absent.
 name: CI
 
 on:
@@ -37,6 +37,8 @@ jobs:
             openssh socat sshpass busybox inetutils screen picocom openbsd-netcat zsh freerdp xorg-server-xvfb
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The toolchain the packages are built with (RUST_TOOLCHAIN in scripts/make-deb.sh): a newer
       # clippy must not turn CI red without a change here (Dependabot does not bump it).
@@ -63,7 +65,10 @@ jobs:
       # Ratchet: errors fail, warnings may not exceed scripts/qmllint.baseline (see the script);
       # after Clippy: it needs the app's QML module from the cxx-qt build.
       - name: QML lint
-        run: scripts/qmllint.sh
+        run: |
+          # The checkout belongs to another user; without this git lists no files.
+          git config --global --add safe.directory "$PWD"
+          scripts/qmllint.sh
 
       - name: Tests (offscreen)
         run: cargo test --workspace --no-fail-fast
@@ -72,7 +77,10 @@ jobs:
       - name: Release install
         run: |
           git config --global --add safe.directory "$PWD"
-          export TERMIGATOR_HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) TERMIGATOR_TARGET_DIR=$(mktemp -d)
+          TERMIGATOR_HOME=$(mktemp -d)
+          XDG_DATA_HOME=$(mktemp -d)
+          TERMIGATOR_TARGET_DIR=$(mktemp -d)
+          export TERMIGATOR_HOME XDG_DATA_HOME TERMIGATOR_TARGET_DIR
           ./install.sh
           test -x "$TERMIGATOR_HOME/app/termigator"
           test -f "$XDG_DATA_HOME/applications/termigator.desktop"
@@ -89,6 +97,8 @@ jobs:
             qt6-base qt6-declarative qt6-wayland kirigami kirigami-addons qqc2-desktop-style breeze
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Terminal engine (libghostty-vt release files)
         run: |
@@ -110,9 +120,32 @@ jobs:
         run: pacman -Syu --noconfirm --needed nodejs git cargo-deny
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: cargo deny
         run: cargo deny check
+
+  # The workflows themselves: syntax and shell (actionlint), security (zizmor, .github/zizmor.yml).
+  workflows:
+    # Gitea Actions reads .github/workflows too; this belongs to GitHub only.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: System packages (actionlint, zizmor)
+        run: pacman -Syu --noconfirm --needed nodejs git actionlint shellcheck zizmor
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Named files: actionlint looks for the repository's root and git's owner check may refuse it.
+      - name: actionlint
+        run: actionlint .github/workflows/*.yml
+
+      - name: zizmor
+        run: zizmor --offline .github
 
   # The core (no Qt) on Windows: what the GUI build there depends on. The full Windows app needs
   # KDE Craft (scripts/make-windows-installer.ps1) and is built outside CI.
@@ -120,6 +153,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust toolchain (pinned, as in the rust job)
         shell: bash
@@ -140,6 +175,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust toolchain (pinned, as in the rust job)
         run: |

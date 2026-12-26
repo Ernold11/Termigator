@@ -95,9 +95,11 @@ Item {
     function closePane(sure) {
         const closing = area.paneViews[area.activePane].tabIds.map(area.tabById).filter(t => t);
         const live = closing.filter(t => t.embedded && t.live).length;
-        // One chord must not end running sessions unasked (window.confirm_close_tab).
-        if (live > 0 && !sure) {
-            const q = area.controller.closePaneQuestion(live);
+        // One chord must not end running sessions unasked (window.confirm_close_tab), nor drop
+        // what a tab of its own says it would lose (transfers, edits still watched).
+        if (!sure) {
+            const q = closing.filter(t => !(t.embedded && t.live)).map(t => t.closeQuestion ? t.closeQuestion() : "")
+                .concat(live > 0 ? area.controller.closePaneQuestion(live) : "").filter(s => s !== "").join("\n\n");
             if (q !== "") {
                 area.ask(q, qsTr("Close Pane"), () => closePane(true));
                 return;
@@ -178,21 +180,58 @@ Item {
             area.message(refusal);
             return null;
         }
+        const login = loginOf(tab, () => duplicateTab(tab));
+        if (!login)
+            return null;
         const l = area.tabLoc[tab.tabId];
-        return addTab(copyOf(tab), l.window !== undefined ? {
+        return addTab(Object.assign(copyOf(tab), login), l.window !== undefined ? {
             "window": l.window
         } : {
             "pane": l.pane
         });
     }
 
+    // What starts `tab`'s session again: {inner, extraEnv}, or {stop, locked}. A connection's
+    // password is read again from its entry (the tab does not keep it, TabSession.begin).
+    function readLogin(tab) {
+        if (tab.loginLost)
+            return {
+                "stop": qsTr("Start this operation again: its password was locked."),
+                "locked": false
+            };
+        if (!tab.conn)
+            return {
+                "inner": tab.inner,
+                "extraEnv": tab.extraEnv
+            };
+        const p = area.controller.tabLogin(JSON.stringify(tab.conn), area.screenSize(), area.paneSize());
+        return p.stop !== undefined ? p : {
+            "inner": p.inner || tab.inner,
+            "extraEnv": Object.keys(p.env).length > 0 ? p.env : null
+        };
+    }
+
+    // readLogin for the user's own command. null = not now: the reason was shown, or the master
+    // password is asked for first and `again` runs after it.
+    function loginOf(tab, again) {
+        const p = readLogin(tab);
+        if (p.stop === undefined)
+            return p;
+        if (p.locked && area.unlockVault)
+            area.unlockVault(() => {
+                if (area.tabList.indexOf(tab) >= 0)
+                    again();
+            });
+        else
+            area.message(p.stop);
+        return null;
+    }
+
     function copyOf(tab) {
         return {
             "title": tab.title || "Session",
-            "inner": tab.inner,
             "cwd": tab.cwd,
             "conn": tab.conn,
-            "extraEnv": tab.extraEnv,
             "content": tab.content,
             "zoom": tab.zoom
         };
@@ -216,15 +255,19 @@ Item {
         return reopen(tab, false);
     }
 
-    function restartTab(tab) {
-        return tab && area.tabList.indexOf(tab) >= 0 ? reopen(tab, true) : null;
+    // `login`: readLogin's answer when the caller has it (TabSession.replace).
+    function restartTab(tab, login) {
+        return tab && area.tabList.indexOf(tab) >= 0 ? reopen(tab, true, login) : null;
     }
 
-    function reopen(tab, keepPane) {
+    function reopen(tab, keepPane, known) {
         if (tab.inner.trim() === "")
             return null;
+        const login = known || loginOf(tab, () => reopen(tab, keepPane));
+        if (!login)
+            return null;
         const l = area.tabLoc[tab.tabId];
-        const props = copyOf(tab);
+        const props = Object.assign(copyOf(tab), login);
         finishClose(tab, keepPane);
         const fresh = addTab(props, l.window !== undefined ? {
             "window": l.window

@@ -4,6 +4,8 @@
 //! A regex `$` may also match before a final `\n`; that never matters here, because
 //! plain scalars cannot end with a line break and multi-line strings are never
 //! written plain.
+//!
+//! PyYAML is MIT, © Ingy döt Net and Kirill Simonov: `LICENSES/third-party/PyYAML-MIT.txt`.
 
 use super::Value;
 

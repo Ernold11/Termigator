@@ -247,6 +247,19 @@ fn session() -> EditSession {
     )
 }
 
+/// A server names the file: one line, no direction overrides, not too wide.
+#[test]
+fn an_edited_file_is_shown_on_one_short_line() {
+    let shown = |remote: &str| {
+        EditSession::new(PathBuf::from("/c/f"), conn("a"), remote.into(), None).shown()
+    };
+    assert_eq!(shown("/srv/a\nb<b>.txt"), "a\u{FFFD}b<b>.txt (a)");
+    assert!(!shown("/srv/x\u{202E}y").contains('\u{202E}'));
+    let long = shown(&format!("/srv/{}.conf", "x".repeat(200)));
+    assert!(long.contains('…') && long.ends_with(".conf (a)"), "{long}");
+    assert_eq!(long.chars().count(), 60 + " (a)".len());
+}
+
 #[test]
 fn edit_changes_within_debounce_make_one_upload() {
     let mut s = session();
@@ -312,6 +325,29 @@ fn failed_edit_upload_is_retried_with_the_same_content() {
         s.poll(1000 + 5000, fp).is_some(),
         "same content is sent again"
     );
+}
+
+#[test]
+fn a_posix_host_ignores_a_windows_folder_report_once_listed() {
+    // An ssh to a Windows machine typed inside the session reports cmd's folder.
+    for follow in [true, false] {
+        let mut p = listed("a", "/srv", vec![]);
+        assert_eq!(
+            p.follow_directory(b"/C:\\Users\\me", follow),
+            Follow::Ignore
+        );
+        assert!(!p.is_windows());
+        assert!(p.conn().and_then(|c| c.get("remote_os")).is_none());
+        assert_eq!(
+            p.follow_directory(b"/home/me", true),
+            Follow::Navigate(b"/home/me".to_vec())
+        );
+    }
+    // Before the first listing the report still says what the host is.
+    let mut p = PanelState::new();
+    p.set_target(Some(&conn("a")), b"");
+    p.follow_directory(b"/C:\\Users\\me", true);
+    assert!(p.is_windows());
 }
 
 #[test]

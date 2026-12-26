@@ -32,6 +32,7 @@ pub(super) fn effect_json(e: &Effect) -> J {
         Effect::RetryPlain { inner, log } => {
             json!({"k": "retry_plain", "inner": inner, "log": log})
         }
+        Effect::AskUnlock => json!({"k": "ask_unlock"}),
         Effect::CloseTab => json!({"k": "close"}),
         Effect::SaveOutput => json!({"k": "save"}),
         Effect::AlertWindow => json!({"k": "alert"}),

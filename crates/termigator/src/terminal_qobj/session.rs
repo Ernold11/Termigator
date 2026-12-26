@@ -169,6 +169,15 @@ impl qobject::TerminalCore {
         self.dispatch(Event::RestartRequested, false);
     }
 
+    pub(super) fn start_refused(self: Pin<&mut Self>, reason: &QString, locked: bool) {
+        let reason = &reason.to_string();
+        self.dispatch(Event::StartRefused { reason, locked }, false);
+    }
+
+    pub(super) fn unlocked(self: Pin<&mut Self>) {
+        self.dispatch(Event::Unlocked, false);
+    }
+
     pub(super) fn tab_seen(self: Pin<&mut Self>) {
         self.dispatch(Event::TabSeen, false);
     }

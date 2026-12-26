@@ -80,6 +80,10 @@ PrefWindow {
         const want = Math.ceil(tallest + chrome);
         if (height < want)
             height = Math.min(want, Math.max(screenRoom, minimumHeight));
+        // It grew downwards: move it up, or the buttons end below the screen (Wayland ignores this).
+        const bottom = Screen.virtualY + Screen.desktopAvailableHeight;
+        if (Screen.desktopAvailableHeight > 0 && y + height > bottom)
+            y = Math.max(Screen.virtualY, bottom - height);
         screenTooSmall = height < want;
     }
     // The screen is lower than the shown page: it scrolls (smoke).
@@ -93,6 +97,10 @@ PrefWindow {
         // minimum height that put the buttons below a 1080p screen. A little less than the pages
         // need, as it never shrinks.
         height = Math.max(height, Math.min(Kirigami.Units.gridUnit * 46, screenRoom));
+        // Qt centres a window on its parent only below 8/9 of the screen's height; Windows puts a
+        // taller one (the kept size) in the screen's corner.
+        if (Qt.platform.os === "windows" && Screen.desktopAvailableHeight > 0)
+            height = Math.min(height, Math.floor(Screen.desktopAvailableHeight * 8 / 9) - 1);
         show();
         raise();
         requestActivate();

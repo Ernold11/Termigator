@@ -156,13 +156,12 @@ pub(crate) fn build(
 }
 
 /// The process environment plus `SSHPASS` for a revealed entry; the error is the status text.
-/// `creds` is the owned snapshot of the stored credentials (taken on the GUI thread).
 pub(crate) fn command_env(
+    cfg: &Value,
     conn: &Value,
-    creds: &[Value],
     host_label: &str,
 ) -> Result<BTreeMap<OsString, OsString>, String> {
-    let revealed = reveal_conn(conn, creds).map_err(|e| format!("{host_label}: {e}"))?;
+    let revealed = reveal_conn(cfg, conn).map_err(|e| format!("{host_label}: {e}"))?;
     let pw = ssh_password_env(&revealed).map_err(|e| format!("{host_label}: {e}"))?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     env.extend(pw.into_iter().map(|(k, v)| {

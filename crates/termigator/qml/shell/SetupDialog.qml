@@ -87,7 +87,9 @@ PrefWindow {
         required property QQC2.CheckBox box
 
         Layout.fillWidth: true
-        leftPadding: box.contentItem.x + ((box.contentItem as Text)?.leftPadding ?? 0)
+        // org.kde.breeze lays the text out itself (labelRect), other styles pad it.
+        readonly property var content: box.contentItem
+        leftPadding: content.x + (content.labelRect?.x ?? content.leftPadding ?? 0)
         font: Kirigami.Theme.smallFont
         color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
     }
@@ -344,7 +346,8 @@ PrefWindow {
             }
             QQC2.Label {
                 Layout.fillWidth: true
-                readonly property bool otherStyle: prefs.runningStyle() !== "org.kde.desktop"
+                // KDE's two styles follow the palette live.
+                readonly property bool otherStyle: !["org.kde.desktop", "org.kde.breeze"].includes(prefs.runningStyle())
                 // Its line stays reserved where it can show, so the window keeps its height.
                 visible: otherStyle || Qt.platform.os !== "windows"
                 opacity: dlg.draft.ui_theme !== dlg.startTheme && (otherStyle || dlg.draft.ui_theme === "auto") ? 1 : 0

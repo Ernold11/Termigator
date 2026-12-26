@@ -17,7 +17,7 @@ use termigator_core::remote::listing::Argv;
 use crate::app::gates::Released;
 use crate::gate_start::{Begun, begin_gated, settle};
 
-use super::helpers::{build, classify_ssh, command_env, credentials, qs};
+use super::helpers::{build, classify_ssh, command_env, qs};
 use super::qobject;
 
 /// The application is closing: no new shell starts (U3).
@@ -196,13 +196,12 @@ impl qobject::FilesCore {
         self.as_mut().abandon_gated_user_shell();
         self.as_mut().rust_mut().as_user_gen = round;
         self.as_mut().as_user_show("starting", json!({}));
-        // The launch section and the credentials as owned snapshots: the borrows end before
-        // the shell is spawned (a `Shell` must never carry one into its thread).
-        let creds = self.with_state(|app| credentials(&app.cfg).to_vec());
+        // The launch section as an owned snapshot: the borrow ends before the shell is spawned (a `Shell` must never carry one into its thread).
         let launch = self.launch_section();
+        let label = self.host_label();
         // U3: the argv and the env first (as always), then the attempt is begun and the
         // gate decides — a start may wait for the terminal's login.
-        let env = match command_env(&conn, &creds, &self.host_label()) {
+        let env = match self.with_state(|app| command_env(&app.cfg, &conn, &label)) {
             Ok(env) => env,
             Err(text) => {
                 self.as_user_show("failed", json!({"error": text}));

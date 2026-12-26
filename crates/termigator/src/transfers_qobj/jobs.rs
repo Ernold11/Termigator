@@ -28,7 +28,7 @@ use termigator_core::remote::transfers::{
     Applied, CLOSING_TEXT, CancelStep, JobState, RelayPlan, TransferJob, close_question, job_json,
     resumed, retried, title_text, ungated_argv,
 };
-use termigator_core::vault;
+use termigator_core::vault::{self, Secret};
 
 use crate::app::gates::Released;
 use crate::files_qobj::{classify_ssh, report_exit, spawn_attempt};
@@ -37,7 +37,10 @@ use crate::inject::borrow_handle;
 
 use super::TransfersCoreRust;
 use super::qobject;
-use super::queue::{Meta, NON_UTF8_MSG, ResumeBuild, gate_argv, transfer_env};
+use super::queue::{
+    LOCKED_TEXT, Meta, NON_UTF8_MSG, ResumeBuild, forget_ended, forget_job, gate_argv, login_again,
+    transfer_env,
+};
 
 fn qs(s: &str) -> QString {
     QString::from(s)
@@ -119,6 +122,22 @@ impl qobject::TransfersCore {
         if let Some(text) = self.json_of(id) {
             self.as_mut().job_finished(qs(&text));
         }
+        let TransfersCoreRust { queue, meta, .. } = &mut *self.as_mut().rust_mut();
+        if let (Some(job), Some(meta)) = (queue.get_mut(id), meta.get_mut(&id))
+            && meta.forget_at_end
+        {
+            forget_job(job, meta);
+        }
+    }
+
+    pub(crate) fn password_typed(mut self: Pin<&mut Self>, machine: String, password: Secret) {
+        self.as_mut().rust_mut().typed.insert(machine, password);
+    }
+
+    pub(super) fn forget_passwords(mut self: Pin<&mut Self>) {
+        let TransfersCoreRust { queue, meta, .. } = &mut *self.as_mut().rust_mut();
+        forget_ended(queue, meta);
+        self.as_mut().rust_mut().typed.clear();
     }
 
     fn json_of(&self, id: u64) -> Option<String> {
@@ -186,6 +205,9 @@ impl qobject::TransfersCore {
         }
         let meta = Meta {
             conn: Value::Null,
+            conn_b: None,
+            password_gone: [false; 2],
+            forget_at_end: false,
             recursive: false,
             purpose: String::new(),
             resume: false,
@@ -216,6 +238,9 @@ impl qobject::TransfersCore {
         };
         let meta = Meta {
             conn: Value::Null,
+            conn_b: None,
+            password_gone: [false; 2],
+            forget_at_end: false,
             recursive: false,
             purpose: String::new(),
             resume: false,
@@ -569,12 +594,12 @@ impl qobject::TransfersCore {
         self.pump();
     }
 
-    pub(super) fn resume(mut self: Pin<&mut Self>, id: i32) {
+    pub(super) fn resume(self: Pin<&mut Self>, id: i32) -> QString {
         let Some((old, meta)) = self
             .interrupted(id)
             .filter(|(j, _)| termigator_core::remote::transfers::resumable(j))
         else {
-            return;
+            return QString::default();
         };
         // The queue builds the new job; the adapter keeps what it remembers
         // about the start (a resume rebuilds the sftp command in the worker).
@@ -583,19 +608,39 @@ impl qobject::TransfersCore {
             resume: true,
             ..meta
         };
-        self.as_mut().add_job(job, meta);
-        self.remove(id);
+        self.run_again(id, job, meta)
     }
 
-    pub(super) fn retry(mut self: Pin<&mut Self>, id: i32) {
+    /// Queues `job` in place of the ended `id`: "" when done, "locked" when the master password is
+    /// needed first, else why not (the ended job stays).
+    fn run_again(
+        mut self: Pin<&mut Self>,
+        id: i32,
+        mut job: TransferJob,
+        mut meta: Meta,
+    ) -> QString {
+        let key = vault::session_key();
+        match self
+            .with_state(|app| login_again(&app.cfg, &self.typed, &mut job, &meta, key.as_ref()))
+        {
+            Ok(()) => {}
+            Err(e) if e == LOCKED_TEXT => return qs("locked"),
+            Err(e) => return qs(&e),
+        }
+        meta.forget_at_end = false;
+        self.as_mut().add_job(job, meta);
+        self.remove(id);
+        QString::default()
+    }
+
+    pub(super) fn retry(self: Pin<&mut Self>, id: i32) -> QString {
         let Some((old, meta)) = self
             .interrupted(id)
             .filter(|(j, _)| !termigator_core::remote::transfers::resumable(j))
         else {
-            return;
+            return QString::default();
         };
-        self.as_mut().add_job(retried(&old), meta);
-        self.remove(id);
+        self.run_again(id, retried(&old), meta)
     }
 
     /// A failed or cancelled job with what it was started with.

@@ -2,22 +2,22 @@
 //! the queue lookup by name, [`queue_scp`], the vault unlock of the connection and the gate
 //! identity / environment of a transfer. The queue model itself is core's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use termigator_core::config::doc::Value;
-use termigator_core::config::model::section;
-use termigator_core::credentials::reveal_with_credential;
+use termigator_core::config::model::{section, truthy};
+use termigator_core::credentials::{reveal_current, reveal_with_credential};
 use termigator_core::platform;
 use termigator_core::proc::transfer::ResumePlan;
 use termigator_core::proto::scp::{ScpTransfer, relay_upload_argv, scp_argv};
 use termigator_core::proto::ssh::{self, ssh_password_env};
 use termigator_core::remote::host_move::{self, MoveSource};
-use termigator_core::remote::listing::{RemoteOps, display_name};
+use termigator_core::remote::listing::{RemoteOps, display_name, machine_key, with_typed_password};
 use termigator_core::remote::relay;
 use termigator_core::remote::transfers::{
-    RelayPlan, TransferJob, host_target, local_target, written_path,
+    RelayPlan, TransferJob, TransferQueue, host_target, local_target, written_path,
 };
 use termigator_core::vault::{self, Revealed, Secret};
 
@@ -30,6 +30,12 @@ pub struct Meta {
     /// The stored entry the job runs against (credential applied, password as stored): resume
     /// rebuilds the command from it.
     pub conn: Value,
+    /// The target host of a host-to-host transfer, like `conn`.
+    pub conn_b: Option<Value>,
+    /// The plain-text passwords of `conn` and `conn_b` that [`forget_job`] removed.
+    pub password_gone: [bool; 2],
+    /// The saved passwords were locked while it was not over: [`forget_job`] when it ends.
+    pub forget_at_end: bool,
     pub recursive: bool,
     /// Who wants to hear about the end: "" nobody, `edit:<n>` the Files object's working copy.
     pub purpose: String,
@@ -79,16 +85,25 @@ pub const LOCKED_TEXT: &str =
 
 /// The entry with its credential applied and its password decrypted (the vault's session key).
 /// `Err` is the text to show: [`LOCKED_TEXT`] while the vault is locked, else why it failed.
-pub fn reveal_conn(conn: &Value, creds: &[Value]) -> Result<Revealed<'static>, String> {
-    reveal_with_key(conn, creds, vault::session_key().as_ref())
+/// A password typed for this session stays; a saved one is the entry's as it is now.
+pub fn reveal_conn(cfg: &Value, conn: &Value) -> Result<Revealed<'static>, String> {
+    reveal_with_key(cfg, conn, vault::session_key().as_ref())
 }
 
 pub(super) fn reveal_with_key(
+    cfg: &Value,
     conn: &Value,
-    creds: &[Value],
     key: Option<&Secret>,
 ) -> Result<Revealed<'static>, String> {
-    reveal_with_credential(conn, creds, key).map_err(|e| match key {
+    let typed = conn
+        .get("password")
+        .is_some_and(|p| truthy(p) && !vault::is_sealed(p));
+    let revealed = if typed {
+        reveal_with_credential(conn, credentials(cfg), key)
+    } else {
+        reveal_current(cfg, conn, key)
+    };
+    revealed.map_err(|e| match key {
         None => LOCKED_TEXT.to_owned(),
         Some(_) => format!("Cannot decrypt the saved password: {e}"),
     })
@@ -102,7 +117,7 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
     // builder or reentrant `queue_scp` happens while it is held. Without a registered queue
     // there is nothing to hand the job to (nor to read the config from): the same failure
     // `enqueue` would report.
-    let (launch, creds) = {
+    let (launch, revealed) = {
         let state = borrow_handle(app);
         if !state.transfer_queues.contains_key(r.queue) {
             return Err(QueueError::Status(
@@ -111,11 +126,10 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
         }
         (
             section(&state.cfg, "launch").clone(),
-            credentials(&state.cfg).to_vec(),
+            reveal_conn(&state.cfg, r.conn),
         )
     };
-    let revealed = reveal_conn(r.conn, &creds)
-        .map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
+    let revealed = revealed.map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
     let (Some(local), Ok(remote)) = (r.local.to_str(), std::str::from_utf8(&r.remote)) else {
         return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
     };
@@ -188,6 +202,9 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
     }];
     let meta = Meta {
         conn: r.conn.clone(),
+        conn_b: None,
+        password_gone: [false; 2],
+        forget_at_end: false,
         recursive: r.recursive,
         purpose: r.purpose,
         resume: false,
@@ -199,6 +216,60 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
         Err(QueueError::Status(
             "The transfer queue is not available.".to_owned(),
         ))
+    }
+}
+
+/// What Retry says after a lock when the password was typed into Files.
+pub const TYPED_GONE_TEXT: &str = "Enter the password for this host in Files, then retry.";
+
+/// Gives `job`, a copy of an ended one, its login again: the ended one's may be out of date (a
+/// new master password) or forgotten ([`forget_job`]). `typed`: the passwords typed into Files
+/// since the last lock, by machine; one of these replaces a forgotten one before the saved one does.
+pub(super) fn login_again(
+    cfg: &Value,
+    typed: &HashMap<String, Secret>,
+    job: &mut TransferJob,
+    meta: &Meta,
+    key: Option<&Secret>,
+) -> Result<(), String> {
+    if job.on_computer.is_some() {
+        return Ok(());
+    }
+    let env = |conn: &Value, gone: bool| {
+        let again = typed.get(&machine_key(conn)).filter(|_| gone);
+        let conn = &match again {
+            Some(pw) => with_typed_password(conn, &String::from_utf8_lossy(pw.expose())),
+            None => conn.clone(),
+        };
+        let revealed = reveal_with_key(cfg, conn, key)?;
+        if gone && !revealed.get("password").is_some_and(truthy) {
+            return Err(TYPED_GONE_TEXT.to_owned());
+        }
+        ssh_password_env(&revealed).map_err(|e| e.to_string())
+    };
+    job.env = env(&meta.conn, meta.password_gone[0])?;
+    if let (Some(relay), Some(conn)) = (&mut job.relay, &meta.conn_b) {
+        relay.upload.env = env(conn, meta.password_gone[1])?;
+    }
+    Ok(())
+}
+
+/// The saved passwords are locked: ended jobs keep none, the others lose theirs when they end.
+pub(super) fn forget_ended(queue: &mut TransferQueue, metas: &mut HashMap<u64, Meta>) {
+    for (id, meta) in metas {
+        match queue.get_mut(*id) {
+            Some(job) if job.state.finished() => forget_job(job, meta),
+            _ => meta.forget_at_end = true,
+        }
+    }
+}
+
+/// An ended job without its passwords ([`login_again`] reads them again).
+pub(super) fn forget_job(job: &mut TransferJob, meta: &mut Meta) {
+    job.forget_env();
+    meta.password_gone[0] |= vault::forget_plain_password(&mut meta.conn);
+    if let Some(conn) = &mut meta.conn_b {
+        meta.password_gone[1] |= vault::forget_plain_password(conn);
     }
 }
 
@@ -223,7 +294,7 @@ pub struct RelayRequest<'a> {
 /// Builds the two legs of one relay item through the same scp path as [`queue_scp`] and hands
 /// the download (with the upload and its folder in [`RelayPlan`]) to the queue as ONE job.
 pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), QueueError> {
-    let (launch, creds) = {
+    let (launch, revealed_a, revealed_b) = {
         let state = borrow_handle(app);
         if !state.transfer_queues.contains_key(r.queue) {
             return Err(QueueError::Status(
@@ -232,7 +303,8 @@ pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), Queu
         }
         (
             section(&state.cfg, "launch").clone(),
-            credentials(&state.cfg).to_vec(),
+            reveal_conn(&state.cfg, r.conn_a),
+            reveal_conn(&state.cfg, r.conn_b),
         )
     };
     if !termigator_core::remote::commander::valid_name(&r.name) {
@@ -249,10 +321,8 @@ pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), Queu
             "Files as another user cannot move files, only copy them.".to_owned(),
         ));
     }
-    let revealed_a = reveal_conn(r.conn_a, &creds)
-        .map_err(|e| QueueError::Status(format!("{}: {e}", r.label_a)))?;
-    let revealed_b = reveal_conn(r.conn_b, &creds)
-        .map_err(|e| QueueError::Status(format!("{}: {e}", r.label_b)))?;
+    let revealed_a = revealed_a.map_err(|e| QueueError::Status(format!("{}: {e}", r.label_a)))?;
+    let revealed_b = revealed_b.map_err(|e| QueueError::Status(format!("{}: {e}", r.label_b)))?;
     let dir = relay::new_relay_dir(&relay::relay_base());
     let local = dir.join(termigator_core::platform::os_str_from_bytes(&r.name));
     let (Some(local_str), Ok(source), Ok(folder)) = (
@@ -346,6 +416,9 @@ pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), Queu
     download.writes = vec![host_target(r.conn_b, &[r.target_folder, r.name].concat())];
     let meta = Meta {
         conn: r.conn_a.clone(),
+        conn_b: Some(r.conn_b.clone()),
+        password_gone: [false; 2],
+        forget_at_end: false,
         recursive: r.is_dir,
         purpose: String::new(),
         resume: false,

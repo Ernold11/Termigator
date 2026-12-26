@@ -81,6 +81,7 @@ QQC2.Popup {
     y: Math.round(parent.height / 6)
     width: Math.min(parent.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 30)
     modal: true
+    dim: false // org.kde.breeze would darken the whole window
     focus: true
     closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
 

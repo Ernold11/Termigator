@@ -1,17 +1,22 @@
 # Builds the Windows installer (Inno Setup) on a Windows machine with KDE Craft:
 #   1. cargo build --release with Craft's Qt 6 / KF6 (QMAKE from Craft, ghostty-vt prebuilt),
-#   2. stages <Out>\stage: bin\termigator.exe, Qt via windeployqt, Kirigami / qqc2-desktop-style
-#      QML and KF6 plugins from Craft, every Craft DLL the binaries load (dumpbin), the VC++ runtime
-#      (app-local), share\ (Breeze colour schemes and fonts, see scripts/windows-share.sh),
-#   3. collects the sources of everything from Craft in the stage (and of the Linux data in share\)
-#      -> <Out>\termigator-<version>-windows-sources.tar, to publish next to the installer (LGPL),
-#   4. compiles packaging\windows\termigator.iss -> <Out>\termigator-<version>-setup.exe.
+#   2. builds KDE's Qt Quick style org.kde.breeze (scripts\build-breeze-style.ps1) -> <Out>\breeze-style,
+#   3. stages <Out>\stage: bin\termigator.exe, Qt via windeployqt, Kirigami / qqc2-desktop-style /
+#      guiaddons QML and KF6 plugins from Craft, the built style, every Craft DLL the binaries load
+#      (dumpbin), the VC++ runtime (app-local), share\ (Breeze colour schemes and fonts, see
+#      scripts/windows-share.sh; licences). The GPL Breeze widget style must not be in it,
+#   4. collects the sources of everything from Craft and of the style in the stage (and of the Linux
+#      data in share\) -> <Out>\termigator-<version>-windows-sources.tar, to publish next to the
+#      installer (LGPL),
+#   5. compiles packaging\windows\termigator.iss -> <Out>\termigator-<version>-setup.exe.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\make-windows-installer.ps1 -Share C:\dev\share
 #
 # Needs: Rust (MSVC target), MSVC Build Tools (dumpbin, VC redist), KDE Craft with
-# kde/frameworks/tier1/kirigami and kde/frameworks/tier3/qqc2-desktop-style, Inno Setup 6, Python 3
-# (scripts/third-party-licenses.py) and network access (craft --fetch, the share\ sources).
+# kde/frameworks/tier1/kirigami, kde/frameworks/tier3/qqc2-desktop-style, extra-cmake-modules and
+# kguiaddons, git, CMake and Ninja (scripts\build-breeze-style.ps1), Inno Setup 6, Python 3
+# (scripts/third-party-licenses.py) and network access (craft --fetch, the style's and the share\
+# sources).
 param(
     [string]$Craft = "C:\CraftRoot",
     # Folder with color-schemes\Breeze{Light,Dark}.colors, fonts\*.ttf and icons\breeze-dark.rcc
@@ -66,6 +71,12 @@ if (-not $SkipBuild) {
 $exe = Join-Path $TargetDir "release\termigator.exe"
 Need $exe "release build"
 
+# ---- the Qt Quick Breeze style
+$breeze = Join-Path $Out "breeze-style"
+& "$PSScriptRoot\build-breeze-style.ps1" -Craft $Craft -Out $breeze
+$breezeSrc = Get-ChildItem (Join-Path $breeze "src") -Directory | Select-Object -First 1
+$breezeVersion = $breezeSrc.Name -replace '^qqc2-breeze-style-', ''
+
 # ---- stage
 $stage = Join-Path $Out "stage"
 $bin = Join-Path $stage "bin"
@@ -77,13 +88,16 @@ Copy-Item $exe $bin
 & "$Craft\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime `
     --qmldir crates\termigator\qml --qmlimport "$Craft\qml" --dir $bin (Join-Path $bin "termigator.exe")
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+# A Craft that also has the Breeze widget style (GPL, not to be shipped next to Microsoft's DLLs).
+if (Test-Path "$bin\styles\breeze*") { Remove-Item -Force "$bin\styles\breeze*" }
 
 # The offscreen platform for `termigator.exe --warm-up`, which the installer runs once (see the .iss).
 Copy-Item "$Craft\plugins\platforms\qoffscreen.dll" (Join-Path $bin "platforms") -Force
 
-# The QtQuick Controls style (org.kde.desktop) is chosen at run time, not imported: windeployqt does
-# not see it. Take that style, what it imports (sonnet: text field menus) and the Kirigami platform
-# plugins; not the whole org\kde tree: kde/plasma/breeze brings KIO, KCMUtils and more into Craft.
+# The QtQuick Controls style (org.kde.breeze, built above; org.kde.desktop) is chosen at run time, not
+# imported: windeployqt does not see it. Take org.kde.desktop (HeaderCell.qml uses its private
+# module), what it imports (sonnet: text field menus) and the Kirigami platform plugins;
+# not the whole org\kde tree: a Craft with kde/plasma/breeze has KIO, KCMUtils and more in it.
 foreach ($m in "kirigami", "desktop", "qqc2desktopstyle", "sonnet") {
     $dst = Join-Path $bin "qml\org\kde\$m"
     New-Item -ItemType Directory -Force $dst | Out-Null
@@ -92,6 +106,18 @@ foreach ($m in "kirigami", "desktop", "qqc2desktopstyle", "sonnet") {
 $dst = Join-Path $bin "kf6\kirigami"
 New-Item -ItemType Directory -Force $dst | Out-Null
 Copy-Item -Recurse -Force "$Craft\plugins\kf6\kirigami\*" $dst
+
+# The built style, its Kirigami platform plugin and guiaddons, which it imports (the app does not
+# start without).
+$dst = Join-Path $bin "qml\org\kde\breeze"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item -Recurse -Force "$breeze\inst\lib\qml\org\kde\breeze\*" $dst
+$dst = Join-Path $bin "kf6\kirigami\platform"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item -Force "$breeze\inst\lib\plugins\kf6\kirigami\platform\org.kde.breeze.dll" $dst
+$dst = Join-Path $bin "qml\org\kde\guiaddons"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item -Recurse -Force "$Craft\qml\org\kde\guiaddons\*" $dst
 
 # Every DLL from Craft that the staged binaries load, recursively (KF6, ICU, zlib, ...). DLLs not in
 # Craft's bin are Windows' own.
@@ -145,7 +171,8 @@ $sources = Join-Path $Out "sources"
 if (Test-Path $sources) { Remove-Item -Recurse -Force $sources }
 $env:SOURCES_ARCHIVE = $sourcesTar
 & $python.Source -I scripts\third-party-licenses.py craft-sources $stage $sources --craft $Craft `
-    --share-sources (Join-Path $Share "upstream-sources.txt")
+    --share-sources (Join-Path $Share "upstream-sources.txt") `
+    --own-build qqc2-breeze-style $breezeVersion (Join-Path $breeze "inst") (Join-Path $breeze "src-archive")
 if ($LASTEXITCODE -ne 0) { throw "collecting the sources failed" }
 tar -cf (Join-Path $Out $sourcesTar) -C $Out sources
 if ($LASTEXITCODE -ne 0) { throw "tar of the sources failed" }
@@ -154,11 +181,29 @@ if ($LASTEXITCODE -ne 0) { throw "tar of the sources failed" }
 Copy-Item -Recurse -Force $Share (Join-Path $stage "share")
 # Where the sources are, next to the licences in the installed app.
 Copy-Item (Join-Path $sources "SOURCES.txt") (Join-Path $stage "share\licenses\packages\SOURCES.txt")
+# The built style's licences (the rest of share\licenses comes from scripts/windows-share.sh). Every
+# file of it may be used under LGPL-3.0; the GPL texts belong to alternatives not chosen here.
+$licenses = (Resolve-Path (Join-Path $stage "share\licenses")).Path
+New-Item -ItemType Directory -Force "$licenses\packages\qqc2-breeze-style" | Out-Null
+Copy-Item -Force "$($breezeSrc.FullName)\LICENSES\*" "$licenses\packages\qqc2-breeze-style" -Exclude "GPL-*", "*-GPL.txt"
+[IO.File]::AppendAllText("$licenses\packages\PACKAGES.txt",
+    "`nqqc2-breeze-style`t$breezeVersion`tLGPL-3.0-only`thttps://invent.kde.org/plasma/qqc2-breeze-style (modified by Termigator)`n")
+$msRuntime = Join-Path $repo "packaging\windows\MICROSOFT-RUNTIME.txt"
+Copy-Item -Force $msRuntime $licenses
+
+$gpl = Get-ChildItem $stage -Recurse | Where-Object {
+    $_.Name -like "breeze6*.dll" -or ($_.Name -like "breeze*" -and (Split-Path -Leaf (Split-Path -Parent $_.FullName)) -eq "styles")
+}
+if ($gpl) { throw "the GPL Breeze widget style is in the stage:`n$($gpl.FullName -join "`n")" }
 
 # ---- installer
 $outFull = (Resolve-Path $Out).Path
 $stageFull = (Resolve-Path $stage).Path
-& $iscc "/DAppVersion=$version" "/DStage=$stageFull" "/DOutDir=$outFull" packaging\windows\termigator.iss
+# The wizard's licence page: Termigator's licence and the terms of Microsoft's runtime.
+$license = Join-Path $outFull "installer-license.txt"
+$text = [IO.File]::ReadAllText((Join-Path $repo "LICENSE")).TrimEnd() + "`n`n" + [IO.File]::ReadAllText($msRuntime)
+[IO.File]::WriteAllText($license, ($text -replace "`r?`n", "`r`n"), (New-Object Text.UTF8Encoding $true))
+& $iscc "/DAppVersion=$version" "/DStage=$stageFull" "/DOutDir=$outFull" "/DLicense=$license" packaging\windows\termigator.iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 $setup = Join-Path $outFull "termigator-$version-setup.exe"
 "installer: $setup ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"

@@ -115,7 +115,7 @@ pub fn route(from: &Side, to: &Side, op: Op, items: &[Item]) -> Result<Route, St
     };
     for item in items {
         let ok = if strict_names {
-            valid_name(&item.name)
+            valid_name(&item.name) && !(windows_names && windows_unsafe(&item.name))
         } else {
             valid_remote_name(&item.name, windows_names)
         };
@@ -297,16 +297,21 @@ pub fn copy_as(side: &Side, item: &Item, new_name: &[u8]) -> Result<CopyAs, Stri
     }
 }
 
-/// A name safe for a path written on this computer: no empty, placeholder, `/`, `\`, `:`,
-/// control bytes, or a trailing dot or space, on every system.
+/// A name safe for a path written on this computer: no empty, placeholder, `/`, `\` or control
+/// bytes; on Windows also nothing [`windows_unsafe`].
 pub fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name != b"."
         && name != b".."
         && !name
             .iter()
-            .any(|b| matches!(*b, b'/' | b'\\' | b':' | 0..=0x1f | 0x7f))
-        && !matches!(name.last(), Some(b'.' | b' '))
+            .any(|b| matches!(*b, b'/' | b'\\' | 0..=0x1f | 0x7f))
+        && !(cfg!(windows) && windows_unsafe(name))
+}
+
+/// A stream separator, or an ending Windows silently drops.
+fn windows_unsafe(name: &[u8]) -> bool {
+    name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))
 }
 
 /// The previous rule, kept for a local listing uploaded to a host and for same-host copies.

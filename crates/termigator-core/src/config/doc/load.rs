@@ -1,6 +1,8 @@
 //! PyYAML `safe_load` over libyaml's event parser: a Composer (one document, anchors and
 //! aliases) and a Constructor mirroring PyYAML's `SafeConstructor` (YAML 1.1 types, merge keys,
 //! dict semantics).
+//!
+//! PyYAML is MIT, © Ingy döt Net and Kirill Simonov: `LICENSES/third-party/PyYAML-MIT.txt`.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

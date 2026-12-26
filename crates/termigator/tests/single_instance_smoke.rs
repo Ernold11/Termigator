@@ -47,14 +47,11 @@ fn second_start(
         }
         if started.elapsed() > Duration::from_secs(60) {
             let _ = child.kill();
-            panic!(
-                "second start did not quit: {}",
-                fs::read_to_string(&log_path).unwrap_or_default()
-            );
+            panic!("second start did not quit: {}", common::read_log(&log_path));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let log = fs::read_to_string(&log_path).unwrap_or_default();
+    let log = common::read_log(&log_path);
     // A start that ran its own window must not hide a JavaScript error either; a handover quits
     // before any QML, so its log is empty.
     let errors = common::qml_errors(&log);

@@ -839,3 +839,99 @@ fn a_failed_folder_tracking_start_retries_with_the_plain_line() {
             .any(|e| matches!(e, Effect::RetryPlain { .. }))
     );
 }
+
+// ---- the saved passwords are locked --------------------------------------------------------
+
+fn refuse(s: &mut Session, locked: bool) -> Vec<Effect> {
+    let reason = "The vault is locked.";
+    s.handle(secs(20), Event::StartRefused { reason, locked })
+}
+
+fn overlay(effects: &[Effect]) -> Option<&str> {
+    effects.iter().find_map(|e| match e {
+        Effect::ShowStoppedOverlay { text } => text.lines().next(),
+        _ => None,
+    })
+}
+
+/// Auto-reconnect while locked: the tab waits without a question, and the unlock goes on with
+/// the same attempt and log.
+#[test]
+fn a_reconnect_due_while_locked_waits_and_keeps_its_attempt() {
+    let mut s = spawned(SessionSpec {
+        auto_reconnect: true,
+        reconnect_attempt: 2,
+        log_path: Some("/log".into()),
+        ..spec()
+    });
+    exit(&mut s, secs(1), false);
+    let due = Effect::Reconnect {
+        attempt: 3,
+        log: Some("/log".into()),
+    };
+    assert_eq!(s.handle(secs(19), Event::Tick), vec![due.clone()]);
+
+    let effects = refuse(&mut s, true);
+    assert_eq!(overlay(&effects), Some(LOCKED_HEADLINE));
+    assert_eq!(
+        titles(&effects),
+        ["box"],
+        "the countdown stays in the title"
+    );
+    assert!(!effects.contains(&Effect::AskUnlock));
+    assert!(!s.is_gone());
+    assert_eq!(s.next_deadline(), None);
+
+    assert_eq!(
+        s.handle(secs(90), Event::Unlocked),
+        vec![Effect::HideStoppedOverlay, due]
+    );
+    assert!(s.handle(secs(91), Event::Unlocked).is_empty(), "twice");
+}
+
+/// R while locked asks; a Cancel (no event) leaves the tab waiting with its keys working.
+#[test]
+fn r_while_locked_asks_and_the_tab_survives_a_cancel() {
+    let mut s = spawned(SessionSpec {
+        log_path: Some("/log".into()),
+        ..spec()
+    });
+    exit(&mut s, secs(1), false);
+    let restart = Effect::Restart {
+        log: Some("/log".into()),
+    };
+    assert!(key(&mut s, StopKey::R).contains(&restart));
+    let effects = refuse(&mut s, true);
+    assert_eq!(overlay(&effects), Some(LOCKED_HEADLINE));
+    assert!(effects.contains(&Effect::AskUnlock));
+
+    assert_eq!(key(&mut s, StopKey::R), vec![Effect::AskUnlock]);
+    assert_eq!(key(&mut s, StopKey::S), vec![Effect::SaveOutput]);
+    let mut closed = s.clone();
+    assert!(key(&mut closed, StopKey::Enter).contains(&Effect::CloseTab));
+    assert!(s.handle(secs(90), Event::Unlocked).contains(&restart));
+}
+
+/// Any other reason is shown in the tab; R tries again.
+#[test]
+fn a_refused_start_goes_back_to_the_overlay() {
+    let mut s = spawned(spec());
+    exit(&mut s, secs(1), false);
+    key(&mut s, StopKey::R);
+    assert_eq!(
+        overlay(&refuse(&mut s, false)),
+        Some("The vault is locked.")
+    );
+    assert!(s.handle(secs(30), Event::Unlocked).is_empty());
+    assert!(key(&mut s, StopKey::R).contains(&Effect::Restart { log: None }));
+}
+
+/// The replacement closes the old tab; nothing brings it back.
+#[test]
+fn a_replaced_tab_ignores_a_late_refusal() {
+    let mut s = spawned(spec());
+    exit(&mut s, secs(1), false);
+    key(&mut s, StopKey::R);
+    s.handle(secs(2), Event::UserClosed);
+    assert!(refuse(&mut s, true).is_empty() && s.is_gone());
+}

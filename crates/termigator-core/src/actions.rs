@@ -698,6 +698,14 @@ pub const ACTIONS: &[Action] = &[
         &[],
     )
     .tip("Encrypt saved passwords with a master password"),
+    act(
+        "tools.lock_passwords",
+        "Tools",
+        "&Lock saved passwords",
+        "object-locked|document-encrypt",
+        &[],
+    )
+    .tip("Ask for the master password again before a saved password is used"),
     // ---- Settings
     act(
         "settings.configure",

@@ -114,11 +114,16 @@ pub mod qobject {
 
         /// Context menu "Resume" of an interrupted download (sftp `reget`).
         #[qinvokable]
-        fn resume(self: Pin<&mut TransfersCore>, id: i32);
+        fn resume(self: Pin<&mut TransfersCore>, id: i32) -> QString;
 
         /// Context menu "Retry" of a failed or cancelled upload.
         #[qinvokable]
-        fn retry(self: Pin<&mut TransfersCore>, id: i32);
+        fn retry(self: Pin<&mut TransfersCore>, id: i32) -> QString;
+
+        /// The saved passwords were locked: ended jobs keep none. (`resume` / `retry` read it
+        /// again: "" = queued, "locked" = the master password first, else why not.)
+        #[qinvokable]
+        fn forget_passwords(self: Pin<&mut TransfersCore>);
 
         /// Context menu "Remove from list" (finished jobs only).
         #[qinvokable]
@@ -159,6 +164,9 @@ pub struct TransfersCoreRust {
     busy: bool,
     queue: TransferQueue,
     meta: HashMap<u64, Meta>,
+    /// Passwords typed into this queue's Files panels since the last lock, by
+    /// `machine_key` (memory only): Retry after a lock ([`login_again`]).
+    typed: HashMap<String, termigator_core::vault::Secret>,
     handles: HashMap<u64, TransferHandle>,
     /// Starts parked at the gate (Stage 2.1d-c, T7), by job id: the attempt
     /// waits for the terminal's login; `gate_released` starts the job when the
@@ -180,6 +188,7 @@ impl Default for TransfersCoreRust {
             busy: false,
             queue: TransferQueue::new(DEFAULT_PARALLEL),
             meta: HashMap::new(),
+            typed: HashMap::new(),
             handles: HashMap::new(),
             gated: HashMap::new(),
             deps: Injected::default(),

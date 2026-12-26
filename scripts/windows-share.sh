@@ -56,7 +56,12 @@ install -Dm644 -t "$lic/termigator" "$repo/LICENSE"
 # The macOS bundle has a few more libraries from Craft than the Windows installer.
 extra=()
 ((macos)) && extra=(glib2 libffi sqlite libxml2 kauth fftw kconfigwidgets knotifications)
-python3 -I "$repo/scripts/third-party-licenses.py" system "$lic/packages" --packages "${extra[@]}" \
+# Windows carries only Breeze's colour schemes, not its GPL widget style (macOS does).
+# Of gettext it has only libintl, of xz only liblzma; the GPL parts of both are programs (gettext-runtime/COPYING,
+# xz COPYING). Not checked for macOS.
+only=()
+((macos)) || only=(--license breeze=LGPL-2.0-or-later --license gettext=LGPL-2.1-or-later --license xz=0BSD)
+python3 -I "$repo/scripts/third-party-licenses.py" system "$lic/packages" "${only[@]}" --packages "${extra[@]}" \
     qt6-base qt6-declarative qt6-svg kirigami qqc2-desktop-style karchive kcolorscheme kconfig kcoreaddons \
     kguiaddons ki18n kiconthemes kwidgetsaddons kwindowsystem sonnet breeze breeze-icons noto-fonts ttf-hack \
     icu freetype2 harfbuzz brotli bzip2 gettext libjpeg-turbo openssl xz libpng pcre2 zlib zstd libb2

@@ -29,6 +29,23 @@ Item {
     property int retried: 0
     property int cancelled: 0
     property var commands: []
+    property string lateUnlock: ""
+    property string resealed: ""
+    property var waiting: []
+
+    Connections {
+        target: check.backend
+
+        function onUnlockFinished(token, json) {
+            if (token === -7)
+                check.lateUnlock = JSON.parse(json).error;
+        }
+
+        function onMasterFinished(token, json) {
+            if (token === -8)
+                check.resealed = JSON.parse(json).ok ? "ok" : json;
+        }
+    }
 
     function fail(reason) {
         failed = true;
@@ -55,6 +72,11 @@ Item {
                 return hit;
         }
         return null;
+    }
+
+    // What would log `tab` in again now.
+    function login(tab) {
+        return area.controller.tabLogin(JSON.stringify(tab.conn), "", "");
     }
 
     function press(window, key, modifiers, text) {
@@ -92,6 +114,10 @@ Item {
         return p;
     }
 
+    function headline(tab) {
+        return tab.session.overlayText.split("\n")[0];
+    }
+
     function connectionJson(i) {
         return panel.hosts.entryJson("connection", i);
     }
@@ -115,6 +141,7 @@ Item {
                 expect(shell.shellActions.actions[id].enabled, id + " not handled");
             expect(status().text === "⚠ 2 saved password(s) stored in plain text in session.yaml and config.yaml.", "status " + status().text);
             expect(!backend.needsUnlock(), "locked without a vault");
+            expect(!shell.shellActions.actions["tools.lock_passwords"].enabled, "nothing to lock without a vault");
             shell.shellActions.actions["tools.master_password"].trigger();
         },
         // Set master password: the two entries must match (real keys).
@@ -148,6 +175,7 @@ Item {
             expect(m.status.text === "✔ Master password is set — 2 saved password(s) encrypted.", "status " + m.status.text);
             expect(!m.setButton.enabled && m.changeButton.enabled && m.removeButton.enabled, "buttons after set");
             expect(!backend.needsUnlock(), "locked right after Set");
+            expect(shell.shellActions.actions["tools.lock_passwords"].enabled && m.lockButton.enabled, "Lock is off after Set");
             expect(backend.isSealed(JSON.parse(backend.credentialsJson())[0].password), "credential not sealed");
             m.changeButton.click();
         },
@@ -183,7 +211,7 @@ Item {
                 return false;
             expect(m.status.text === "✔ Master password is set — 2 saved password(s) encrypted.", "status after change " + m.status.text);
             m.close();
-            backend.forgetKey();
+            backend.lock();
             expect(backend.needsUnlock(), "not locked after forgetting the key");
             shell.unlockVault(() => ++check.retried, () => ++check.cancelled);
         },
@@ -221,8 +249,18 @@ Item {
             if (retried !== 1)
                 return false;
             expect(!backend.needsUnlock() && cancelled === 3, "unlock hook");
+            expect(backend.unlocked && !backend.locked, "lock state after the unlock");
+            // Locked while the right master is still being checked: it stays locked.
+            backend.startUnlock(-7, "m2");
+            backend.lock();
+            expect(backend.locked && !backend.unlocked, "lock state after the lock");
+        },
+        () => {
+            if (lateUnlock === "")
+                return false;
+            expect(lateUnlock.indexOf("locked meanwhile") > 0 && backend.needsUnlock(), "a late unlock undid the lock: " + lateUnlock);
             // A connection with a sealed password asks through PanesArea, then opens its tab.
-            backend.forgetKey();
+            backend.lock();
             shell.openConnection(connectionJson(0));
         },
         () => {
@@ -239,13 +277,66 @@ Item {
                 return false;
             expect(!area.messageBox.visible, "warning after unlock: " + area.messageBox.text);
             // The tab hands the password to ssh through the askpass helper (a new host key is asked in the tab).
-            expect(area.tabList[0].extraEnv !== null && !!area.tabList[0].extraEnv.SSH_ASKPASS && !area.tabList[0].extraEnv.SSHPASS, "no askpass helper in the tab's environment");
+            expect(area.tabList[0].extraEnv === null, "the tab keeps its login after the start");
+            const l = login(area.tabList[0]);
+            expect(!!l.env.SSH_ASKPASS && !l.env.SSHPASS, "no askpass helper in the tab's environment");
             shell.openConnection(connectionJson(0)); // unlocked: no question
         },
         () => {
             expect(area.tabList.length === 2 && nextPrompt() === false, "second tab asked again");
+            // The passwords are sealed again under a new key: the open tabs must still log in.
+            backend.startChange(-8, "m2");
+        },
+        () => {
+            if (resealed === "")
+                return false;
+            const old = area.tabList[1];
+            const fresh = area.reconnectTab(old, true);
+            expect(resealed === "ok" && !!fresh && area.tabList.indexOf(old) < 0, "reconnect after a new master: " + resealed);
+            expect(!area.messageBox.visible && !!login(fresh).env.SSH_ASKPASS, "the reconnected tab has no password: " + area.messageBox.text);
+            // Both sessions end (nothing listens there) while the passwords are locked; the second
+            // one reconnects by itself.
+            fresh.conn = Object.assign({
+                "auto_reconnect": true
+            }, fresh.conn);
+            const auto = area.reconnectTab(fresh, true);
+            waiting = [area.tabList.find(t => t !== auto), auto];
+            backend.lock();
+        },
+        () => {
+            if (waiting.some(t => t.session.overlayText === ""))
+                return false;
+            expect(headline(waiting[1]) === "Saved passwords are locked" && nextPrompt() === false, "auto-reconnect while locked: " + headline(waiting[1]));
+            expect(waiting[1].text === waiting[1].title, "title " + waiting[1].text);
+            // R asks; Cancel leaves the tab as it is.
+            waiting[0].session.core.overlayKey("r", false);
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            press(p, Qt.Key_Escape, Qt.NoModifier, "");
+        },
+        () => {
+            if (host.lastPrompt && host.lastPrompt.visible)
+                return false;
+            expect(headline(waiting[0]) === "Saved passwords are locked", "after Cancel: " + headline(waiting[0]));
+            expect(waiting.every(t => area.tabList.indexOf(t) >= 0), "a Cancel closed a tab");
+            waiting[0].session.core.overlayKey("r", false);
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m2");
+            enter(p);
+        },
+        () => {
+            if (backend.needsUnlock())
+                return false;
+            expect(area.tabList.length === 2 && waiting.every(t => area.tabList.indexOf(t) < 0), "a waiting tab did not start after the unlock");
             // Credentials, locked: a new typed password makes the save ask (sealNeeded).
-            backend.forgetKey();
+            backend.lock();
             shell.shellActions.actions["tools.credentials"].trigger();
         },
         () => {
@@ -309,7 +400,7 @@ Item {
             expect(late.user === "bob" && backend.isSealed(late.password), "new password not sealed");
             expect(backend.credentialUsage("prod") === 1, "references not followed the rename");
             // The same, answered with Cancel: the user is told, nothing plain reaches the disk.
-            backend.forgetKey();
+            backend.lock();
             shell.shellActions.actions["tools.credentials"].trigger();
         },
         () => {
@@ -449,10 +540,137 @@ Item {
             if (area.tabList.length !== 2)
                 return false;
             expect(area.tabList[0].title === "web" && area.tabList[1].title === "web", "restored tabs");
-            expect(area.tabList[1].extraEnv !== null && !!area.tabList[1].extraEnv.SSH_ASKPASS, "second tab without the password helper");
+            expect(!!login(area.tabList[1]).env.SSH_ASKPASS, "second tab without the password helper");
             expect(!backend.needsUnlock() && !area.messageBox.visible, "state after restore");
+            // A command with a password of its own (scp, ssh-copy-id) in a tab without an entry.
+            shell.openInner(Qt.platform.os === "windows" ? "cmd /d /c pause>nul" : "exec cat", "command", "embedded", JSON.stringify({
+                "TG_LOCK_CHECK": "1"
+            }));
+        },
+        // Lock: that tab goes on without its password, and its command cannot be started again.
+        () => {
+            const tab = area.tabList[2];
+            if (!tab.live)
+                return false;
+            expect(tab.extraEnv !== null, "the command got no environment");
+            const lock = shell.shellActions.actions["tools.lock_passwords"];
+            expect(lock.enabled, "Lock is off with an open vault");
+            // A password typed into Files comes along with "Open terminal here".
+            area.tabList[0].conn = Object.assign({}, area.tabList[0].conn, {
+                "password": "typed"
+            });
+            lock.trigger();
+            expect(backend.needsUnlock() && !lock.enabled, "Lock did not lock");
+            expect(tab.live && tab.extraEnv === null, "the open tab");
+            expect(area.tabList[0].conn.host !== undefined && area.tabList[0].conn.password === undefined, "a typed password stayed in its tab");
+            expect(backend.isSealed(area.tabList[1].conn.password), "a sealed one went");
+            expect(login(area.tabList[1]).locked, "a new login without the master password");
+            expect(area.duplicateTab(tab) === null && area.messageBox.visible && area.messageBox.text === "Start this operation again: its password was locked.", "Duplicate: " + area.messageBox.text);
+            area.messageBox.close();
+            area.closeTab(tab, false, true);
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m2");
+            enter(p);
+        },
+        // A lock while the new master password is being set: it is set, and stays locked.
+        () => {
+            if (backend.needsUnlock())
+                return false;
+            changed = null;
+            host.start(t => backend.startChange(t, "m3"), r => check.changed = r);
+            host.lockNow();
+            expect(host.lockWatch.watchSleep, "a sleep is missed while the master password is checked");
+        },
+        () => {
+            if (changed === null)
+                return false;
+            expect(changed.ok && backend.needsUnlock(), "a change in progress undid the lock: " + JSON.stringify(changed));
+            shell.controller.persist();
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m3");
+            enter(p);
+        },
+        // Before a sleep, unless it is turned off.
+        () => {
+            if (backend.needsUnlock())
+                return false;
+            host.lockOnSleep = false;
+            host.lockWatch.simulateSleep();
+            expect(!backend.needsUnlock(), "locked before a sleep in spite of the setting");
+            host.lockOnSleep = true;
+            host.lockWatch.simulateSleep();
+            expect(backend.needsUnlock(), "not locked before a sleep");
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m3");
+            enter(p);
+        },
+        // Without input for a while: not under a running transfer, right after it.
+        () => {
+            if (backend.needsUnlock())
+                return false;
+            const watch = host.lockWatch;
+            watch.simulateIdle();
+            expect(!watch.idleNow && !backend.needsUnlock(), "idle with the setting at Never");
+            host.lockIdleMinutes = 5;
+            shell.activeTransfers = 1;
+            watch.simulateIdle();
+        },
+        () => {
+            const watch = host.lockWatch;
+            expect(watch.idleNow && !backend.needsUnlock(), "locked under a running transfer");
+            press(shell, Qt.Key_Shift, Qt.NoModifier, "");
+            expect(!watch.idleNow, "still idle after a key press");
+            watch.simulateIdle();
+            shell.activeTransfers = 0;
+        },
+        () => {
+            expect(backend.needsUnlock(), "not locked once the transfer was over");
+            host.lockIdleMinutes = 0;
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m3");
+            enter(p);
+        },
+        () => {
+            if (backend.needsUnlock())
+                return false;
             shell.shellActions.actions["tools.master_password"].trigger();
         },
+        // The same button in the dialog.
+        () => {
+            const m = host.masterDialog;
+            expect(isLive(m) && m.lockButton.enabled, "no Lock in the dialog");
+            m.lockButton.click();
+            expect(backend.needsUnlock() && !m.lockButton.enabled && m.status.text === status().text, "Lock in the dialog");
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m3");
+            enter(p);
+        },
+        () => !backend.needsUnlock(),
         // Remove: Yes, the current master again, then plain text.
         () => {
             const m = host.masterDialog;
@@ -478,7 +696,7 @@ Item {
             if (!p)
                 return false;
             expect(p.prompt === "Enter the current master password.\n\nMaster password:", "remove prompt");
-            typeInto(p, p.field, "m2");
+            typeInto(p, p.field, "m3");
             enter(p);
         },
         () => {
@@ -497,7 +715,41 @@ Item {
         }
     ]
 
-    readonly property var steps: restoreRun ? secondRun : plainWhere !== "" ? plainRun : firstRun
+    // --u7-sleep: logind says that a sleep is coming (scripts/fake-login1.py). The passwords must be
+    // locked while the delay lock is still held.
+    readonly property var sleepRun: [
+        () => {
+            host.start(t => backend.startSet(t, "m1"), r => check.changed = r);
+        },
+        () => {
+            if (changed === null || !host.lockWatch.delaysSleep())
+                return false;
+            expect(backend.unlocked, "not unlocked after Set");
+            host.passwordsLocked.connect(() => check.changed = host.lockWatch.delaysSleep() && backend.needsUnlock() ? "in time" : "late");
+        },
+        () => {
+            if (typeof changed !== "string" || host.lockWatch.delaysSleep())
+                return false;
+            expect(changed === "in time", "the computer could sleep before the lock");
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m1");
+            enter(p);
+        },
+        // Awake and unlocked: the next sleep is delayed again.
+        () => {
+            if (!host.lockWatch.delaysSleep())
+                return false;
+            console.info("termigator vault smoke: sleep run done");
+            shell.requestQuit();
+        }
+    ]
+
+    readonly property var steps: Qt.application.arguments.includes("--u7-sleep") ? sleepRun : restoreRun ? secondRun : plainWhere !== "" ? plainRun : firstRun
 
     // ---- --u7-plain: the same steps for the SSH editor and for the Credentials dialog
 
@@ -506,6 +758,7 @@ Item {
     property var form: null
     property var before: null
     property int prompts: 0
+    property var changed: null
 
     function all(item, pred, out) {
         out = out || [];
@@ -670,7 +923,7 @@ Item {
             expect(!isLive(form) && stored().user === "user2" && opens("sealed1"), "password lost with the changed user");
             // Locked: the master password is asked; Cancel keeps the form and the stored token.
             before = JSON.stringify(stored());
-            backend.forgetKey();
+            backend.lock();
             openForm();
             edit(formField("password"), "x");
             edit(formField("password"), ""); // empty again: keep the saved one
@@ -708,7 +961,7 @@ Item {
                 return false;
             expect(stored().user === "user3" && opens("sealed1"), "password lost with the changed user (locked)");
             // Two autostart tunnels over an entry with a saved password: one question.
-            backend.forgetKey();
+            backend.lock();
             prompts = 0;
             shell.tools.autostart();
             expect(prompts === 1, prompts + " unlock dialogs for two tunnels");

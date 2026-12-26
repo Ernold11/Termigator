@@ -569,6 +569,10 @@ impl qobject::FilesCore {
         self.as_mut().apply(fx);
     }
 
+    pub(super) fn edit_names(&self) -> QString {
+        text_json(&json!(self.service.edit_names()))
+    }
+
     // ---- remembered settings
 
     pub(super) fn shown_columns(&self) -> QString {

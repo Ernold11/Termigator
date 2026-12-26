@@ -2,8 +2,11 @@
 //! duplicates.
 
 use super::*;
+use crate::config::model::proxy_jump;
 use crate::config::model::value_int;
+use crate::credentials::apply_credential;
 use crate::proto::rdp::RDP_DEFAULT_PORT;
+use crate::proto::ssh::normalize_proxy_jump_hops;
 use crate::proto::telnet::TELNET_DEFAULT_PORT;
 use crate::proto::vnc::VNC_DEFAULT_PORT;
 use crate::vault::is_sealed;
@@ -71,6 +74,43 @@ pub fn matching_connection(cfg: &Value, entry: &Value) -> Option<usize> {
         is_dict(c)
             && (casefold(&entry_label(c)) == label || (want.is_some() && entry_target(c) == want))
     })
+}
+
+/// The way to the target: one private address behind two jump hosts is two machines.
+fn entry_route(c: &Value) -> [String; 3] {
+    let hops = normalize_proxy_jump_hops(c).map_or_else(|_| proxy_jump(c), |hops| hops.join(","));
+    let stripped = |key| strip_space(&text(c, key)).to_owned();
+    [hops, stripped("ssh_gateway"), stripped("gateway")]
+}
+
+/// The saved connection a tab was opened from, as it is now: the same label, target **and** way
+/// there. Unlike [`matching_connection`] an edited host is no match, so a password saved for
+/// another server is never taken for the tab's. Of several, the one with the tab's credential.
+pub fn current_entry<'a>(cfg: &'a Value, tab: &Value) -> Option<&'a Value> {
+    let Some(Value::Seq(list)) = cfg.get("connections") else {
+        return None;
+    };
+    // The user may come from the credential, and the tab's copy may have it applied already.
+    let creds = match cfg.get("credentials") {
+        Some(Value::Seq(s)) => s.as_slice(),
+        _ => &[],
+    };
+    let target = |c: &Value| entry_target(&apply_credential(c, creds));
+    let label = entry_label(tab);
+    let want = target(tab)?;
+    let route = entry_route(tab);
+    let mut same = list
+        .iter()
+        .filter(|c| {
+            is_dict(c)
+                && entry_label(c) == label
+                && target(c).as_ref() == Some(&want)
+                && entry_route(c) == route
+        })
+        .peekable();
+    let first = same.peek().copied();
+    let credential = text(tab, "credential");
+    same.find(|c| text(c, "credential") == credential).or(first)
 }
 
 /// The stored entry with the tab's connection layered on: each key of `tab` (secrets dropped)
