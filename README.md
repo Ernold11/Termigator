@@ -79,6 +79,8 @@ Download the file for your system from the [latest release](https://github.com/E
 > **The AUR package [`termigator-bin`](https://aur.archlinux.org/packages/termigator-bin) is a community package. It is
 > NOT prepared, maintained or checked by the author of Termigator.** It repackages the release file; report problems
 > with the package to its AUR maintainer, and read its `PKGBUILD` before you install it.
+>
+> The author's own official package will be added to the AUR once the AUR reopens registration of new accounts.
 
 The Windows installer and the macOS image are not signed with a certificate those systems trust, so both warn before the
 first start. The [install guide](https://ernold11.github.io/Termigator/guide/install.html) has the commands, the checksum
