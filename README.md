@@ -26,6 +26,11 @@ Split terminals into panes and transfer files alongside your SSH sessions.
   <sub>Two SSH sessions and a local shell in split panes, with labels for production, staging and development hosts.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/images/demo.gif" width="900" alt="Animated demo: opening an SSH session from the host list, the Files panel following cd, a second tab, splitting the window by dragging a tab, and typing one command into two sessions with MultiExec"><br>
+  <sub>Connect, browse files, split the window and type into two sessions at once.</sub>
+</p>
+
 Termigator keeps your servers in a folder tree and opens them in tabs and split panes. It uses the OpenSSH you already
 have, so your keys, agent and `~/.ssh/config` keep working. It is written in Rust with Qt 6 and runs on Linux and
 Windows 11, with an experimental build for macOS.
