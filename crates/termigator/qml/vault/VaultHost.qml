@@ -23,6 +23,8 @@ Item {
     property string lastMessage: ""
     // The windows opened last (the smoke check follows them).
     property var lastPrompt: null
+    // The change-master confirmation is privileged: a lock invalidates it and its input.
+    property var rekeyPrompt: null
     property var masterDialog: null
     property var credentialsDialog: null
     property var sshKeys: null
@@ -37,11 +39,14 @@ Item {
     readonly property alias lockWatch: watcher
     // Not under a running transfer (Retry would need the password again) or while the master
     // password is being changed; the lock follows once that is over.
-    readonly property bool idleLock: watcher.idleNow && shell.activeTransfers === 0 && pending === 0 && !(lastPrompt?.visible ?? false)
+    readonly property bool idleLock: watcher.idleNow && shell.activeTransfers === 0 && pending === 0
 
     // Later: locking changes what the binding reads.
     onIdleLockChanged: if (idleLock)
-        Qt.callLater(lockNow)
+        Qt.callLater(() => {
+            if (idleLock)
+                lockNow();
+        })
     property var waiting: ({})
     property bool sealing: false
     // The callers waiting for the open unlock question: [{done, cancelled}].
@@ -53,6 +58,14 @@ Item {
 
     // Tools → Lock saved passwords, a sleep, no input for a while. Open sessions go on; the next use of a saved password asks.
     function lockNow() {
+        if (rekeyPrompt) {
+            const prompt = rekeyPrompt;
+            rekeyPrompt = null;
+            prompt.accepting = false;
+            prompt.field.clear();
+            prompt.repeat.clear();
+            prompt.reject();
+        }
         vaultBackend.lock();
         passwordsLocked();
     }

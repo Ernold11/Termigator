@@ -54,10 +54,19 @@ VaultDialog {
     function changeMaster() {
         host.backend.lock(); // always re-confirm the current master before re-keying
         host.ensureUnlocked(qsTr("Enter the current master password."), () => {
-            host.askPassword(qsTr("Change master password"), qsTr("New master password:"), true, dlg, master => {
+            let prompt;
+            prompt = host.askPassword(qsTr("Change master password"), qsTr("New master password:"), true, dlg, master => {
+                if (host.rekeyPrompt !== prompt)
+                    return;
+                host.rekeyPrompt = null;
                 busy = true;
                 refresh();
                 host.start(t => host.backend.startChange(t, master), finished);
+            });
+            host.rekeyPrompt = prompt;
+            prompt.rejected.connect(() => {
+                if (host.rekeyPrompt === prompt)
+                    host.rekeyPrompt = null;
             });
         }, stayLocked, dlg);
     }

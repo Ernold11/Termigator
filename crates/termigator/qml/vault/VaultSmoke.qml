@@ -31,6 +31,8 @@ Item {
     property var commands: []
     property string lateUnlock: ""
     property string resealed: ""
+    property bool rekeyPromptRejected: false
+    property bool rekeyInputCleared: false
     property var waiting: []
 
     Connections {
@@ -210,6 +212,51 @@ Item {
             if (m.done.text !== "Master password changed — 2 password(s) re-encrypted.")
                 return false;
             expect(m.status.text === "✔ Master password is set — 2 saved password(s) encrypted.", "status after change " + m.status.text);
+            m.changeButton.click();
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            expect(p.title === "Unlock saved passwords", "re-confirm prompt " + p.title);
+            typeInto(p, p.field, "m2");
+            enter(p);
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            expect(p.title === "Change master password", "second change prompt " + p.title);
+            typeInto(p, p.field, "stale-new-master");
+            typeInto(p, p.repeat, "stale-new-master");
+            rekeyPromptRejected = false;
+            rekeyInputCleared = false;
+            p.rejected.connect(() => {
+                rekeyInputCleared = p.field.text === "" && p.repeat.text === "";
+                rekeyPromptRejected = true;
+            });
+            host.lockIdleMinutes = 5;
+            host.lockWatch.simulateIdle();
+        },
+        () => {
+            if (backend.needsUnlock() === false)
+                return false;
+            expect(rekeyPromptRejected && rekeyInputCleared, "idle lock retained rekey prompt/input");
+            expect(host.rekeyPrompt === null, "idle lock retained rekey authorization");
+            host.lockIdleMinutes = 0;
+            shell.unlockVault(() => {}, () => {});
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            typeInto(p, p.field, "m2");
+            enter(p);
+        },
+        () => {
+            if (backend.needsUnlock())
+                return false;
+            const m = host.masterDialog;
             m.close();
             backend.lock();
             expect(backend.needsUnlock(), "not locked after forgetting the key");
