@@ -15,6 +15,9 @@ QtObject {
     property var extraEnv: null    // object of strings for the spawn, or null; never saved
     property bool loginLost: false // extraEnv was dropped when the saved passwords were locked
     property var conn: null        // the connection entry (as stored), or null for a plain command
+    // The SSH user the command was built for (credential applied), or null when unknown (a tab
+    // restored from a saved command); never saved, never a secret. Reconnect compares it.
+    property var sshUser: null
     property bool embedded: true   // an embedded terminal: counted, snapshotted, Duplicate/Reconnect
     property Component content: null // this tab's view instead of PanesArea.tabContent (the Files tab)
     property bool detectDistro: false // watch for the distro (SSH entries opened from the list)

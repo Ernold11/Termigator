@@ -413,6 +413,34 @@ pub struct TabLogin {
     pub password: Option<Secret>,
 }
 
+/// An SSH tab keeps the command it was built with, so its user is the one in `conn` (a copy of the
+/// entry from when the tab opened). When a named credential now gives the entry another user, the
+/// password it would release belongs to that user, not to the one the command logs in as: refuse,
+/// before anything is decrypted, and leave the open tab as it is. A tab whose copy has no user
+/// while the credential now has one cannot be proven the same either, so it is refused too.
+///
+/// `origin`: the user the command was built with, as [`ssh_user_of`] gave it when the tab opened or
+/// was restored; `None` (a tab that never got it) falls back to the copy's own `user`.
+fn refuse_changed_ssh_user(cfg: &Value, conn: &Value, origin: Option<&str>) -> Result<(), Stop> {
+    let entry = termigator_core::hosttree::current_entry(cfg, conn).unwrap_or(conn);
+    if !conn.get("credential").is_some_and(truthy) && !entry.get("credential").is_some_and(truthy) {
+        return Ok(());
+    }
+    let new = ssh_user_of(cfg, entry);
+    let old = origin.map_or_else(|| text(conn, "user"), str::to_owned);
+    if old.trim() == new.trim() {
+        return Ok(());
+    }
+    Err(Stop {
+        text: format!(
+            "The login of this connection changed while the tab was open (the saved credential \
+             now uses another user).\nOpen a new connection to {} instead of reconnecting.",
+            entry_label(conn)
+        ),
+        locked: false,
+    })
+}
+
 /// The login of a tab whose connection is `conn`. The password is the saved entry's as it is now
 /// (`conn` may hold one sealed with an older master password); everything else is the tab's own,
 /// because its command was built from it. RDP and VNC get a new command with it: the address of
@@ -423,8 +451,42 @@ pub fn tab_login(
     key: Option<&Secret>,
     sizes: StartSizes,
 ) -> Result<TabLogin, Stop> {
-    let revealed = reveal_current(cfg, conn, key).map_err(|e| cannot_open(cfg, key, &e))?;
+    tab_login_as(cfg, conn, None, key, sizes)
+}
+
+/// The user an SSH command for `entry` logs in as: its own, or its named credential's, exactly as
+/// `build_conn_command` resolves it now. `None` for any other protocol.
+pub fn ssh_user_of_entry(cfg: &Value, entry: &Value) -> Option<String> {
+    (connection_protocol(entry) == PROTOCOL_SSH && entry.get("command").is_none())
+        .then(|| ssh_user_of(cfg, entry))
+}
+
+fn ssh_user_of(cfg: &Value, entry: &Value) -> String {
+    let applied = termigator_core::credentials::apply_credential(entry, seq(cfg, "credentials"));
+    text(&applied, "user")
+}
+
+/// `json` (a plan) with `sshUser`, the user its command was built for, when there is one.
+pub(super) fn with_ssh_user(mut json: J, user: Option<String>) -> J {
+    if let (Some(user), Some(map)) = (user, json.as_object_mut()) {
+        map.insert("sshUser".to_owned(), J::String(user));
+    }
+    json
+}
+
+/// [`tab_login`] for a tab that knows the user its command was built with (`origin`).
+pub fn tab_login_as(
+    cfg: &Value,
+    conn: &Value,
+    origin: Option<&str>,
+    key: Option<&Secret>,
+    sizes: StartSizes,
+) -> Result<TabLogin, Stop> {
     let proto = connection_protocol(conn);
+    if proto == PROTOCOL_SSH {
+        refuse_changed_ssh_user(cfg, conn, origin)?;
+    }
+    let revealed = reveal_current(cfg, conn, key).map_err(|e| cannot_open(cfg, key, &e))?;
     if proto == PROTOCOL_SSH {
         let mut env = secret_pairs(ssh_session_env(conn));
         env.extend(terminal_password_env(&revealed)?);

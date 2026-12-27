@@ -205,6 +205,17 @@ pub mod qobject {
             pane: &QString,
         ) -> QVariant;
 
+        /// [`tab_login`] for a tab that knows the SSH user its command was built for (`sshUser`
+        /// of `connection_plan` / `reopen_plan`).
+        #[qinvokable]
+        fn tab_login_as(
+            self: &PanesController,
+            conn_json: &QString,
+            ssh_user: &QString,
+            screen: &QString,
+            pane: &QString,
+        ) -> QVariant;
+
         /// `_quick_connect` ([`super::quick_plan`]): `{entry}`, `{error}` or `{inner, title,
         /// mode, conn}`; an entry or a session puts the target first in `quick_history` (not
         /// saved yet).
@@ -501,7 +512,11 @@ impl qobject::PanesController {
             if recent {
                 touch_recent(&mut app.cfg, &entry);
             }
-            plan_json(&plan, recent)
+            // The user the command was just built for (same entry, same borrow of the config).
+            let user = matches!(&plan, Plan::Open { conn: true, .. })
+                .then(|| ssh_user_of_entry(&app.cfg, &entry))
+                .flatten();
+            with_ssh_user(plan_json(&plan, recent), user)
         });
         crate::qml_variant::from_json(&out)
     }
@@ -527,10 +542,15 @@ impl qobject::PanesController {
             .as_ref()
             .is_some_and(|e| self.with_state(|app| reopen_locked(&app.cfg, e, key.as_ref())));
         let out = entry
-            .and_then(|e| self.with_state(|app| reopen_plan(&app.cfg, &e, key.as_ref())))
+            .and_then(|e| {
+                self.with_state(|app| {
+                    let plan = reopen_plan(&app.cfg, &e, key.as_ref())?;
+                    Some((plan, ssh_user_of_entry(&app.cfg, &e)))
+                })
+            })
             .map_or_else(
                 || json!({}),
-                |(inner, env)| reopen_json(&inner, &env, locked),
+                |((inner, env), user)| with_ssh_user(reopen_json(&inner, &env, locked), user),
             );
         crate::qml_variant::from_json(&out)
     }
@@ -542,6 +562,24 @@ impl qobject::PanesController {
         let login = self.with_state(|app| {
             let sizes = StartSizes::of(&screen, &pane);
             tab_login(&app.cfg, &conn, key.as_ref(), sizes)
+        });
+        crate::qml_variant::from_json(&tab_login_json(&login))
+    }
+
+    fn tab_login_as(
+        &self,
+        conn_json: &QString,
+        ssh_user: &QString,
+        screen: &QString,
+        pane: &QString,
+    ) -> QVariant {
+        let key = vault::session_key();
+        let (screen, pane) = (screen.to_string(), pane.to_string());
+        let origin = ssh_user.to_string();
+        let conn = parse_entry("tab_login_as", conn_json).unwrap_or(Value::Null);
+        let login = self.with_state(|app| {
+            let sizes = StartSizes::of(&screen, &pane);
+            tab_login_as(&app.cfg, &conn, Some(&origin), key.as_ref(), sizes)
         });
         crate::qml_variant::from_json(&tab_login_json(&login))
     }

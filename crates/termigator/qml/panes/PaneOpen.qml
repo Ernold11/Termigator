@@ -81,7 +81,8 @@ Item {
             area.message(p.notice);
         openTab(p.inner, p.title, p.mode, p.env, p.error, {
             "conn": p.conn ? JSON.parse(entryJson) : null,
-            "detectDistro": p.distro
+            "detectDistro": p.distro,
+            "sshUser": p.sshUser !== undefined ? p.sshUser : null
         });
     }
 

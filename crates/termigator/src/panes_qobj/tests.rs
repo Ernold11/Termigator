@@ -559,11 +559,12 @@ fn restore_variants() -> (J, J) {
 
 /// The keys `PanesController::reopen_plan` (panes_qobj.rs) hands QML (`{}` when it drops a tab).
 fn reopen_keys() -> BTreeSet<String> {
-    crate::qml_contract::object_keys(&reopen_json(
+    let json = reopen_json(
         "ssh u@h",
         &[("A".to_owned(), Secret::new(b"b".to_vec()))],
         true,
-    ))
+    );
+    crate::qml_contract::object_keys(&with_ssh_user(json, Some("u".to_owned())))
 }
 
 /// The keys `PanesController::local_shell` (panes_qobj.rs) hands QML.
@@ -617,7 +618,10 @@ fn qml_plan_consumers_read_only_produced_fields() {
     // The shapes `plan_json` hands QML.
     let files = object_keys(&plan_json(&Plan::Files, false));
     let stop = object_keys(&plan_json(&stop_plan(), false));
-    let open = object_keys(&plan_json(&open_plan(), false));
+    let open = object_keys(&with_ssh_user(
+        plan_json(&open_plan(), false),
+        Some("u".to_owned()),
+    ));
     let rdp_json = plan_json(&rdp_plan(), false);
     let rdp = object_keys(&rdp_json);
 
@@ -917,6 +921,105 @@ fn tab_login_of_a_gateway_rdp_follows_the_edited_gateway() {
     };
     assert_eq!(value("TERMIGATOR_RDP_PW").as_deref(), Some("rpw"));
     assert_eq!(value("SSHPASS").as_deref(), Some("gpw"));
+}
+
+fn with_credential(connections: Vec<Value>, cred_yaml: &str) -> Value {
+    let mut c = config(connections);
+    set(&mut c, "credentials", Value::Seq(vec![entry(cred_yaml)]));
+    c
+}
+
+/// The credential's user changed while the tab was open: its command still logs in as the old
+/// user, so the new user's password must not be released to it.
+#[test]
+fn tab_login_refuses_when_the_credential_user_changed() {
+    let key = vault_key("m");
+    let tab = entry("{label: web, host: h, user: old, credential: c1}");
+    let c = with_credential(
+        vec![entry("{label: web, host: h, user: new, credential: c1}")],
+        "{name: c1, user: new, password: plain-new}",
+    );
+    let stop = login(&c, &tab, Some(&key)).expect_err("another user");
+    assert!(
+        !stop.locked && stop.text.contains("Open a new connection"),
+        "{}",
+        stop.text
+    );
+}
+
+/// A saved copy with no user (an older tab) cannot be proven the same as a credential with one.
+#[test]
+fn tab_login_refuses_a_credential_tab_whose_user_is_unknown() {
+    let tab = entry("{label: web, host: h, credential: c1}");
+    let c = with_credential(
+        vec![entry("{label: web, host: h, credential: c1}")],
+        "{name: c1, user: new, password: pw}",
+    );
+    assert!(login(&c, &tab, None).is_err());
+}
+
+/// Same user, rotated password: still logs in with the new password.
+#[test]
+fn tab_login_follows_a_rotated_credential_password() {
+    let tab = entry("{label: web, host: h, user: u, credential: c1}");
+    let c = with_credential(
+        vec![entry("{label: web, host: h, user: u, credential: c1}")],
+        "{name: c1, user: u, password: rotated}",
+    );
+    let l = login(&c, &tab, None).expect("same user");
+    assert_eq!(answer(&l, "u@h's password: ").as_deref(), Some("rotated\n"));
+}
+
+/// A raw entry whose `user` copy is stale: the command is built for the credential's user, and
+/// that is the user a tab opened or restored from it must remember, not `conn.user`.
+#[test]
+fn ssh_user_of_the_plan_is_the_credentials_not_the_stale_raw_user() {
+    const RAW: &str = "{label: web, host: h, user: stale, credential: c1}";
+    let c = with_credential(vec![entry(RAW)], "{name: c1, user: cur, password: pw}");
+    let raw = entry(RAW);
+    assert_eq!(ssh_user_of_entry(&c, &raw).as_deref(), Some("cur"));
+    let (inner, _) = reopen_plan(&c, &raw, None).expect("restored command");
+    assert!(
+        inner.contains("cur@h") && !inner.contains("stale@"),
+        "{inner}"
+    );
+    let open = connection_plan(&c, &raw, None, None, StartSizes::default());
+    assert!(
+        matches!(&open, Plan::Open { inner, .. } if inner.contains("cur@h")),
+        "{open:?}"
+    );
+    // Other protocols and favorites have none.
+    assert_eq!(
+        ssh_user_of_entry(&c, &entry("{host: h, protocol: vnc}")),
+        None
+    );
+    assert_eq!(
+        ssh_user_of_entry(&c, &entry("{label: f, command: ls}")),
+        None
+    );
+}
+
+/// With the remembered user the stale raw copy does not matter: same effective user logs in (even
+/// with a rotated password), another one is refused before anything is revealed.
+#[test]
+fn tab_login_compares_the_remembered_user_not_the_raw_copy() {
+    let tab = entry("{label: web, host: h, user: stale, credential: c1}");
+    let same = with_credential(
+        vec![tab.clone()],
+        "{name: c1, user: cur, password: rotated}",
+    );
+    let l = tab_login_as(&same, &tab, Some("cur"), None, StartSizes::default())
+        .expect("same effective user");
+    assert_eq!(
+        answer(&l, "cur@h's password: ").as_deref(),
+        Some("rotated\n")
+    );
+    let moved = with_credential(vec![tab.clone()], "{name: c1, user: other, password: pw}");
+    assert!(tab_login_as(&moved, &tab, Some("cur"), None, StartSizes::default()).is_err());
+    // A raw copy that merely looks like the new user is no proof of the old one.
+    let looks = entry("{label: web, host: h, user: other, credential: c1}");
+    let moved = with_credential(vec![looks.clone()], "{name: c1, user: other, password: pw}");
+    assert!(tab_login_as(&moved, &looks, Some("cur"), None, StartSizes::default()).is_err());
 }
 
 #[test]

@@ -422,6 +422,7 @@ FocusScope {
                     "title": r.title,
                     "inner": p.inner,
                     "conn": r.entry,
+                    "sshUser": p.sshUser !== undefined ? p.sshUser : null,
                     "extraEnv": Object.keys(p.env).length > 0 ? p.env : null
                 };
             }

@@ -204,7 +204,7 @@ Item {
                 "inner": tab.inner,
                 "extraEnv": tab.extraEnv
             };
-        const p = area.controller.tabLogin(JSON.stringify(tab.conn), area.screenSize(), area.paneSize());
+        const p = typeof tab.sshUser === "string" ? area.controller.tabLoginAs(JSON.stringify(tab.conn), tab.sshUser, area.screenSize(), area.paneSize()) : area.controller.tabLogin(JSON.stringify(tab.conn), area.screenSize(), area.paneSize());
         return p.stop !== undefined ? p : {
             "inner": p.inner || tab.inner,
             "extraEnv": Object.keys(p.env).length > 0 ? p.env : null
@@ -232,6 +232,7 @@ Item {
             "title": tab.title || "Session",
             "cwd": tab.cwd,
             "conn": tab.conn,
+            "sshUser": tab.sshUser,
             "content": tab.content,
             "zoom": tab.zoom
         };
