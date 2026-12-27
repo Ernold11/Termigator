@@ -146,8 +146,9 @@ QVariantList Probe::inkSpans(QQuickPaintedItem *item, qreal y, qreal refX) const
         return spans;
     const QRgb background = image.pixel(ref, row);
     int start = -1;
-    for (int x = 0; x <= image.width(); ++x) {
-        const bool ink = x < image.width() && image.pixel(x, row) != background;
+    const int width = qFloor(item->width() * dpr); // the last column may be only partly painted
+    for (int x = 0; x <= width; ++x) {
+        const bool ink = x < width && image.pixel(x, row) != background;
         if (ink && start < 0) {
             start = x;
         } else if (!ink && start >= 0) {
