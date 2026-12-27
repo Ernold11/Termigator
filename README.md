@@ -75,6 +75,11 @@ Download the file for your system from the [latest release](https://github.com/E
 | Windows 11 (x64) | `termigator-<version>-setup.exe` |
 | macOS 13+ (Apple Silicon, experimental) | `Termigator-<version>-macos-arm64.dmg` |
 
+> [!IMPORTANT]
+> **The AUR package [`termigator-bin`](https://aur.archlinux.org/packages/termigator-bin) is a community package. It is
+> NOT prepared, maintained or checked by the author of Termigator.** It repackages the release file; report problems
+> with the package to its AUR maintainer, and read its `PKGBUILD` before you install it.
+
 The Windows installer and the macOS image are not signed with a certificate those systems trust, so both warn before the
 first start. The [install guide](https://ernold11.github.io/Termigator/guide/install.html) has the commands, the checksum
 check and the programs needed for RDP, VNC and serial lines.
