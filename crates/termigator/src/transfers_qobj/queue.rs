@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use termigator_core::config::doc::Value;
 use termigator_core::config::model::{section, truthy};
-use termigator_core::credentials::{reveal_current, reveal_with_credential};
+use termigator_core::credentials::{apply_credential, reveal_current, reveal_with_credential};
 use termigator_core::platform;
 use termigator_core::proc::transfer::ResumePlan;
 use termigator_core::proto::scp::{ScpTransfer, relay_upload_argv, scp_argv};
@@ -83,9 +83,13 @@ pub struct ScpRequest<'a> {
 pub const LOCKED_TEXT: &str =
     "The saved password is locked. Enter the master password to continue.";
 
+/// What an open Files panel or a job says once its credential names another user.
+pub const CHANGED_USER_TEXT: &str = "The saved credential now uses another user. Open the host in Files again and start the transfer anew.";
+
 /// The entry with its credential applied and its password decrypted (the vault's session key).
 /// `Err` is the text to show: [`LOCKED_TEXT`] while the vault is locked, else why it failed.
 /// A password typed for this session stays; a saved one is the entry's as it is now.
+/// A `conn` whose named credential now has another user is refused ([`CHANGED_USER_TEXT`]).
 pub fn reveal_conn(cfg: &Value, conn: &Value) -> Result<Revealed<'static>, String> {
     reveal_with_key(cfg, conn, vault::session_key().as_ref())
 }
@@ -95,6 +99,12 @@ pub(super) fn reveal_with_key(
     conn: &Value,
     key: Option<&Secret>,
 ) -> Result<Revealed<'static>, String> {
+    // `conn` keeps the user its commands are built with; a password of the credential's new user
+    // must not go to it.
+    let now = apply_credential(conn, credentials(cfg));
+    if now.get("user") != conn.get("user") {
+        return Err(CHANGED_USER_TEXT.to_owned());
+    }
     let typed = conn
         .get("password")
         .is_some_and(|p| truthy(p) && !vault::is_sealed(p));

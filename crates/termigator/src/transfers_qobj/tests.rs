@@ -5,8 +5,8 @@ use termigator_core::remote::transfers::{JobState, RelayPlan, TransferJob, Trans
 use termigator_core::vault::Secret;
 
 use super::queue::{
-    LOCKED_TEXT, Meta, TYPED_GONE_TEXT, forget_ended, forget_job, gate_argv, login_again,
-    reveal_with_key, transfer_env,
+    CHANGED_USER_TEXT, LOCKED_TEXT, Meta, TYPED_GONE_TEXT, forget_ended, forget_job, gate_argv,
+    login_again, reveal_with_key, transfer_env,
 };
 
 #[test]
@@ -24,6 +24,23 @@ fn a_password_that_cannot_open_says_why() {
     assert!(e.starts_with("Cannot decrypt the saved password: "), "{e}");
     let plain = termigator_core::config::doc::load("{host: h, password: pw}").expect("yaml");
     assert!(reveal_with_key(&Value::Null, &plain, None).is_ok());
+}
+
+/// A Files panel keeps the user it was opened with: the credential's new password is not for it.
+#[test]
+fn a_credential_that_changed_user_releases_no_password() {
+    let cfg =
+        termigator_core::config::doc::load("{credentials: [{name: c1, user: new, password: pw}]}")
+            .expect("yaml");
+    let conn = |user: &str| {
+        let text = format!("{{host: h, user: {user}, credential: c1}}");
+        termigator_core::config::doc::load(&text).expect("yaml")
+    };
+    assert_eq!(
+        reveal_with_key(&cfg, &conn("old"), None).err().as_deref(),
+        Some(CHANGED_USER_TEXT)
+    );
+    assert!(reveal_with_key(&cfg, &conn("new"), None).is_ok());
 }
 
 /// The gate's environment (T6) is the process env without the secrets
