@@ -21,6 +21,11 @@ Split terminals into panes and transfer files alongside your SSH sessions.
 
 </div>
 
+<p align="center">
+  <img src="docs/images/main.png" width="900" alt="Termigator with a folder tree of hosts on the left, an SSH session to web-01 in the middle, and a local shell above a session to web-02 on the right"><br>
+  <sub>Two SSH sessions and a local shell in split panes, with labels for production, staging and development hosts.</sub>
+</p>
+
 Termigator keeps your servers in a folder tree and opens them in tabs and split panes. It uses the OpenSSH you already
 have, so your keys, agent and `~/.ssh/config` keep working. It is written in Rust with Qt 6 and runs on Linux and
 Windows 11, with an experimental build for macOS.
@@ -35,11 +40,6 @@ Windows 11, with an experimental build for macOS.
 - **Files:** browse, edit, transfer and synchronize next to the terminal, without a second login on Linux and macOS.
 - **Passwords:** encrypted with a master password (scrypt and AES-256-GCM) once you set one.
 - **Host status:** CPU, memory, disk and network of each host under its terminal.
-
-<p align="center">
-  <img src="docs/images/main.png" width="900" alt="Termigator with a folder tree of hosts on the left, an SSH session to web-01 in the middle, and a local shell above a session to web-02 on the right"><br>
-  <sub>Two SSH sessions and a local shell in split panes, with labels for production, staging and development hosts.</sub>
-</p>
 
 ### Files follow your shell
 

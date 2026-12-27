@@ -17,7 +17,7 @@ and Windows 11 and an experimental build for macOS.</p>
 </div>
 
 <figure>
-<img src="images/main.png" width="1200" height="620" alt="Termigator with a folder tree of hosts on the left, an SSH session to web-01 in the middle, and a local shell above a session to web-02 on the right">
+<img src="images/main.png" width="1200" height="640" alt="Termigator with a folder tree of hosts on the left, an SSH session to web-01 in the middle, and a local shell above a session to web-02 on the right">
 <figcaption>Two SSH sessions and a local shell in split panes. Coloured labels mark production, staging and development hosts.</figcaption>
 </figure>
 
@@ -34,7 +34,7 @@ colours. Tabs split, move between panes and detach into their own windows while 
 your own editor and every save is uploaded. [Files](guide/files.md)
 
 <figure>
-<img src="images/files.png" width="1200" height="620" alt="The Files panel lists /home/demo/site on web-01 beside the SSH session that is in the same folder">
+<img src="images/files.png" width="1200" height="640" alt="The Files panel lists /home/demo/site on web-01 beside the SSH session that is in the same folder">
 <figcaption>The Files panel shows the folder the SSH session is in. The row under the terminal is the host's CPU, memory, disk and network.</figcaption>
 </figure>
 

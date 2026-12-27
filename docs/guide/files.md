@@ -9,7 +9,7 @@ The **Files** tab beside **Hosts** shows the files of the SSH session in front. 
 this computer.
 
 <figure>
-<img src="../images/files.png" width="1200" height="620" alt="The Files panel lists /home/demo/site on web-01 beside the SSH session">
+<img src="../images/files.png" width="1200" height="640" alt="The Files panel lists /home/demo/site on web-01 beside the SSH session">
 <figcaption>The panel is in the same folder as the shell on the right.</figcaption>
 </figure>
 
