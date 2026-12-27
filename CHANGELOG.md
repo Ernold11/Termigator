@@ -30,6 +30,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Reconnect and Duplicate of an SSH tab ask for a new connection when the shared credential now uses another user,
+  instead of sending that user's password to the old one.
+- Changing the master password no longer keeps the saved passwords from locking after the set time without input.
 - Reconnect, Duplicate and the retry of a transfer work after the master password was changed; the open tabs and
   jobs kept a password that no longer opened. Tabs now also use a password changed in the entry meanwhile.
 - Close pane asks before it drops a Files or Commander tab with unfinished transfers or files opened with Edit.

@@ -27,14 +27,15 @@ Download `SHA256SUMS` from the same release into the same folder, then run:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-On Windows, compare the output of `Get-FileHash .\termigator-<version>-setup.exe` in PowerShell with the line in
-`SHA256SUMS`.
+On Windows, compare the output of `Get-FileHash .\termigator-0.12.2-setup.exe` in PowerShell with the line in
+`SHA256SUMS` (use the name of the file you downloaded).
 
 From version 0.12.2 you can also check that a file was built by this repository's release workflow and not
-replaced later. This needs the [GitHub CLI](https://cli.github.com/), signed in:
+replaced later. This needs the [GitHub CLI](https://cli.github.com/), signed in; give it the file you downloaded, for
+example:
 
 ```bash
-gh attestation verify termigator-<version>-setup.exe --repo Ernold11/Termigator
+gh attestation verify termigator-0.12.2-setup.exe --repo Ernold11/Termigator
 ```
 
 ## Linux
