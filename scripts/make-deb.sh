@@ -268,8 +268,9 @@ Maintainer: Termigator packagers <noreply@localhost>
 Installed-Size: $(du -sk $P | cut -f1)
 Depends: $DEPENDS
 $RELATIONS
-Description: SSH launcher with an embedded terminal
- SSH bookmarks and favourite commands, an embedded terminal, file transfer and tunnels.
+Description: Connection manager with a built-in terminal and file transfers
+ Manage SSH, RDP, VNC, telnet and serial connections in one window.
+ Open terminals side by side and transfer files alongside your SSH sessions.
  .
  Built for: $TARGET_DESC.
 CTL

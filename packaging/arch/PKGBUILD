@@ -5,7 +5,7 @@
 pkgname=termigator
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc="SSH launcher with an embedded terminal"
+pkgdesc="Connection manager with a built-in terminal and file transfers"
 url="https://github.com/Ernold11/Termigator"
 arch=(x86_64)
 license=(MIT)

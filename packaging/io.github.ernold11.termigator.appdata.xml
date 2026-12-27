@@ -3,7 +3,7 @@
 <component type="desktop-application">
   <id>io.github.ernold11.termigator</id>
   <name>Termigator</name>
-  <summary>SSH launcher and terminal with saved connections</summary>
+  <summary>Connection manager with a built-in terminal and file transfers</summary>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <developer id="io.github.ernold11">
@@ -11,9 +11,9 @@
   </developer>
   <description>
     <p>
-      A lightweight SSH launcher and terminal for your desktop: saved connections in a folder tree,
-      an embedded terminal built on Ghostty's terminal engine or an external Konsole window,
-      a file sidebar, tunnels, and RDP, VNC, telnet and serial launching.
+      Manage SSH, RDP, VNC, telnet and serial connections in one window. Open terminals side by side
+      and transfer files alongside your SSH sessions. Use the built-in terminal powered by Ghostty's
+      engine or open an external Konsole window.
     </p>
     <ul>
       <li>Connections in nested folders with drag and drop, search and quick connect</li>

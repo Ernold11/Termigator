@@ -1,11 +1,12 @@
 <div align="center">
 
-<img src="assets/termigator-logo.png" alt="Termigator" width="420">
+<img src="assets/termigator-banner.png" alt="Termigator — Open a shell, I don't bite" width="800">
 
-**SSH, RDP, VNC, telnet and serial connections in one window, with a built-in terminal and the files of your hosts.**
+**Manage SSH, RDP, VNC, telnet and serial connections in one window.**<br>
+Split terminals into panes and transfer files alongside your SSH sessions.
 
+[Download](https://github.com/Ernold11/Termigator/releases/latest) ·
 [Documentation](https://ernold11.github.io/Termigator/) ·
-[Download](https://github.com/Ernold11/Termigator/releases) ·
 [Changelog](CHANGELOG.md) ·
 [Report a problem](https://github.com/Ernold11/Termigator/issues)
 
@@ -17,15 +18,8 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Platforms: Linux, Windows 11, macOS (experimental)](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%2011%20%7C%20macOS%20%28experimental%29-lightgrey?logo=linux&logoColor=white)](https://ernold11.github.io/Termigator/guide/install.html)
-[![Rust 1.99+](https://img.shields.io/badge/Rust-1.99%2B-CE412B?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Qt 6.10+](https://img.shields.io/badge/Qt-6.10%2B-41CD52?logo=qt&logoColor=white)](https://www.qt.io/)
 
 </div>
-
-<p align="center">
-  <img src="docs/images/main.png" width="900" alt="Termigator with a folder tree of hosts on the left, an SSH session to web-01 in the middle, and a local shell above a session to web-02 on the right"><br>
-  <sub>Two SSH sessions and a local shell in split panes, with labels for production, staging and development hosts.</sub>
-</p>
 
 Termigator keeps your servers in a folder tree and opens them in tabs and split panes. It uses the OpenSSH you already
 have, so your keys, agent and `~/.ssh/config` keep working. It is written in Rust with Qt 6 and runs on Linux and
@@ -41,6 +35,11 @@ Windows 11, with an experimental build for macOS.
 - **Files:** browse, edit, transfer and synchronize next to the terminal, without a second login on Linux and macOS.
 - **Passwords:** encrypted with a master password (scrypt and AES-256-GCM) once you set one.
 - **Host status:** CPU, memory, disk and network of each host under its terminal.
+
+<p align="center">
+  <img src="docs/images/main.png" width="900" alt="Termigator with a folder tree of hosts on the left, an SSH session to web-01 in the middle, and a local shell above a session to web-02 on the right"><br>
+  <sub>Two SSH sessions and a local shell in split panes, with labels for production, staging and development hosts.</sub>
+</p>
 
 ### Files follow your shell
 
@@ -103,6 +102,9 @@ check and the programs needed for RDP, VNC and serial lines.
 The same pages are in [`docs/`](docs/index.md) in this repository.
 
 ## Build and develop
+
+[![Rust 1.99+](https://img.shields.io/badge/Rust-1.99%2B-CE412B?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Qt 6.10+](https://img.shields.io/badge/Qt-6.10%2B-41CD52?logo=qt&logoColor=white)](https://www.qt.io/)
 
 You need Rust 1.99+, Qt 6.10+, KDE Frameworks 6 and Zig 0.17.x.
 

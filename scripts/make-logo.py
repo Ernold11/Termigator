@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Render the logo in all its forms from the status icons' crocodile, assets/status/croc-open.png: the app icon
-(assets/icons/, termigator-icon.png, termigator.ico), the README banner (termigator-logo.svg -> .png), the empty pane's
+(assets/icons/, termigator-icon.png, termigator.ico), the wordmark (termigator-logo.svg -> .png), the empty pane's
 logo (termigator-croc.png) and its chomp (termigator-croc-chomp.gif: two bites, ending on the logo's pose; the head and
 the lower jaw are cut apart and turned around the hinge). Needs Pillow, rsvg-convert, ImageMagick and Noto Sans."""
 import io
@@ -11,7 +11,8 @@ import tempfile
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-ASSETS = pathlib.Path(__file__).resolve().parent.parent / "assets"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "assets"
 K = 3  # working scale; the coordinates below are in the 256 px art times 3
 N = 256 * K
 HINGE = (625, 372)
@@ -92,11 +93,26 @@ def frame(angle, size):
     return tile.resize((size, size), Image.LANCZOS)
 
 
+def small_icon(icon, size):
+    # Trim the transparent inset and sharpen the colour without changing edge coverage.
+    icon = icon.crop((24, 24, 488, 488)).resize((size, size), Image.LANCZOS)
+    sharpened = icon.convert("RGB").filter(ImageFilter.UnsharpMask(radius=0.65, percent=85, threshold=3))
+    sharpened.putalpha(icon.getchannel("A"))
+    return sharpened
+
+
 frame(22, 448).save(ASSETS / "termigator-croc.png", optimize=True)
-for size in (16, 24, 32, 48, 64, 128, 256, 512):
+icon = frame(22, 512)
+for size in (16, 24, 32):
+    small = small_icon(icon, size)
+    small.save(ASSETS / f"icons/termigator-{size}.png", optimize=True)
+    if size != 24:
+        small.save(ROOT / f"docs/images/favicon-{size}.png", optimize=True)
+for size in (48, 64, 128, 256):
     frame(22, size).save(ASSETS / f"icons/termigator-{size}.png", optimize=True)
-frame(22, 512).save(ASSETS / "termigator-icon.png", optimize=True)
-subprocess.run(["magick", *(str(ASSETS / f"icons/termigator-{n}.png") for n in (16, 32, 48, 64, 128, 256)),
+icon.save(ASSETS / "icons/termigator-512.png", optimize=True)
+icon.save(ASSETS / "termigator-icon.png", optimize=True)
+subprocess.run(["magick", *(str(ASSETS / f"icons/termigator-{n}.png") for n in (16, 24, 32, 48, 64, 128, 256)),
                 "-compress", "None", str(ASSETS / "termigator.ico")], check=True)
 # The banner embeds termigator-croc.png.
 subprocess.run(["rsvg-convert", str(ASSETS / "termigator-logo.svg"), "-o", str(ASSETS / "termigator-logo.png")], check=True)

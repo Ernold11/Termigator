@@ -12,7 +12,7 @@
 Name:           termigator
 Version:        @VERSION@
 Release:        @RELEASE@%{?dist}
-Summary:        SSH launcher with an embedded terminal
+Summary:        Connection manager with a built-in terminal and file transfers
 License:        MIT
 URL:            https://github.com/Ernold11/Termigator
 Source0:        %{name}-%{version}.tar.gz
@@ -37,9 +37,10 @@ Recommends:     openssh-clients sshpass
 Suggests:       plasma-breeze konsole freerdp tigervnc
 
 %description
-Termigator is a launcher for SSH, RDP, VNC, telnet and serial connections with a built-in terminal
-(Konsole colour schemes, the Ghostty terminal engine), a host tree with folders, an SFTP file panel,
-tunnels, snippets and MultiExec. Made for KDE Plasma, it works on other Linux desktops too.
+Manage SSH, RDP, VNC, telnet and serial connections in one window. Termigator
+includes a terminal powered by Ghostty's engine with Konsole colour schemes,
+a host tree with folders, an SFTP file panel, tunnels, snippets and MultiExec.
+Made for KDE Plasma, it works on other Linux desktops too.
 
 %prep
 %autosetup -n %{name}-%{version}

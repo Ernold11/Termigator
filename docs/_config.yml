@@ -1,5 +1,5 @@
 title: Termigator
-description: SSH, RDP, VNC, telnet and serial connections with a built-in terminal, for Linux and Windows 11.
+description: Manage SSH, RDP, VNC, telnet and serial connections with a built-in terminal and file transfers. For Linux, Windows 11 and macOS (experimental).
 url: https://ernold11.github.io
 baseurl: /Termigator
 repository: Ernold11/Termigator
