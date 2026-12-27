@@ -85,7 +85,10 @@ $CONTAINER run --rm --user root -v "$OUT:/out" -v "$CACHE/pacman:/var/cache/pacm
         set -e
         pacman -Syu --noconfirm >/dev/null
         pacman -U --noconfirm "/out/$PKG" >/dev/null
-        timeout 60 termigator --smoke-check=shell/LookCheck.qml </dev/null 2>&1 | grep -v "does not support" | head -8 || true
-        test -s "/out/$SHOT"'
+        rc=0
+        timeout 60 termigator --smoke-check=shell/LookCheck.qml </dev/null >/tmp/smoke.log 2>&1 || rc=$?
+        grep -v "does not support" /tmp/smoke.log | head -8 || true
+        [ "$rc" = 0 ] || { echo "termigator exited with $rc" >&2; exit 1; }
+        test -s "$TERMIGATOR_SMOKE_TEST"'
 log "Smoke test passed"
 ls -lh "$OUT/$SHOT"

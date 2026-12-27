@@ -53,6 +53,11 @@ jobs:
       - name: Build and smoke-test
         run: ${{ matrix.run }}
 
+      # The build's own smoke test runs the .deb: this one starts the finished AppImage file.
+      - name: Smoke-test the AppImage in a clean container
+        if: matrix.name == 'bundled-appimage'
+        run: scripts/test-appimage-distros.sh ubuntu24
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -63,6 +68,7 @@ jobs:
             target/deb/*-sources.tar
             target/deb/smoke-*.png
             target/appimage/*.AppImage
+            target/appimage/distro-shots/*
             target/arch/*.pkg.tar.zst
             target/arch/smoke-*.png
             target/fedora/*.rpm
@@ -294,17 +300,25 @@ jobs:
           powershell -ExecutionPolicy Bypass -File scripts\make-windows-installer.ps1 -Craft C:\CraftRoot -Share "$PWD\share"
           if ($LASTEXITCODE -ne 0) { throw "make-windows-installer.ps1 failed" }
 
-      # The staged app starts and draws its main window, saved by LookCheck itself (offscreen).
-      - name: Start-up check (LookCheck, offscreen)
+      # The installer installs (silently, for this user), and the installed app starts and draws its
+      # main window, saved by LookCheck itself (offscreen).
+      - name: Install and start-up check (LookCheck, offscreen)
         shell: pwsh
         timeout-minutes: 10
         run: |
+          # Before the installer: its warm-up start inherits these.
           $env:QT_QPA_PLATFORM='offscreen'
           $cfg = New-Item -ItemType Directory "$env:RUNNER_TEMP\tgcfg"
           $env:TERMIGATOR_CONFIG_DIR=$cfg.FullName
+          $setup = @(Get-Item target\windows\termigator-*-setup.exe)
+          if ($setup.Count -ne 1) { throw "expected one installer, got $($setup.Count)" }
+          $dir = "$env:RUNNER_TEMP\tg-installed"
+          $p = Start-Process $setup[0].FullName -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$dir", "/LOG=$env:RUNNER_TEMP\install.log"
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 40; throw "the installer exited with $($p.ExitCode)" }
           $env:TERMIGATOR_SMOKE_TEST="$PWD\target\windows\look-offscreen.png"
           # | Out-Null: PowerShell does not wait for a GUI-subsystem exe otherwise.
-          target\windows\stage\bin\termigator.exe --smoke-check=shell/LookCheck.qml | Out-Null
+          & "$dir\bin\termigator.exe" --smoke-check=shell/LookCheck.qml | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "termigator exited with $LASTEXITCODE" }
           if (-not (Test-Path "$PWD\target\windows\look-offscreen.png")) { throw "LookCheck screenshot missing" }
           if ((Get-Item "$PWD\target\windows\look-offscreen.png").Length -eq 0) { throw "LookCheck screenshot is empty" }
 
@@ -359,6 +373,17 @@ jobs:
             (cd rel && zsyncmake -u "Termigator-$ver-x86_64.AppImage" "Termigator-$ver-x86_64.AppImage")
           TERMIGATOR_UPDATE_KEY="$RUNNER_TEMP/update.key" scripts/sign-windows-update.sh rel/termigator-*-setup.exe
           rm -f "$RUNNER_TEMP/update.key"
+          # Every file of a release, exactly one of each: a missing one fails here, not after Publish.
+          bad=0
+          for p in 'termigator_*_ubuntu26.04_amd64.deb' 'termigator_*_mint22.3_amd64.deb' \
+              'Termigator-*-x86_64.AppImage' 'Termigator-*-x86_64.AppImage.zsync' 'termigator-*-linux-sources.tar' \
+              'termigator-*-x86_64.pkg.tar.zst' 'termigator-*.x86_64.rpm' \
+              'Termigator-*-macos-arm64.dmg' 'Termigator-*-macos-arm64-sources.tar' \
+              'termigator-*-setup.exe' 'termigator-*-setup.exe.minisig' 'termigator-*-windows-sources.tar'; do
+            n=$(find rel -maxdepth 1 -name "$p" | wc -l)
+            [ "$n" = 1 ] || { echo "::error::release files matching $p: $n, expected 1"; bad=1; }
+          done
+          [ "$bad" = 0 ]
           (cd rel && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
           section="$ver"
           if [ "$GITHUB_REF_TYPE" != tag ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then section="Unreleased"; fi

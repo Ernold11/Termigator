@@ -53,8 +53,9 @@ for n in "${names[@]}"; do
             set -e
             (${PREP[$n]}) 2>&1 | tail -2
             mkdir -p /root/.config && printf '[General]\nColorScheme=BreezeDark\n[Icons]\nTheme=Adwaita\n' >/root/.config/kdeglobals
-            timeout 40 /app/Termigator.AppImage --smoke-check=shell/LookCheck.qml >/tmp/out 2>/tmp/err </dev/null || true
+            timeout 40 /app/Termigator.AppImage --smoke-check=shell/LookCheck.qml >/tmp/out 2>/tmp/err </dev/null || rc=\$?
             grep -v 'TabBar.qml:33\|propagateSize\|does not support' /tmp/err | head -5
+            [ \${rc:-0} = 0 ] || { echo \"termigator exited with \$rc\"; exit 1; }
             test -s /out/$n.png
             # The image's library path must not reach the shells and ssh the app starts.
             echo 'echo \"\${LD_LIBRARY_PATH-unset}\" >/tmp/seen' >/root/.bash_profile
