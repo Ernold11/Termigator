@@ -59,7 +59,7 @@ PrefWindow {
     // Grow to the tallest page's height so every page fits without scrolling, within the screen;
     // all pages are laid out (TabPages), so this is the same at the opening and never changes
     // when pages switch. The window never shrinks here; a page scrolls if the screen is lower
-    // still. The width needs nothing: the forms fit the minimum width (smoke).
+    // still. The width follows the widest page: a wider font or style needs more than the minimum.
     readonly property real tallest: {
         let need = 0;
         for (const p of pageStack.children)
@@ -68,6 +68,14 @@ PrefWindow {
         return need;
     }
     onTallestChanged: fitTimer.restart()
+    readonly property real widest: {
+        let need = 0;
+        for (const p of pageStack.children)
+            if (p.neededWidth !== undefined)
+                need = Math.max(need, p.neededWidth);
+        return need;
+    }
+    onWidestChanged: fitTimer.restart()
     // Before its first frame the pages are not laid out: their texts wrap at no width and ask for
     // thousands of pixels, and the window would keep that height.
     property bool laidOut: false
@@ -75,6 +83,12 @@ PrefWindow {
     function fitPage() {
         if (!visible || !laidOut)
             return;
+        // Left of the pages (the list) plus the right margin, whatever the window's width is now.
+        const wide = Math.ceil(widest + pageStack.mapToItem(contentItem, 0, 0).x + Kirigami.Units.largeSpacing);
+        if (wide > minimumWidth)
+            minimumWidth = Screen.width > 0 ? Math.min(wide, Screen.width) : wide;
+        if (width < minimumWidth)
+            width = minimumWidth;
         // The window around the page: the margins, the button row and the gap above it.
         const chrome = 2 * Kirigami.Units.largeSpacing + buttonBox.implicitHeight + mainColumn.spacing;
         const want = Math.ceil(tallest + chrome);

@@ -24,6 +24,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Windows: the installer shows the terms of the Microsoft libraries it carries; an update from inside the app asks
   for them once.
 - Windows: the buttons of the Settings window no longer end up behind the taskbar.
+- The Settings window widens with its pages, so a large font no longer cuts off the right edge of the fields.
 - With thousands of hosts the list, its search, editing a host and opening the connection editor respond faster.
 - Hosts and Files: the icons, texts and keys of the context menus line up, every entry of a host's menu has its own
   icon, and a menu cut by a small window shows its scroll bar at once.
