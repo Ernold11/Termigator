@@ -32,6 +32,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - Reconnect and Duplicate of an SSH tab ask for a new connection when the shared credential now uses another user,
   instead of sending that user's password to the old one.
+- A connection whose login or domain changed while it was open no longer gets the new password with the old ones:
+  Files, Commander and transfers ask to open the host again, RDP reconnects with the current login.
 - Changing the master password no longer keeps the saved passwords from locking after the set time without input.
 - Reconnect, Duplicate and the retry of a transfer work after the master password was changed; the open tabs and
   jobs kept a password that no longer opened. Tabs now also use a password changed in the entry meanwhile.

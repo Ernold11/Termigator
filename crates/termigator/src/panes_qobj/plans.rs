@@ -411,6 +411,8 @@ pub struct TabLogin {
     pub inner: Option<String>,
     /// Windows: the password of an RDP tab.
     pub password: Option<Secret>,
+    /// Windows: the settings that password goes with (the credential's user may have changed).
+    pub rdp: Option<EmbeddedRdp>,
 }
 
 /// An SSH tab keeps the command it was built with, so its user is the one in `conn` (a copy of the
@@ -506,10 +508,13 @@ pub fn tab_login_as(
         Plan::Open { inner, env, .. } => Ok(TabLogin {
             env,
             inner: Some(inner),
-            password: None,
+            ..TabLogin::default()
         }),
-        Plan::Rdp { password, .. } => Ok(TabLogin {
+        Plan::Rdp {
+            password, settings, ..
+        } => Ok(TabLogin {
             password,
+            rdp: Some(settings),
             ..TabLogin::default()
         }),
         Plan::Stop(stop) => Err(stop),
@@ -588,7 +593,8 @@ pub(super) fn plan_json(plan: &Plan, recent: bool) -> J {
 pub fn tab_login_json(login: &Result<TabLogin, Stop>) -> J {
     match login {
         Ok(l) => json!({"env": env_json(&l.env), "inner": l.inner,
-            "password": l.password.as_ref().map(|p| String::from_utf8_lossy(p.expose()))}),
+            "password": l.password.as_ref().map(|p| String::from_utf8_lossy(p.expose())),
+            "rdp": l.rdp.as_ref().map(embedded_rdp_json)}),
         Err(Stop { text, locked }) => json!({"stop": text, "locked": locked}),
     }
 }

@@ -151,7 +151,8 @@ pub fn reveal_current(
         Some(Value::Seq(s)) => s.as_slice(),
         _ => &[],
     };
-    let entry = current_entry(cfg, conn).unwrap_or(conn);
+    let current = current_entry(cfg, conn);
+    let entry = current.unwrap_or(conn);
     let password = reveal_with_credential(entry, creds, key)?
         .get("password")
         .filter(|p| truthy(p))
@@ -165,6 +166,12 @@ pub fn reveal_current(
         // The credential is applied: opened again later, it would replace the password.
         pairs.retain(|(k, _)| !matches!(k, Value::Str(s) if s == "password" || s == "credential"));
         pairs.extend(password.map(|p| (Value::Str("password".to_owned()), p)));
+        // The domain goes with the password: the tab's old one must not log in with the new one.
+        if let Some(found) = current {
+            let domain = apply_credential(found, creds).get("domain").cloned();
+            pairs.retain(|(k, _)| !matches!(k, Value::Str(s) if s == "domain"));
+            pairs.extend(domain.map(|d| (Value::Str("domain".to_owned()), d)));
+        }
     }
     Ok(Revealed(Cow::Owned(out)))
 }

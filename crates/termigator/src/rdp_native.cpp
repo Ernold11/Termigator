@@ -936,12 +936,12 @@ void RdpSession::connectTo(const QVariantMap &settings, const QString &password,
     if (m_state == Connecting || m_state == Connected)
         return;
     d->closing = false;
-    if (!d->ole) {
-        QString error;
-        if (!d->create(&error)) {
-            setState(Disconnected, error);
-            return;
-        }
+    // A fresh control each time: a reused one could keep the last login's password or domain.
+    d->teardown();
+    QString error;
+    if (!d->create(&error)) {
+        setState(Disconnected, error);
+        return;
     }
     d->applySettings(settings, password);
     d->applySize(geometry);

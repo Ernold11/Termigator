@@ -10,8 +10,8 @@ import Termigator
 //   connectTab(tab, geometry)  connects (again) at `geometry` (PanesController.rdpGeometry)
 //
 // The session (RdpSession, rdp_native.h) belongs to the tab (`tab.session`) and outlives its
-// views (split, detach, attach). The settings stay here per tab for Reconnect, the
-// password is read again from the entry each time.
+// views (split, detach, attach). The settings stay here per tab; Reconnect reads them
+// and the password again from the entry.
 Item {
     id: rhost
 
@@ -62,8 +62,11 @@ Item {
             panes.unlockVault(() => connectTab(tab, geometry));
         else if (login.stop !== undefined)
             panes.message(login.stop);
-        else
-            tab.session.connectTo(p, login.password || "", geometry);
+        else {
+            // The fresh settings with the fresh password: never one user's password for another.
+            plans[tab.tabId] = login.rdp || p;
+            tab.session.connectTo(plans[tab.tabId], login.password || "", geometry);
+        }
     }
 
     Component {

@@ -5,8 +5,8 @@ mod common;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::credentials::{
-    apply_credential, find_credential, normalize_credentials, reveal_with_credential,
-    sync_references, usage_count,
+    apply_credential, find_credential, normalize_credentials, reveal_current,
+    reveal_with_credential, sync_references, usage_count,
 };
 use termigator_core::vault::{self, Secret};
 
@@ -268,4 +268,28 @@ fn an_entry_without_a_lent_password_keeps_the_usual_rules() {
     let dangling = map(&[("host", "b"), ("password", "plain"), ("credential", "gone")]);
     let revealed = reveal_with_credential(&dangling, &creds, None).expect("plain text");
     assert_eq!(password(&revealed), Some(&s("plain")));
+}
+
+/// The tab's copy keeps an old domain: the current password goes with the current domain, from
+/// the credential or the entry, or with none.
+#[test]
+fn the_current_password_comes_with_the_current_domain() {
+    let tab = map(&[
+        ("host", "h"),
+        ("user", "u"),
+        ("domain", "CORP"),
+        ("protocol", "rdp"),
+    ]);
+    let cfg = |entry: Value| Value::Map(vec![(s("connections"), Value::Seq(vec![entry]))]);
+    let moved = map(&[
+        ("host", "h"),
+        ("user", "u"),
+        ("domain", "NEW"),
+        ("protocol", "rdp"),
+    ]);
+    let got = reveal_current(&cfg(moved), &tab, None).expect("plain");
+    assert_eq!(got.get("domain"), Some(&s("NEW")));
+    let local = map(&[("host", "h"), ("user", "u"), ("protocol", "rdp")]);
+    let got = reveal_current(&cfg(local), &tab, None).expect("plain");
+    assert_eq!(got.get("domain"), None);
 }
