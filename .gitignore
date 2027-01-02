@@ -46,3 +46,6 @@ compat/.venv*/
 *_bak
 # Agent worktree merge helper (internal workflow)
 /compat/tools/
+
+# Coverage counters (cargo test with -C instrument-coverage)
+*.profraw

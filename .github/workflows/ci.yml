@@ -26,34 +26,17 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
     steps:
-      # nodejs and git first: actions/checkout runs inside this container.
-      # lld: qt-build-utils refuses GNU ld.bfd and looks for lld, gold or mold.
-      - name: System packages (rustup, Qt 6, KF6)
-        run: |
-          pacman -Syu --noconfirm --needed \
-            nodejs git base-devel pkgconf lld rustup \
-            qt6-base qt6-declarative qt6-wayland \
-            kirigami kirigami-addons qqc2-desktop-style breeze ttf-dejavu \
-            openssh socat sshpass busybox inetutils screen picocom openbsd-netcat zsh freerdp xorg-server-xvfb
+      # actions/checkout runs inside this container.
+      - name: Checkout prerequisites
+        run: pacman -Syu --noconfirm --needed nodejs git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The toolchain the packages are built with (RUST_TOOLCHAIN in scripts/make-deb.sh): a newer
-      # clippy must not turn CI red without a change here (Dependabot does not bump it).
-      - name: Rust toolchain (pinned)
+      - name: Build prerequisites (pinned Rust, Qt 6, KF6, libghostty-vt)
         run: |
-          rust=$(sed -n 's/^RUST_TOOLCHAIN=//p' scripts/make-deb.sh)
-          rustup toolchain install "$rust" --profile minimal -c clippy,rustfmt
-          rustup default "$rust"
-
-      # The terminal engine builds from a pinned libghostty-vt release + Zig; fetch it once so the
-      # build itself needs no network (the script verifies the sha256 from GHOSTTY.lock).
-      - name: Terminal engine (libghostty-vt release files, Zig)
-        run: |
-          pacman -S --noconfirm --needed zig
-          scripts/fetch-ghostty.sh
+          bash scripts/ci-e2e.sh setup
           echo "GHOSTTY_RELEASE_DIR=$HOME/.cache/ghostty-vt-release" >> "$GITHUB_ENV"
 
       - name: Format
@@ -84,6 +67,20 @@ jobs:
           ./install.sh
           test -x "$TERMIGATOR_HOME/app/termigator"
           test -f "$XDG_DATA_HOME/applications/termigator.desktop"
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start OpenSSH on the runner
+        run: scripts/e2e-sshd.sh
+
+      - name: OpenSSH end-to-end tests in Arch
+        run: bash scripts/ci-e2e.sh test
 
   # The declared minimum Rust (rust-version in Cargo.toml) still builds everything.
   msrv:

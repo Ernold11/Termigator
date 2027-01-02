@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# QML lint (Qt 6 qmllint) over crates/termigator/qml. A ratchet, not a clean slate: the tree already has
+# QML lint (Qt 6 qmllint) over crates/termigator/{qml,style}. A ratchet, not a clean slate: the tree already has
 # warnings (unqualified access, missing ComponentBehavior pragmas, ...), so the step fails on any
 # error (syntax, ...) and when the warning count goes ABOVE scripts/qmllint.baseline. After fixing
 # warnings, lower the baseline: scripts/qmllint.sh --update
@@ -24,10 +24,10 @@ APP_MODULES="${CARGO_TARGET_DIR:-${BUILD_DIR:-$ROOT/target}}/cxxqt/qml_modules"
     echo "qmllint.sh: $APP_MODULES/Termigator not found — build the workspace first (cargo build -p termigator)" >&2
     exit 2
 }
-mapfile -t FILES < <(git ls-files 'crates/termigator/qml/*.qml')
+mapfile -t FILES < <(git ls-files 'crates/termigator/qml/*.qml' 'crates/termigator/style/*.qml')
 [[ ${#FILES[@]} -gt 0 ]] || { echo "qmllint.sh: git lists no QML files (see git's message above)" >&2; exit 2; }
 OUT="$(mktemp)"; trap 'rm -f "$OUT"' EXIT
-"$Q" -I "$QML_IMPORTS" -I "$APP_MODULES" "${FILES[@]}" >"$OUT" 2>&1 || true
+"$Q" -I "$QML_IMPORTS" -I "$APP_MODULES" -I "$ROOT/crates/termigator/style" "${FILES[@]/#/$ROOT/}" >"$OUT" 2>&1 || true
 ERRORS="$(grep -c -E '^Error:' "$OUT" || true)"
 WARNINGS="$(grep -c -E '^Warning:' "$OUT" || true)"
 BASE_FILE="$ROOT/scripts/qmllint.baseline"

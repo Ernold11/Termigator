@@ -1,11 +1,12 @@
-# Weekly, also when nobody pushes: cargo-deny against new advisories, and a pull request with a full
-# `cargo update` (Cargo.lock only). Dependabot proposes the updates that change Cargo.toml.
+# Daily advisory scan, plus a weekly pull request with a full `cargo update` (Cargo.lock only).
+# Dependabot proposes the updates that change Cargo.toml.
 # The branch deps/cargo-update is overwritten by every run: do not commit to it by hand.
 name: Dependencies
 
 on:
   schedule:
-    - cron: "23 5 * * 1"
+    - cron: "23 5 * * *"
+    - cron: "41 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -18,7 +19,7 @@ defaults:
 jobs:
   deny:
     # Gitea Actions reads .github/workflows too; this belongs to GitHub only.
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 5 * * *')
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -30,11 +31,11 @@ jobs:
           persist-credentials: false
 
       - name: cargo deny
-        run: cargo deny check
+        run: cargo deny check advisories
 
   # Resolves versions only: no dependency's code runs next to the write token.
   update:
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '41 5 * * 1')
     runs-on: ubuntu-latest
     permissions:
       contents: write

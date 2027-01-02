@@ -2,9 +2,9 @@
 # scripts/make-windows-installer.ps1, signed for the in-app updater in the draft job with the secret
 # TERMIGATOR_UPDATE_KEY; scripts/publish-windows.sh stays for a build made by hand), each from this commit with the same scripts
 # as on a workstation, each smoke-tested in a clean container; then a DRAFT GitHub Release with the
-# packages, the sources archives and SHA256SUMS. Nothing is published: the draft is visible to the
-# repository's writers only until someone presses Publish. The jobs' artifacts (packages, start-up
-# screenshots) stay on the run too.
+# packages, the source archives, SHA256SUMS and the provenance bundle. The draft is visible
+# to the repository's writers only until someone presses Publish. The jobs' artifacts
+# (packages, start-up screenshots) stay on the run too.
 #
 # A tag v<version> (Cargo.toml's version) makes the draft of that tag, with the clean package names
 # and the notes of its CHANGELOG section. Run by hand (Actions → Release → Run workflow) on a branch,
@@ -21,7 +21,60 @@ permissions:
   contents: read
 
 jobs:
+  checked:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check release tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: bash scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+
+      - name: Require CI for the tagged main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME != push || $GITHUB_REF != refs/tags/v* ]]; then
+            exit 0
+          fi
+          fail() { echo "::error::$*"; exit 1; }
+          sha=$(git rev-parse 'HEAD^{commit}')
+          git merge-base --is-ancestor "$sha" origin/main ||
+            fail "Tagged commit $sha is not an ancestor of origin/main."
+
+          # Long enough for a tag pushed together with main: CI for it has only just started.
+          deadline=$((SECONDS + 3600))
+          while (( SECONDS < deadline )); do
+            # PR runs can test a synthetic merge rather than the reported head SHA.
+            runs=$(timeout "$((deadline - SECONDS + 1))s" gh api -X GET --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f head_sha="$sha" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | [.id, .status, (.conclusion // "-")] | @tsv') ||
+              fail "Could not query ci.yml for $sha within the time limit."
+            [[ -n $runs ]] || fail "No ci.yml run testing commit $sha was found."
+            read -r id status conclusion <<< "$runs"
+            if [[ $status == completed ]]; then
+              [[ $conclusion == success ]] || fail "ci.yml run $id for $sha ended with $conclusion."
+              exit 0
+            fi
+            echo "Waiting for ci.yml run $id ($status)."
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then break; fi
+            sleep "$((remaining < 30 ? remaining : 30))"
+          done
+          fail "Timed out waiting for ci.yml on $sha."
+
   linux:
+    needs: checked
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +131,7 @@ jobs:
   # Qt 6 / KF6 as on Windows (scripts/make-macos.sh), started from the DMG on Cocoa and offscreen.
   # The Breeze colour schemes, fonts and dark icons the app carries (Craft has none of them).
   macos-share:
+    needs: checked
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -106,7 +160,7 @@ jobs:
           path: share
 
   macos:
-    needs: macos-share
+    needs: [checked, macos-share]
     strategy:
       fail-fast: false
       # Apple Silicon only: no Intel builds (and Craft's x86_64 cache ships an arm64-only 7zz).
@@ -197,6 +251,7 @@ jobs:
             target/macos/look-*.png
 
   windows-share:
+    needs: checked
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -230,7 +285,7 @@ jobs:
           path: share
 
   windows:
-    needs: windows-share
+    needs: [checked, windows-share]
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
@@ -386,7 +441,7 @@ jobs:
           [ "$bad" = 0 ]
           (cd rel && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
           section="$ver"
-          if [ "$GITHUB_REF_TYPE" != tag ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then section="Unreleased"; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then section="Unreleased"; fi
           {
             awk -v s="## [$section]" 'index($0, s) == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md
             echo
@@ -399,19 +454,29 @@ jobs:
           cat notes.md
           ls -la rel
 
-      # Signed statement for every file: built by this workflow from this commit (docs/guide/install.md).
+      # Signed statement for the release files: built by this workflow from this commit (docs/guide/install.md).
       # It goes to a public log for good, a test draft's too.
       - name: Build provenance
+        id: provenance
         if: github.server_url == 'https://github.com'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: rel/*
 
+      # Add it after hashing and attesting the packages: the bundle cannot attest to itself.
+      - name: Include provenance in the draft assets
+        if: steps.provenance.outcome == 'success'
+        env:
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE_PATH"
+          cp -- "$BUNDLE_PATH" rel/termigator.intoto.jsonl
+
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
             gh release create "$GITHUB_REF_NAME" rel/* --draft --verify-tag \
               --title "Termigator ${GITHUB_REF_NAME#v}" --notes-file notes.md
           else
