@@ -2638,6 +2638,10 @@ Item {
         repeat: true
         running: !check.failed && check.step < check.steps.length
         onTriggered: {
+            // The name dialog takes every click until it has faded out.
+            const prompt = check.panel?.prompt;
+            if (prompt && prompt.visible && !prompt.opened)
+                return;
             const s = check.steps[check.step];
             if (check.windows && s.unix) {
                 ++check.step;
