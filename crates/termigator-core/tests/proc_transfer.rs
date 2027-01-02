@@ -363,6 +363,12 @@ fn resume_writes_private_batch_and_removes_it() {
     fs::write(&local, b"").expect("empty partial");
     fs::write(&remote, b"new").expect("remote");
     script(&d, "ssh", "for last do :; done\nexec sh -c \"$last\"\n");
+    // macOS and the BSDs refuse to print no bytes.
+    script(
+        &d,
+        "head",
+        "[ \"$2\" != 0 ] || exit 1\nexec /usr/bin/head \"$@\"\n",
+    );
     let mut resume = job(&[], &d);
     resume.local.clone_from(&local);
     let h = start_resume(resume, None, move |batch, len| {

@@ -419,11 +419,16 @@ impl RemoteOps<'_> {
         if self.windows() || path.contains(&0) {
             return Err("This download cannot be resumed.".to_owned());
         }
+        // macOS and the BSDs refuse `head -c 0`.
+        let head = match len {
+            0 => ":".to_owned(),
+            _ => format!("head -c {len}"),
+        };
         let script = [
             b"file=".as_slice(),
             &quote_bytes(path),
-            b"; [ -f \"$file\" ] && { head -c ",
-            len.to_string().as_bytes(),
+            b"; [ -f \"$file\" ] && { ",
+            head.as_bytes(),
             b" < \"$file\" && printf x; } | cksum",
         ]
         .concat();
