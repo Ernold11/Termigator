@@ -68,6 +68,10 @@ fn check(name: &str, env: &[(&str, &str)]) {
     );
     // Fusion ships with Qt, so the smoke can always pick it.
     assert!(saved.contains("quick_style: Fusion"), "style:\n{saved}");
+    assert!(
+        saved.contains("look_offered: true"),
+        "offered again:\n{saved}"
+    );
     assert!(saved.contains("shell: /bin/zsh"), "shell:\n{saved}");
     assert!(
         saved.contains("scrollback_unlimited: true"),

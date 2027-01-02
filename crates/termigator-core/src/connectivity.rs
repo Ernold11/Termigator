@@ -33,6 +33,8 @@ use crate::proto::serial::serial_access_problem;
 use crate::proto::vnc::{parse_port, quote_repr, text, text_stripped};
 use crate::shell;
 
+pub mod availability;
+
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `(host, port, via_note, error)` of [`endpoint_for`]. The port is `i64` because a `-p` value
@@ -250,8 +252,7 @@ fn os_message(e: &std::io::Error) -> String {
 /// `(ok, elapsed_ms, banner, error)` for a plain TCP connect to `host:port`.
 ///
 /// Tries every address the name resolves to (as returned) so a host with a dead AAAA record
-/// is not reported as down. The socket is closed right away; nothing is sent, so this leaves
-/// no login attempt in the server's logs.
+/// is not reported as down. Nothing is sent; the server can still log the connection.
 pub fn tcp_probe(
     host: &str,
     port: i64,

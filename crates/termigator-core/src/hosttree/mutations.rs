@@ -1,5 +1,6 @@
 //! Mutations of `connections` / `favorites` / `groups` / `recent`.
 
+use super::clipboard::{free_name, labels_in};
 use super::*;
 
 /// `_on_entry_dropped`: move an entry into a folder (`""` = top level). `Some` = changed.
@@ -212,6 +213,32 @@ pub fn move_folder_by(cfg: &mut Value, path: &str, delta: isize) -> bool {
     true
 }
 
+/// The top-level choice of the folder pickers.
+pub const TOP_LEVEL: &str = "(top level)";
+/// Why no folder is created or renamed to [`TOP_LEVEL`].
+pub const TOP_LEVEL_NAME: &str =
+    "A folder cannot be called “(top level)”: that name means the top of the list.";
+
+/// A folder chosen in a picker or typed into it (`(top level)` = top, `""`). An old folder of
+/// that very name makes the choice ambiguous: refused rather than taken for the top.
+pub fn picked_folder(cfg: &Value, name: &str) -> Result<String, String> {
+    if strip_space(name) != TOP_LEVEL {
+        let path = normalize_group_path(name);
+        // Typed below the list: a new folder must not get that name.
+        if path.split('/').any(|s| s == TOP_LEVEL) && !all_group_names(cfg).contains(&path) {
+            return Err(TOP_LEVEL_NAME.to_owned());
+        }
+        return Ok(path);
+    }
+    if all_group_names(cfg).iter().any(|g| g == TOP_LEVEL) {
+        return Err(
+            "A folder is called “(top level)”, so the top cannot be chosen. Rename that folder first."
+                .to_owned(),
+        );
+    }
+    Ok(String::new())
+}
+
 /// `_add_group`: create a folder (possibly empty). `false` when the path is empty.
 pub fn add_group(cfg: &mut Value, state: &mut TreeState, parent: &str, name: &str) -> bool {
     let path = normalize_group_path(&if parent.is_empty() {
@@ -314,6 +341,9 @@ pub fn rename_folder(
         return Err(
             "A folder name cannot contain “/” or “\\”; use Move folder to… to nest it.".to_owned(),
         );
+    }
+    if name == TOP_LEVEL {
+        return Err(TOP_LEVEL_NAME.to_owned());
     }
     let parent = path.rsplit_once('/').map_or("", |(p, _)| p);
     let new = if parent.is_empty() {
@@ -449,17 +479,16 @@ pub fn delete_group(cfg: &mut Value, state: &mut TreeState, name: &str) {
         .retain(|g| *g != path && !g.starts_with(&prefix));
 }
 
-/// `_duplicate_selected`: deep copy right after the original, label `<label> (copy)`.
+/// `_duplicate_selected`: deep copy right after the original, label `<label> (copy)`, or the
+/// next free `(copy N)` in its folder.
 pub fn duplicate_entry(cfg: &mut Value, entry: EntryRef) -> Option<EntryRef> {
     let key = entry.kind.key();
     let mut lst = list(cfg, key);
     let mut clone = lst.get(entry.index).filter(|e| is_dict(e))?.clone();
     let base = strip_space(&text(&clone, "label")).to_owned();
-    let label = if base.is_empty() {
-        "copy".to_owned()
-    } else {
-        format!("{base} (copy)")
-    };
+    let base = if base.is_empty() { "copy" } else { &base };
+    let taken = labels_in(cfg, &group_of(&clone));
+    let label = free_name(base, |n| taken.iter().any(|t| t == n));
     set_key(&mut clone, "label", Value::Str(label));
     lst.insert(entry.index + 1, clone);
     set_list(cfg, key, lst);
@@ -497,7 +526,7 @@ pub fn move_to_group(
     let key = entry.kind.key();
     let mut lst = list(cfg, key);
     let e = lst.get_mut(entry.index).filter(|e| is_dict(e))?;
-    let group = if strip_space(name) == "(top level)" {
+    let group = if strip_space(name) == TOP_LEVEL {
         String::new()
     } else {
         normalize_group_path(name)

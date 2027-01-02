@@ -506,4 +506,70 @@ mod reentry_tests {
         on_eof(1, 4);
         assert!(refused_log.borrow().is_empty());
     }
+
+    #[test]
+    fn resizes_and_writes_from_inside_the_handler_wait_for_it_too() {
+        struct Full(Rc<RefCell<Vec<String>>>);
+        impl PtyEvents for Full {
+            fn output(&mut self, id: u64, _epoch: u64, _data: &[u8]) {
+                self.0.borrow_mut().push("out".to_owned());
+                on_resize(id, 7, 80, 24, 640, 384);
+                on_write(id, 7, b"reply");
+            }
+            fn eof(&mut self, _id: u64, _epoch: u64) {}
+            fn resized(&mut self, id: u64, epoch: u64, cols: u16, rows: u16, px: (u16, u16)) {
+                self.0
+                    .borrow_mut()
+                    .push(format!("size {id}/{epoch} {cols}x{rows} {px:?}"));
+            }
+            fn write(&mut self, id: u64, epoch: u64, data: &[u8]) {
+                let text = String::from_utf8_lossy(data);
+                self.0
+                    .borrow_mut()
+                    .push(format!("write {id}/{epoch} {text}"));
+            }
+        }
+        let log = Rc::new(RefCell::new(Vec::new()));
+        // Its own thread: the handler slot of a thread is installed once.
+        let installed = set_pty_events(Box::new(Full(Rc::clone(&log))));
+        assert!(installed);
+        on_output(3, 7, b"x");
+        assert_eq!(
+            *log.borrow(),
+            ["out", "size 3/7 80x24 (640, 384)", "write 3/7 reply"]
+        );
+    }
+
+    #[test]
+    fn a_negative_history_size_means_unlimited_and_zero_cells_become_one() {
+        let lines = |scrollback: i64| {
+            let mut engine = new_session_engine(10, 3, scrollback);
+            for _ in 0..20_000 {
+                engine.feed(b"x\r\n");
+            }
+            engine.scrollbar_total()
+        };
+        assert!(lines(-1) > 20_000);
+        // The emulator trims whole pages, so a limit is approximate.
+        assert!(lines(100) < 5_000);
+        assert_eq!(new_session_engine(0, 0, -1).scrollbar_len(), 1);
+    }
+
+    /// What the view asks before a paste without confirmation.
+    #[test]
+    fn the_view_is_told_that_a_multiline_paste_is_not_safe() {
+        assert!(paste_is_safe("ls -l"));
+        assert!(!paste_is_safe("ls\nrm -rf /"));
+    }
+
+    #[test]
+    fn the_toggle_shortcut_runs_the_registered_handler() {
+        let pressed = Rc::new(RefCell::new(0));
+        let seen = Rc::clone(&pressed);
+        TOGGLE.with(|t| *t.borrow_mut() = Some(Box::new(move || *seen.borrow_mut() += 1)));
+        on_toggle_shortcut();
+        on_toggle_shortcut();
+        assert_eq!(*pressed.borrow(), 2);
+        TOGGLE.with(|t| *t.borrow_mut() = None);
+    }
 }

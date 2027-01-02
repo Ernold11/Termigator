@@ -111,7 +111,7 @@ fn card(collision_checks: bool) {
 
     let left_text = left.display().to_string().replace('\'', "''");
     let config = format!(
-        "window:\n  width: 1100\n  height: 800\n  confirm_close: false\n  confirm_close_tab: false\n  commander_experimental: true\n\
+        "window:\n  width: 1100\n  height: 800\n  confirm_close: false\n  confirm_close_tab: false\n\
          launch:\n  files_local_dir: '{left_text}'\n"
     );
     let home = right_home.display().to_string();
@@ -281,6 +281,8 @@ fn card(collision_checks: bool) {
     );
     assert!(left.join("keynewdir").is_dir(), "F7 folder missing");
     assert!(!left.join("keydel.txt").exists(), "F8 did not delete");
+    assert!(!right_home.join("right-button-folder").exists());
+    assert!(!right_home.join("right-renamed-folder").exists());
     // Destination window: OK copied to the default folder; an edited path + mask copied
     // only the matching file.
     assert_eq!(
@@ -404,6 +406,14 @@ fn host_card(collision_checks: bool) {
     fs::create_dir_all(&bin).expect("bin");
     fs::write(left.join("up.txt"), "upload-me").expect("up");
     fs::write(left.join("clashdir/new.txt"), "new").expect("left clash");
+    // A merge that would go through a link inside the folder on the host.
+    fs::create_dir_all(left.join("clash_linked/sub")).expect("left linked");
+    fs::write(left.join("clash_linked/sub/new.txt"), "new").expect("left linked file");
+    fs::create_dir_all(remote.join("clash_linked")).expect("remote linked");
+    fs::create_dir_all(data.join("outside")).expect("outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(data.join("outside"), remote.join("clash_linked/sub"))
+        .expect("link inside");
     for (name, local, remote_text) in [
         ("clash_up_cancel.txt", "local-up-cancel", "remote-up-cancel"),
         ("clash_up_skip.txt", "local-up-skip", "remote-up-skip"),
@@ -567,6 +577,7 @@ fn host_card(collision_checks: bool) {
         &format!(
             "#!/bin/sh\nsub=\nfor a in \"$@\"; do last=\"$a\"; [ \"$a\" = -s ] && sub=1; done\n\
              case \"$*\" in *u@locked*) [ \"$SSHPASS\" = open-sesame ] || {{ echo 'u@locked: Permission denied (publickey,password).' >&2; exit 255; }};; esac\n\
+             case \"$*\" in *u@win*) case \"$last\" in powershell\\ *) printf '@@TERMIGATOR-LS@@\\n/C:/test\\nL\\n-rw-r--r-- 1 1 1 3 Jan 1 12:00 one.txt\\n'; exit 0;; *) exit 1;; esac;; esac\n\
              if [ -n \"$sub\" ]; then\n\
                [ -e '{remote_path}/FAIL_ALL' ] && {{ echo 'forced failure' >&2; exit 1; }}\n\
                [ -e '{remote_path}/SLOW' ] && {{ [ -e '{left_path}/resume/rbig.bin' ] || head -c 1048576 '{remote_path}/rbig.bin' >'{left_path}/resume/rbig.bin'; sleep 3; }}\n\
@@ -586,7 +597,7 @@ fn host_card(collision_checks: bool) {
         );
     }
     let config = format!(
-        "window:\n  width: 1100\n  height: 800\n  confirm_close: false\n  confirm_close_tab: false\n  commander_experimental: true\n\
+        "window:\n  width: 1100\n  height: 800\n  confirm_close: false\n  confirm_close_tab: false\n\
          launch:\n  files_local_dir: '{}'\n\
          connections:\n- {{label: box, host: h, user: u, environment: production}}\n- {{label: box2, host: h, user: v}}\n- {{label: locked, host: locked, user: u}}\n",
         left.display().to_string().replace('\'', "''")
@@ -783,6 +794,11 @@ fn host_card(collision_checks: bool) {
     assert_eq!(
         fs::read_to_string(remote.join("clashdir/old.txt")).expect("remote clash"),
         "old"
+    );
+    assert_eq!(
+        fs::read_dir(data.join("outside")).expect("outside").count(),
+        0,
+        "the upload went through the link"
     );
     assert_eq!(
         fs::read_to_string(left.join("clashdir/new.txt")).expect("left clash"),
@@ -1024,34 +1040,27 @@ fn host_card(collision_checks: bool) {
     }
 }
 
-/// `window.commander_experimental` off by default (`qml/files/CommanderOffCheck.qml`): no toolbar
-/// button, File menu entry or "Open in Commander", and the action / hook open nothing; turning it
-/// on in Preferences → Application → Experimental shows them without a restart.
+/// The Commander is there for everyone (`qml/files/CommanderAvailableCheck.qml`), also with the
+/// switch of earlier versions saved as off.
 #[test]
-fn commander_is_hidden_until_enabled_in_preferences() {
-    let config = "window: {}\nconnections:\n- {label: web, host: h, user: u}\n";
+fn commander_ignores_the_old_switch() {
+    let config = "window:\n  commander_experimental: false\nconnections:\n- {label: web, host: h, user: u}\n";
     let mut run = common::launch(
-        "commander-toggle",
+        "commander-available",
         config,
-        &["--smoke-check=files/CommanderOffCheck.qml"],
+        &["--smoke-check=files/CommanderAvailableCheck.qml"],
     );
     let status = run.wait(60, |_| {});
     let log = run.log();
     assert!(status.success(), "exit {status}, stderr:\n{log}");
     assert!(
-        log.contains("termigator commander toggle: done"),
+        log.contains("termigator commander available: done"),
         "stderr:\n{log}"
     );
-    let saved = fs::read_to_string(run.config.join("config.yaml")).expect("config.yaml");
-    assert!(saved.contains("commander_experimental: true"), "{saved}");
 }
 
-/// The collision checks run by default on unix (they cover the data-loss fix W4); on Windows they
-/// are opt-in (`TERMIGATOR_COMMANDER_COLLISIONS=1`) until they have run there. `=0` turns them off.
+/// The collision checks (the data-loss fix W4) run by default; `TERMIGATOR_COMMANDER_COLLISIONS=0`
+/// turns them off.
 fn collisions_enabled() -> bool {
-    match std::env::var("TERMIGATOR_COMMANDER_COLLISIONS").as_deref() {
-        Ok("1") => true,
-        Ok("0") => false,
-        _ => cfg!(unix),
-    }
+    std::env::var("TERMIGATOR_COMMANDER_COLLISIONS").as_deref() != Ok("0")
 }

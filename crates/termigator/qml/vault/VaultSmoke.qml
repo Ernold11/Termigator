@@ -24,13 +24,16 @@ Item {
     property var seen: null
     property var started: ({})
     property int step: 0
+    property bool shotSaved: false
     property int waits: 0
     property bool failed: false
     property int retried: 0
     property int cancelled: 0
+    property int lockNotices: 0
     property var commands: []
     property string lateUnlock: ""
     property string resealed: ""
+    property var answers: ({}) // token -> the outcome
     property bool rekeyPromptRejected: false
     property bool rekeyInputCleared: false
     property var waiting: []
@@ -39,11 +42,13 @@ Item {
         target: check.backend
 
         function onUnlockFinished(token, json) {
+            check.answers[token] = JSON.parse(json);
             if (token === -7)
                 check.lateUnlock = JSON.parse(json).error;
         }
 
         function onMasterFinished(token, json) {
+            check.answers[token] = JSON.parse(json);
             if (token === -8)
                 check.resealed = JSON.parse(json).ok ? "ok" : json;
         }
@@ -70,6 +75,17 @@ Item {
             return item;
         for (const child of item.children) {
             const hit = find(name, child);
+            if (hit)
+                return hit;
+        }
+        return null;
+    }
+
+    function control(text, item, property) {
+        if (item.visible && (property ? item[property]?.text === text : "clicked" in item && item.text === text))
+            return item;
+        for (const child of item.children) {
+            const hit = control(text, child, property);
             if (hit)
                 return hit;
         }
@@ -179,6 +195,22 @@ Item {
             expect(!backend.needsUnlock(), "locked right after Set");
             expect(shell.shellActions.actions["tools.lock_passwords"].enabled && m.lockButton.enabled, "Lock is off after Set");
             expect(backend.isSealed(JSON.parse(backend.credentialsJson())[0].password), "credential not sealed");
+            host.passwordsLocked.connect(() => ++check.lockNotices);
+            m.changeButton.click();
+        },
+        () => {
+            const p = nextPrompt();
+            if (!p)
+                return false;
+            press(p, Qt.Key_Escape, Qt.NoModifier, "");
+        },
+        () => {
+            if (isLive(host.lastPrompt))
+                return false;
+            const m = host.masterDialog;
+            expect(isLive(m) && backend.needsUnlock() && !m.lockButton.enabled, "Cancel Change did not leave the vault locked");
+            expect(lockNotices === 1 && m.changeButton.enabled, "Cancel Change did not notify consumers or prevented retry");
+            expect(backend.isSealed(JSON.parse(backend.credentialsJson())[0].password), "Cancel Change modified the saved credential");
             m.changeButton.click();
         },
         // Change: the current master first (wrong, then right), then the new one.
@@ -306,6 +338,39 @@ Item {
             if (lateUnlock === "")
                 return false;
             expect(lateUnlock.indexOf("locked meanwhile") > 0 && backend.needsUnlock(), "a late unlock undid the lock: " + lateUnlock);
+            backend.startUnlock(-9, "m2");
+        },
+        () => {
+            if (!answers[-9])
+                return false;
+            // Locked while the passwords are sealed under a new master: the new vault is kept,
+            // its key is not.
+            backend.startChange(-10, "m3");
+            backend.lock();
+        },
+        () => {
+            if (!answers[-10])
+                return false;
+            expect(answers[-10].ok, "a lock stopped the change: " + answers[-10].warning);
+            expect(backend.needsUnlock() && backend.locked && !backend.unlocked, "the change undid the lock");
+            backend.startUnlock(-11, "m2");
+        },
+        () => {
+            if (!answers[-11])
+                return false;
+            expect(!answers[-11].ok && backend.needsUnlock(), "the old master still opens the vault");
+            backend.startUnlock(-12, "m3");
+        },
+        () => {
+            if (!answers[-12])
+                return false;
+            expect(answers[-12].ok && !backend.needsUnlock(), "the new master does not open the vault: " + answers[-12].error);
+            backend.startChange(-13, "m2"); // the steps below type m2
+        },
+        () => {
+            if (!answers[-13])
+                return false;
+            expect(answers[-13].ok, "change back: " + answers[-13].warning);
             // A connection with a sealed password asks through PanesArea, then opens its tab.
             backend.lock();
             shell.openConnection(connectionJson(0));
@@ -391,8 +456,48 @@ Item {
             expect(isLive(d) && d.names.count === 1 && d.nameField.text === "ops" && d.userField.text === "root", "credential list");
             expect(d.passwordField.text === "" && d.passwordField.placeholderText === "saved (encrypted) — leave empty to keep" && d.forgetBox.visible, "sealed password shown");
             expect(d.usedLabel.text === "Used by 1 entry.", "used " + d.usedLabel.text);
+            d.forgetBox.click();
+            expect(!d.credentials()[0].password && backend.isSealed(JSON.parse(backend.credentialsJson())[0].password), "Forget did not just clear the draft password");
+            d.forgetBox.click();
+            expect(backend.isSealed(d.credentials()[0].password), "turning Forget off did not restore the sealed draft password");
+            d.deleteButton.click();
+        },
+        () => {
+            const box = host.messageWindow;
+            if (!isLive(box))
+                return false;
+            expect(box.title === "Delete credential" && box.text.startsWith("1 entry uses this credential."), "missing warning about shared usage");
+            box.buttons.standardButton(QQC2.DialogButtonBox.No).click();
+        },
+        () => {
+            const d = host.credentialsDialog;
+            expect(isLive(d) && d.names.count === 1 && d.nameField.text === "ops", "Cancel removed the credential");
+            d.deleteButton.click();
+        },
+        () => {
+            const box = host.messageWindow;
+            if (!isLive(box))
+                return false;
+            box.buttons.standardButton(QQC2.DialogButtonBox.Yes).click();
+        },
+        () => {
+            const d = host.credentialsDialog;
+            if (d.names.count !== 0 || d.deleteButton.enabled)
+                return false;
+            expect(credNames() === "ops", "confirmed deletion was not confined to the draft");
+            control("Add credential", d.contentItem, "helpfulAction").helpfulAction.trigger();
+            expect(d.names.count === 1 && d.nameField.text === "credential1", "empty list did not add a credential");
+            d.buttons.standardButton(QQC2.DialogButtonBox.Cancel).click();
+            expect(credNames() === "ops" && backend.credentialUsage("ops") === 1, "Cancel changed the saved credential or its reference");
+            shell.shellActions.actions["tools.credentials"].trigger();
+        },
+        () => {
+            const d = host.credentialsDialog;
+            if (!d.nameField.activeFocus) {
+                d.nameField.forceActiveFocus();
+                return false;
+            }
             // Rename with real keys; an empty name is refused.
-            d.nameField.forceActiveFocus();
             d.nameField.selectAll();
             press(d, Qt.Key_Backspace, Qt.NoModifier, "");
             d.accept();
@@ -428,6 +533,13 @@ Item {
             edit(d.nameField, "late");
             edit(d.userField, "bob");
             edit(d.passwordField, "pw3");
+            const domain = d.domainField;
+            typeInto(d, domain, "LAB");
+            expect(d.credentials()[1].domain === "LAB", "typing a domain did not change the credential draft");
+            d.list.itemAtIndex(0).click();
+            expect(d.nameField.text === "prod", "clicking the first credential did not load it");
+            d.list.itemAtIndex(1).click();
+            expect(d.nameField.text === "late" && domain.text === "LAB", "switching rows lost the typed domain");
             d.accept();
         },
         // The save finds the vault locked: the file gets no plain text, the host asks, saves again.
@@ -445,6 +557,7 @@ Item {
             expect(credNames() === "prod,late", "credentials " + credNames());
             const late = JSON.parse(backend.credentialsJson())[1];
             expect(late.user === "bob" && backend.isSealed(late.password), "new password not sealed");
+            expect(late.domain === "LAB", "RDP domain not saved");
             expect(backend.credentialUsage("prod") === 1, "references not followed the rename");
             // The same, answered with Cancel: the user is told, nothing plain reaches the disk.
             backend.lock();
@@ -487,7 +600,10 @@ Item {
             expect(k.rows.count === 1 && row.name === "id_ed25519" && row.type === "ED25519 256", "key row " + row.name + " " + row.type);
             expect(row.fingerprint.startsWith("SHA256:") && row.comment === "u7@test", "key details");
             expect(!k.copyButton.enabled && !k.agentButton.enabled && !k.installButton.enabled, "buttons without a selection");
-            k.table.currentIndex = 0;
+            const item = k.table.itemAtIndex(0);
+            if (!item)
+                return false;
+            item.click();
             expect(k.copyButton.enabled && k.agentButton.enabled && k.installButton.enabled, "buttons with a selection");
             k.copyButton.click();
             expect(k.message.text.startsWith("Public key id_ed25519.pub copied — paste it into authorized_keys"), "copy message " + k.message.text);
@@ -557,9 +673,29 @@ Item {
                 if (!result.saveToFile(shell.controller.smokeTestShot))
                     check.fail("cannot save the grab");
                 console.info("termigator vault smoke: first run done");
-                shell.requestQuit();
+                check.shotSaved = true;
             });
             expect(grabbed, "grab not started");
+        },
+        () => {
+            if (!shotSaved)
+                return false;
+            const k = host.sshKeys;
+            control("Close", k.contentItem).click();
+            expect(!k.visible, "Close left the SSH keys window open");
+            backend.sshDir = argument("--u7-ssh-dir=") + "/empty";
+            shell.shellActions.actions["tools.ssh_keys"].trigger();
+        },
+        () => {
+            const k = host.sshKeys;
+            const empty = control("Generate a key…", k.contentItem, "helpfulAction");
+            if (!empty || k.rows.count !== 0)
+                return false;
+            empty.helpfulAction.trigger();
+            expect(isLive(host.lastGenerate) && /[/\\]empty[/\\]id_ed25519$/.test(host.lastGenerate.pathField.text),
+                "generate from an empty list did not offer a path in that directory");
+            host.lastGenerate.close();
+            shell.requestQuit();
         }
     ]
 

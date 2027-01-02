@@ -2,7 +2,7 @@
 
 mod common;
 
-use termigator_core::text::distro::detect_distro;
+use termigator_core::text::distro::{detect_distro, os_release_distro};
 
 #[test]
 fn matches_golden() {
@@ -26,6 +26,14 @@ fn os_release_id_wins_over_names() {
     );
     assert_eq!(detect_distro("ID=weird\nWelcome to Debian"), Some("debian"));
     assert_eq!(detect_distro(""), None);
+}
+
+#[test]
+fn os_release_names_fall_back_to_the_parent() {
+    assert_eq!(os_release_distro("linuxmint ubuntu debian"), Some("mint"));
+    assert_eq!(os_release_distro("tuxedo ubuntu debian"), Some("ubuntu"));
+    assert_eq!(os_release_distro("proxmox "), Some("proxmox"));
+    assert_eq!(os_release_distro("openwrt lede"), None);
 }
 
 #[test]

@@ -176,12 +176,12 @@ Item {
         if (!inside(rectIn(body, win), win))
             fail("content outside the window");
         const need = body.column.implicitHeight;
-        const fits = need <= body.availableHeight + 1;
+        const fits = need - body.extraHeight <= body.availableHeight + 1;
         // Not fitting is fine only at the screen's height (then it scrolls), or below the window's
         // minimum on purpose (the smallest state, which must scroll too).
         if (!fits && phase !== 1 && !popup && win.height < body.screenHeight - 1)
             fail("content " + Math.ceil(need) + " px in " + Math.floor(body.availableHeight) + " px and the window did not grow (" + win.height + ", screen " + body.screenHeight + ")");
-        if (!fits && body.contentHeight < need - 1)
+        if (need > body.availableHeight + 1 && body.contentHeight < need - 1)
             fail("content cut off instead of scrolling");
         // Cut off on the right: a field or text that reaches past the content's edge.
         const b = rectIn(body, win);
@@ -215,37 +215,22 @@ Item {
         });
     }
 
-    property bool tabsDone: false
+    property bool groupsDone: false
 
-    function findTabs(item) {
-        if (item.currentIndex !== undefined && item.count !== undefined && item.position !== undefined && item.contentChildren !== undefined)
-            return item;
-        for (const c of item.children) {
-            const hit = findTabs(c);
-            if (hit)
-                return hit;
-        }
-        return null;
-    }
-
-    function tabbed(win) {
-        return (name === "Ssh" || name === "Rdp") && findTabs(win.contentItem) !== null;
-    }
-
-    // The editor keeps one size while its tabs are switched: the size that fits the largest tab.
-    function visitTabs(win, i, open) {
-        const bar = findTabs(win.contentItem);
-        if (i > 0 && (win.width !== open.w || win.height !== open.h || win.minimumWidth !== open.m))
-            fail("tab " + (i - 1) + " changed the window: " + open.w + "x" + open.h + " (min width " + open.m + ") -> " + win.width + "x" + win.height + " (min width " + win.minimumWidth + ")");
-        if (i >= bar.count) {
-            bar.currentIndex = 0;
-            tabsDone = true;
+    function visitGroups(win, i, open) {
+        if (win.width !== open.w || win.height !== open.h || win.minimumWidth !== open.m)
+            fail("opening a group changed the window: " + open.w + "x" + open.h + " (min width " + open.m + ") -> " + win.width + "x" + win.height + " (min width " + win.minimumWidth + ")");
+        verify(win, win.contentItem);
+        if (i === win.foldGroups.length) {
+            for (const section of win.foldGroups)
+                section.opened = false;
+            groupsDone = true;
             settle.restart();
             return;
         }
-        bar.currentIndex = i;
-        tabTimer.callback = () => visitTabs(win, i + 1, open);
-        tabTimer.restart();
+        win.foldGroups[i].opened = true;
+        groupTimer.callback = () => visitGroups(win, i + 1, open);
+        groupTimer.restart();
     }
 
     function bodyOf(win) {
@@ -273,13 +258,15 @@ Item {
         popup = job.popup === true;
         console.error("termigator layout: checking " + name);
         phase = 0;
-        tabsDone = false;
+        groupsDone = false;
         current = job.open();
         if (!current) {
             fail("did not open");
             Qt.callLater(next);
             return;
         }
+        if (["Ssh", "Rdp", "Vnc", "Serial"].includes(name) && !current.foldGroups?.length)
+            fail("editor has no folding groups");
         settle.restart();
     }
 
@@ -297,8 +284,8 @@ Item {
                 const into = kids && kids.length === 1 ? (kids[0].column !== undefined ? kids[0].column : kids[0]) : current.contentItem;
                 grown = Qt.createQmlObject(longMessage, into, "grown");
                 settle.restart();
-            } else if (phase === 0 && tabbed(win) && !tabsDone) {
-                visitTabs(win, 0, {
+            } else if (phase === 0 && win.foldGroups?.length && !groupsDone) {
+                visitGroups(win, 0, {
                     w: win.width,
                     h: win.height,
                     m: win.minimumWidth
@@ -340,7 +327,7 @@ Item {
     }
 
     Timer {
-        id: tabTimer
+        id: groupTimer
 
         property var callback: null
 
@@ -487,16 +474,6 @@ Item {
                 open: () => {
                     const d = hosts().deleteFolderDialog;
                     d.ask("lab", "Delete the folder “lab” and what is in it?", "", ["(top level)", "other"], () => {});
-                    return d;
-                }
-            },
-            {
-                name: "ConnectionTest",
-                popup: true,
-                open: () => {
-                    const h = hosts();
-                    const d = h.testDialog;
-                    d.test(h.hosts.entryJson("connection", 0));
                     return d;
                 }
             },

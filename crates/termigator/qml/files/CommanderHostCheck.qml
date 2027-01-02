@@ -530,6 +530,17 @@ Item {
         startCopy("left", "clash_up_over.txt"),
         answerClash("left", "clash_up_over.txt", "overwrite"),
         copyDoneStep(true, "clash_up_over.txt"),
+        // A link inside the folder on the host: the upload says so and writes nothing.
+        startCopy("left", "clash_linked"),
+        answerClash("left", "clash_linked", "overwrite"),
+        () => {
+            const j = doneJob();
+            if (!j)
+                return false;
+            expect(j.state === "failed" && j.stateText.indexOf("“sub”") > 0, "upload through a link " + JSON.stringify(j));
+            transfers.clearFinished();
+            lastFinished = null;
+        },
         // Download (host -> computer): the same three answers.
         startCopy("right", "clash_down_cancel.txt"),
         answerClash("right", "clash_down_cancel.txt", "cancel"),
@@ -1115,11 +1126,24 @@ Item {
             expect(acceptTransferDialog(), "copy dialog did not open");
         },
         () => {
-            if (leftSide.files.busy || rightSide.files.busy)
+            const job = doneJob();
+            if (!job || leftSide.files.busy || rightSide.files.busy)
                 return false;
-            if (rowOf(leftSide, "hcopy.txt") < 0 || rowOf(leftSide, "hcopydir") < 0)
+            expect(job.onHost === "copy" && job.owner === "left" && job.plainLabel === "2 items" && job.state === "done", "host copy " + JSON.stringify(job));
+            expect(rowOf(leftSide, "hcopy.txt") >= 0 && rowOf(leftSide, "hcopydir") >= 0, "source after host copy");
+            expect(rowOf(rightSide, "hcopy.txt") >= 0 && rowOf(rightSide, "hcopydir") >= 0, "destination after host copy");
+            lastFinished = null;
+        },
+        () => {
+            rightSide.runCopyAs(rowOf(rightSide, "hcopy.txt"), "hcopy renamed.txt");
+        },
+        () => {
+            const job = doneJob();
+            if (!job || leftSide.files.busy || rightSide.files.busy)
                 return false;
-            return rowOf(rightSide, "hcopy.txt") >= 0 && rowOf(rightSide, "hcopydir") >= 0;
+            expect(job.onHost === "copy" && job.owner === "right" && job.state === "done", "host copy-as " + JSON.stringify(job));
+            expect(rowOf(rightSide, "hcopy renamed.txt") >= 0, "destination after host copy-as");
+            lastFinished = null;
         },
         // F6 on the same host: move a file (confirmed, originals gone).
         () => {
@@ -1136,9 +1160,11 @@ Item {
             leftSide.askBox.close();
         },
         () => {
-            if (leftSide.files.busy || rightSide.files.busy)
+            const job = doneJob();
+            if (!job || leftSide.files.busy || rightSide.files.busy)
                 return false;
-            return rowOf(leftSide, "hmove.txt") < 0 && rowOf(rightSide, "hmove.txt") >= 0;
+            expect(job.onHost === "move" && job.owner === "left" && job.state === "done", "host move " + JSON.stringify(job));
+            expect(rowOf(leftSide, "hmove.txt") < 0 && rowOf(rightSide, "hmove.txt") >= 0, "listings after host move");
         },
         // Two different hosts: the right side becomes box2 at its own remote folder.
         () => {
@@ -1195,11 +1221,8 @@ Item {
             expect(jobs.length === 2 && jobs.every(j => j.relay === true && j.state === "done" && j.owner === "left" && j.plainLabel.indexOf("box → box2") >= 0), "relay copy jobs " + transfers.jobsJson());
             if (rowOf(leftSide, "relaycopy.txt") < 0 || rowOf(leftSide, "relaycopydir") < 0)
                 return false;
-            if (rowOf(rightSide, "relaycopy.txt") < 0 || rowOf(rightSide, "relaycopydir") < 0) {
-                if (!rightSide.files.busy)
-                    rightSide.files.refresh();
+            if (rowOf(rightSide, "relaycopy.txt") < 0 || rowOf(rightSide, "relaycopydir") < 0)
                 return false;
-            }
             transfers.clearFinished();
             lastFinished = null;
         },
@@ -1309,7 +1332,7 @@ Item {
             const b = find("commanderSync", view);
             expect(b !== null && b.enabled, "sync button " + (b ? b.enabled : "none"));
             expect(view.canSyncFolders, "canSyncFolders: " + view.syncBlock);
-            press(Qt.Key_S, Qt.ControlModifier | Qt.ShiftModifier);
+            b.click();
             return true;
         },
         () => {
@@ -1405,12 +1428,27 @@ Item {
             view.syncDialog.close();
         },
         () => view.syncDialog === null,
+        // The Windows probe must update the registered connection before a queued copy uses it.
+        () => {
+            leftSide.showHost(JSON.stringify({ label: "Windows", host: "win", user: "u" }), "Windows");
+        },
+        () => {
+            if (leftSide.files.busy || rowOf(leftSide, "one.txt") < 0)
+                return false;
+            const count = transfers.jobCount;
+            leftSide.runCopyAs(rowOf(leftSide, "one.txt"), "new.txt");
+            expect(leftSide.messageBox.visible && leftSide.messageBox.text.indexOf("Copying within a Windows host") >= 0, "Windows copy-as error " + leftSide.messageBox.text);
+            expect(transfers.jobCount === count, "a Windows host copy was queued");
+            leftSide.messageBox.close();
+        },
         // F4 on a host file: closing the card now warns, later saves would not be uploaded.
         () => {
             if (rightSide.files.busy)
                 return false;
             expect(tab.closeQuestion() === "", "close question before any edit: " + tab.closeQuestion());
-            rightSide.editRow(rowOf(rightSide, "r_only.txt"));
+            view.showSide(rightSide);
+            rightSide.selectRows([rowOf(rightSide, "r_only.txt")]);
+            find("commanderF4", view).click();
         },
         () => {
             if (!rightSide.files.editing)
@@ -1617,7 +1655,6 @@ Item {
             lastFinished = null;
             transfers.clearFinished();
             held.qWait = 0;
-            held.overSettle = 0;
             if (move)
                 view.moveSelected();
             else
@@ -1744,15 +1781,14 @@ Item {
         };
     }
 
-    function hostSameDone() {
+    function hostSameDone(moving) {
         return () => {
-            if (leftSide.files.busy || rightSide.files.busy || view.hostRefreshTo !== null) {
-                held.overSettle = 0;
+            const j = doneJob();
+            if (!j || leftSide.files.busy || rightSide.files.busy)
                 return false;
-            }
-            if (++held.overSettle < 4)
-                return false;
-            held.overSettle = 0;
+            expectCollision(j.owner === "left" && j.onHost === (moving ? "move" : "copy") && j.state === "done", "host job " + JSON.stringify(j));
+            transfers.clearFinished();
+            lastFinished = null;
         };
     }
 
@@ -1861,7 +1897,7 @@ Item {
                 "prefix": "ch_same",
                 "placeFrom": dir => hostPlaceStep("left", true, entryJson, "box", dir),
                 "placeTo": dir => hostPlaceStep("right", true, entryJson, "box", dir),
-                "done": () => hostSameDone()
+                "done": moving => hostSameDone(moving)
             }
         ];
         const checks = [];

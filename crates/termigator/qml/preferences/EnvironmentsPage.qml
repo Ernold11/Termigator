@@ -4,6 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // Settings → Labels: the names and colors of the entry/folder labels. The
 // stable id is never shown; entries store it, so renaming a label keeps every mark.
@@ -27,7 +28,8 @@ Item {
         return (list || []).map(e => ({
                     "id": e.id,
                     "name": e.name,
-                    "color": e.color
+                    "color": e.color,
+                    "ask_close": e.ask_close
                 }));
     }
 
@@ -44,7 +46,8 @@ Item {
             out.push({
                 "id": e.id,
                 "name": e.name,
-                "color": e.color
+                "color": e.color,
+                "ask_close": e.ask_close
             });
         }
         return out;
@@ -81,7 +84,8 @@ Item {
         rowModel.append({
             "id": nextId(),
             "name": qsTr("New label"),
-            "color": "#9b59b6"
+            "color": "#9b59b6",
+            "ask_close": false
         });
         commit();
     }
@@ -146,7 +150,7 @@ Item {
                     Layout.fillWidth: true
                     text: model.name
                     placeholderText: qsTr("Label name")
-                    placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+                    placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
                     Accessible.name: qsTr("Label name")
                     onTextEdited: {
                         rowModel.setProperty(index, "name", text);
@@ -177,6 +181,19 @@ Item {
                             text: model.color || qsTr("No color")
                             elide: Text.ElideRight
                         }
+                    }
+                }
+
+                QQC2.CheckBox {
+                    text: qsTr("Ask before closing")
+                    checked: model.ask_close
+                    Accessible.name: qsTr("Ask before closing: %1").arg(model.name || model.id)
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: qsTr("Closing a session with this label always asks, even when the general questions are off.")
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    onToggled: {
+                        rowModel.setProperty(index, "ask_close", checked);
+                        page.commit();
                     }
                 }
 

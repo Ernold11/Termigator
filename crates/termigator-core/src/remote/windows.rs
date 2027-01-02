@@ -93,6 +93,32 @@ foreach ($e in Get-ChildItem -LiteralPath $dir.FullName -Force) {{
     ))
 }
 
+/// [`super::upload_links::list_argv`] for the folder `path`.
+pub fn list_links(path: &[u8]) -> Vec<u8> {
+    use super::upload_links::{END, START};
+    encoded(&format!(
+        r#"Out "{START}`0"
+$root = Native {path}
+if (Test-Path -LiteralPath $root -PathType Container) {{
+  $root = (Get-Item -LiteralPath $root -Force).FullName.TrimEnd('\')
+  function Found([string]$p) {{ Out ('.' + $p.Substring($root.Length).Replace('\', '/') + "`0") }}
+  $todo = New-Object System.Collections.Generic.Stack[string]
+  $todo.Push($root)
+  while ($todo.Count) {{
+    $d = $todo.Pop()
+    try {{ $items = @(Get-ChildItem -LiteralPath $d -Force) }} catch {{ Found $d; continue }}
+    foreach ($e in $items) {{
+      if (($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $e.LinkType) {{ Found $e.FullName }}
+      elseif ($e.PSIsContainer) {{ $todo.Push($e.FullName) }}
+    }}
+  }}
+}}
+Out "{END}`0"
+"#,
+        path = ps_string(path),
+    ))
+}
+
 /// `<size> <mtime seconds>` ([`super::listing::RemoteOps::stat_argv`]).
 pub fn stat(path: &[u8]) -> Vec<u8> {
     encoded(&format!(

@@ -19,6 +19,11 @@ use crate::text::snippets::{text_to_send, waiting_for_user_input};
 pub const STARTUP_QUIET: Duration = Duration::from_millis(800);
 /// Startup commands are dropped when they could not be typed this long after the spawn.
 pub const STARTUP_GIVE_UP: Duration = Duration::from_secs(30);
+/// A session that ends its output with a line break (a banner, a warning of ssh's, a log) may still
+/// be logging in: it counts as connected after this much quiet instead of [`STARTUP_QUIET`].
+pub const LOGIN_LINE_QUIET: Duration = Duration::from_secs(5);
+/// Output that never pauses counts as a connected session after this long.
+pub const LOGIN_BUSY: Duration = Duration::from_secs(10);
 /// How much trailing output the password / host-key prompt guard looks at.
 pub const STARTUP_TAIL_CHARS: usize = 512;
 /// Auto-reconnect attempts before giving up.
@@ -196,6 +201,8 @@ pub enum Effect {
     SetTooltip(String),
     /// New tab icon.
     SetIcon(TabIcon),
+    /// The session is still logging in (`true`), or connected as far as its output tells.
+    SetConnecting(bool),
     /// Red tab title while a session log is written.
     SetLogMarker(bool),
     /// Show the "Session stopped" overlay with this text; take focus only if it was in this tab
@@ -266,6 +273,18 @@ pub struct SessionSpec {
     /// the answer to a password prompt), without a folder
     /// report (OSC 7) and not with ssh's own 255 (Windows PowerShell 5 even exits with 0).
     pub plain_inner: Option<String>,
+    /// An SSH session: [`Effect::SetConnecting`] tells when its login is over.
+    pub watch_login: bool,
+}
+
+/// A login under way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Login {
+    tail: String,
+    /// When the output so far counts as a session's, unless it asks for something.
+    settled_at: Option<Duration>,
+    /// The first output since the start or the last question.
+    since: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,6 +332,7 @@ pub struct Session {
     phase: Phase,
     spawned_at: Option<Duration>,
     startup: Option<Startup>,
+    login: Option<Login>,
     icon: TabIcon,
     attention: Option<(Attention, TabIcon)>,
     /// The tooltip of the dead session ([`STOPPED_TOOLTIP`] / [`GAVE_UP_TOOLTIP`]), which
@@ -337,6 +357,7 @@ impl Session {
             phase: Phase::Running,
             spawned_at: None,
             startup: None,
+            login: None,
             icon: TabIcon::None,
             attention: None,
             stopped_tip: None,
@@ -368,10 +389,8 @@ impl Session {
             Phase::Reconnecting { next_tick, .. } => Some(next_tick),
             _ => None,
         };
-        match (startup, reconnect) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let login = self.login.as_ref().and_then(|l| l.settled_at);
+        [startup, reconnect, login].into_iter().flatten().min()
     }
 
     /// Apply `event` at time `now` and return what the GUI must do, in order.
@@ -490,6 +509,10 @@ impl Session {
                 quiet_at: None,
                 give_up_at: now + STARTUP_GIVE_UP,
             });
+        if self.spec.watch_login {
+            self.login = Some(Login::default());
+            return vec![Effect::SetConnecting(true)];
+        }
         Vec::new()
     }
 
@@ -527,6 +550,21 @@ impl Session {
             }
             s.quiet_at = Some(now + STARTUP_QUIET);
         }
+        if self.saw_folder && self.login.take().is_some() {
+            return vec![Effect::SetConnecting(false)];
+        }
+        if let Some(l) = self.login.as_mut() {
+            l.tail.extend(data.iter().map(|&b| char::from(b)));
+            let extra = l.tail.chars().count().saturating_sub(STARTUP_TAIL_CHARS);
+            l.tail = l.tail.chars().skip(extra).collect();
+            let quiet = if l.tail.ends_with('\n') {
+                LOGIN_LINE_QUIET
+            } else {
+                STARTUP_QUIET
+            };
+            let since = *l.since.get_or_insert(now);
+            l.settled_at = Some((now + quiet).min(since + LOGIN_BUSY));
+        }
         Vec::new()
     }
 
@@ -540,6 +578,17 @@ impl Session {
             if !waiting_for_user_input(&s.tail) {
                 out.push(Effect::SendStartupCommands(text_to_send(&s.commands, true)));
                 self.startup = None;
+            }
+        }
+        if let Some(l) = self.login.as_mut()
+            && l.settled_at.is_some_and(|t| t <= now)
+        {
+            l.settled_at = None;
+            if waiting_for_user_input(&l.tail) {
+                l.since = None;
+            } else {
+                self.login = None;
+                out.push(Effect::SetConnecting(false));
             }
         }
         if self.startup.as_ref().is_some_and(|s| s.give_up_at <= now) {
@@ -595,6 +644,7 @@ impl Session {
             }];
         }
         self.startup = None;
+        self.login = None;
         self.icon = TabIcon::Disconnected;
         // The disconnect icon replaces a bell / activity mark: clearing that mark later must not
         // bring back the icon and tooltip of the session that was alive when it was set.

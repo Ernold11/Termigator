@@ -1,9 +1,6 @@
 //! The Files local pane from the keyboard (`qml/files/FilesKeysSmoke.qml`), next to a local
 //! shell and without a server: arrows, Enter / Backspace, F2, Ctrl+N, Delete, Shift+F10 and no
 //! reaction while the path field has the focus; then what is on the disk.
-// The check compares `/`-separated folders; the Windows build is checked on the VM by hand.
-#![cfg(unix)]
-
 mod common;
 
 use std::fs;

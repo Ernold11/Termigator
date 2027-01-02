@@ -378,6 +378,11 @@ fn accent_follows_the_desktop_until_one_is_chosen() {
     draft["accent_color"] = json!("");
     apply_values(&mut c, &draft);
     assert_eq!(configured_accent(&c), "");
+    // "desktop" holds against a theme's own accent; it survives a round trip.
+    draft["accent_color"] = json!(" Desktop ");
+    apply_values(&mut c, &draft);
+    assert_eq!(configured_accent(&c), "desktop");
+    assert_eq!(page_values(&c)["accent_color"], "desktop");
     assert_eq!(
         configured_accent(&cfg("window: {accent_color: '#12345'}")),
         ""
@@ -417,13 +422,23 @@ fn sidebar_keep_tab_defaults_off_and_round_trips() {
 }
 
 #[test]
-fn commander_experimental_defaults_off_and_round_trips() {
+fn animations_default_on_and_round_trip() {
     let mut c = cfg("{}");
     let mut draft = page_values(&c);
-    assert_eq!(draft["commander_experimental"], false);
-    draft["commander_experimental"] = json!(true);
+    assert_eq!(draft["animations"], true);
+    draft["animations"] = json!(false);
     apply_values(&mut c, &draft);
-    assert_eq!(page_values(&c)["commander_experimental"], true);
+    assert_eq!(page_values(&c)["animations"], false);
+}
+
+#[test]
+fn active_pane_line_defaults_on_and_round_trips() {
+    let mut c = cfg("{}");
+    let mut draft = page_values(&c);
+    assert_eq!(draft["active_pane_line"], true);
+    draft["active_pane_line"] = json!(false);
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["active_pane_line"], false);
 }
 
 #[test]
@@ -455,6 +470,31 @@ fn resource_footer_style_is_colour_by_default_and_stored_only_when_changed() {
     draft["resource_footer_style"] = json!("color");
     apply_values(&mut c, &draft);
     assert_eq!(page_values(&c)["resource_footer_style"], "color");
+}
+
+#[test]
+fn resource_footer_place_is_shared_by_default_and_stored_only_when_changed() {
+    let mut c = cfg("{}");
+    let mut draft = page_values(&c);
+    assert_eq!(draft["resource_footer_place"], "one");
+    apply_values(&mut c, &draft);
+    assert_eq!(section(&c, "window").get("resource_footer_per_pane"), None);
+
+    draft["resource_footer_place"] = json!("panes");
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["resource_footer_place"], "panes");
+    assert_eq!(
+        section(&c, "window").get("resource_footer_per_pane"),
+        Some(&Value::Bool(true))
+    );
+
+    draft["resource_footer_place"] = json!("one");
+    apply_values(&mut c, &draft);
+    assert_eq!(page_values(&c)["resource_footer_place"], "one");
+    assert_eq!(
+        section(&c, "window").get("resource_footer_per_pane"),
+        Some(&Value::Bool(false))
+    );
 }
 
 #[test]

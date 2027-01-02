@@ -327,7 +327,7 @@ fn line_breaks_in_values_do_not_inject_directives() {
             out.text
         );
     }
-    assert!(out.text.contains("RemoteCommand \"ls ProxyCommand evil\""));
+    assert!(out.text.contains("RemoteCommand ls ProxyCommand evil\n"));
 }
 
 #[test]
@@ -375,6 +375,22 @@ fn restore_puts_the_backup_back_and_keeps_the_old_files() {
         fs::read_to_string(&ses).expect("read"),
         "- {label: a, host: h}\n"
     );
+
+    // The connections would stay, but the program could not read them afterwards.
+    fs::write(&cfg, "window: {menubar: true}\n").expect("write");
+    fs::remove_file(before_restore_path(&cfg)).expect("remove");
+    for broken in [b"[\n".as_slice(), b"\xff\xfe"] {
+        fs::write(&ses, broken).expect("write");
+        let err = restore_backup(&z, &cfg, &ses).expect_err("session.yaml is broken");
+        assert!(err.contains("session.yaml"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&cfg).expect("read"),
+            "window: {menubar: true}\n"
+        );
+        assert!(!before_restore_path(&cfg).exists());
+    }
+    fs::remove_file(&ses).expect("remove");
+    assert_eq!(restore_backup(&z, &cfg, &ses), Ok(false));
 }
 
 #[test]
@@ -408,4 +424,104 @@ fn restore_refuses_a_bad_zip_without_writing() {
     fs::write(&z, "not a zip").expect("write");
     let err = restore_backup(&z, &cfg, &ses).expect_err("text file");
     assert!(err.starts_with("not a Termigator backup"), "{err}");
+}
+
+/// OpenSSH takes the rest of these lines literally: quotes around the whole value would be
+/// part of the command.
+#[test]
+fn command_options_are_written_as_they_are_and_come_back() {
+    let dir = tmp("cmd");
+    let yaml = r#"
+- label: a
+  host: h
+  user: u
+  remote_command: '"/opt/my tool/run" --name "a b"'
+  extra_ssh_args: [-o, 'ProxyCommand="/opt/my tool/nc" %h "%p"', -o, 'localcommand=echo connected to %h',
+    -o, 'KnownHostsCommand=/usr/bin/printf %s %H', -o, 'SendEnv=FOO BAR', -o, 'SetEnv=A=1 B=2',
+    -i, '/home/x/my key', -o, 'UserKnownHostsFile=/tmp/a /tmp/b']
+"#;
+    let Value::Seq(conns) = doc::load(yaml).expect("yaml") else {
+        panic!("seq")
+    };
+    let text = export_ssh_config(&conns, NOW).text;
+    for line in [
+        r#"    RemoteCommand "/opt/my tool/run" --name "a b""#,
+        r#"    ProxyCommand "/opt/my tool/nc" %h "%p""#,
+        "    localcommand echo connected to %h",
+        "    KnownHostsCommand /usr/bin/printf %s %H",
+        "    SendEnv FOO BAR",
+        "    SetEnv A=1 B=2",
+        "    UserKnownHostsFile /tmp/a /tmp/b",
+        r#"    IdentityFile "/home/x/my key""#,
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line} in:\n{text}");
+    }
+    let f = dir.join("c.conf");
+    fs::write(&f, &text).expect("write");
+    let res = parse_ssh_config(&f, &dir, "tester");
+    let row = &res.connections[0];
+    assert_eq!(
+        row.get("remote_command"),
+        Some(&Value::Str(r#""/opt/my tool/run" --name "a b""#.into()))
+    );
+    let extra = format!("{:?}", row.get("extra_ssh_args"));
+    for want in [
+        r#"ProxyCommand=\"/opt/my tool/nc\" %h \"%p\""#,
+        "LocalCommand=echo connected to %h",
+        "SendEnv=FOO BAR",
+    ] {
+        assert!(extra.contains(want), "{want} not in {extra}");
+    }
+    let Some(g) = ssh_g(&f, "a") else {
+        live::skip(
+            "command_options_are_written_as_they_are",
+            "ssh not installed",
+        );
+        return;
+    };
+    assert_eq!(g["remotecommand"], r#""/opt/my tool/run" --name "a b""#);
+    assert_eq!(g["proxycommand"], r#""/opt/my tool/nc" %h "%p""#);
+    assert_eq!(g["localcommand"], "echo connected to %h");
+}
+
+/// A failed second write leaves both files as they were, so a retry starts from the original.
+#[test]
+fn a_failed_restore_puts_both_files_back() {
+    let dir = tmp("restore-rollback");
+    let ro = dir.join("ro");
+    fs::create_dir_all(&ro).expect("ro");
+    let (cfg, ses) = (dir.join("config.yaml"), dir.join("session.yaml"));
+    // Reading says "not there", writing is refused.
+    std::os::unix::fs::symlink(ro.join("session.yaml"), &ses).expect("link");
+    let z = dir.join("b.zip");
+    build_backup_zip(
+        &z,
+        &[
+            ("config.yaml", b"window: {menubar: true}\n".to_vec()),
+            ("session.yaml", b"[]\n".to_vec()),
+        ],
+        "",
+    )
+    .expect("zip");
+    let mode = |m| fs::set_permissions(&ro, fs::Permissions::from_mode(m)).expect("chmod");
+    // Not UTF-8: a broken current file is a reason to restore, and must come back as it was.
+    let original = b"window: {} # \xff\n";
+    fs::write(&cfg, original).expect("write");
+    mode(0o555);
+    if fs::write(ro.join("probe"), "").is_ok() {
+        mode(0o755);
+        return; // root ignores modes
+    }
+    restore_backup(&z, &cfg, &ses).expect_err("session.yaml cannot be written");
+    assert_eq!(fs::read(&cfg).expect("read"), original);
+    // config.yaml did not exist before: it goes again.
+    fs::remove_file(&cfg).expect("rm");
+    restore_backup(&z, &cfg, &ses).expect_err("session.yaml cannot be written");
+    assert!(!cfg.exists(), "a new config.yaml stayed");
+    // And the retry keeps the original beside the restored file.
+    fs::write(&cfg, original).expect("write");
+    restore_backup(&z, &cfg, &ses).expect_err("session.yaml cannot be written");
+    mode(0o755);
+    assert_eq!(restore_backup(&z, &cfg, &ses), Ok(true));
+    assert_eq!(fs::read(before_restore_path(&cfg)).expect("read"), original);
 }

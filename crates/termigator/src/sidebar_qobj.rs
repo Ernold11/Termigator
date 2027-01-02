@@ -18,18 +18,21 @@
 
 use std::pin::Pin;
 
-use cxx_qt::{CxxQtType, Threading};
+use cxx_qt::CxxQtType;
 use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QStringList, QUrl,
     QVariant,
 };
 use termigator_core::config::doc::Value;
-use termigator_core::connectivity::probe_connection;
+use termigator_core::config::model::value_str;
 use termigator_core::hosts::{self, HostList, Outcome, RowKind};
+use termigator_core::hosttree::{current_entry_index, entry_label, recent_connections};
 use termigator_core::proto::ssh;
 
 use crate::inject::Injected;
 use crate::shell_qobj::{self, AppState};
+
+mod availability;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -87,17 +90,22 @@ pub mod qobject {
 
     #[auto_cxx_name]
     extern "RustQt" {
-        /// The probe started by `test_connection` with this token has finished.
-        #[qsignal]
-        fn probe_finished(self: Pin<&mut HostListModel>, token: i32, report_json: QString);
-
         /// Rebuilds the rows from the config.
         #[qinvokable]
         fn refresh(self: Pin<&mut HostListModel>);
 
+        /// Saved connection indices matching the running connection tabs.
+        #[qinvokable]
+        fn open_host_indices(self: &HostListModel, connections_json: &QString) -> QVariant;
+
         /// The search text changed.
         #[qinvokable]
         fn set_filter(self: Pin<&mut HostListModel>, text: &QString);
+
+        /// `{"<connection index>": "names"}`: the containers and guests listed under each host,
+        /// which the search finds too.
+        #[qinvokable]
+        fn set_workload_names(self: Pin<&mut HostListModel>, names_json: &QString);
 
         /// Expands / collapses a folder or Recent; returns the rows of `keep` after the rebuild.
         #[qinvokable]
@@ -300,6 +308,22 @@ pub mod qobject {
         #[qinvokable]
         fn open_json(self: &HostListModel, kind: &QString, index: i32) -> QString;
 
+        /// A short, label-only list for the empty pane, in the same order as Recent.
+        #[qinvokable]
+        fn recent_hosts(self: &HostListModel) -> QVariant;
+
+        #[qinvokable]
+        fn is_pinned(self: &HostListModel, index: i32) -> bool;
+
+        #[qinvokable]
+        fn set_pinned(self: &HostListModel, index: i32, pinned: bool) -> QVariant;
+
+        #[qinvokable]
+        fn watch_availability(self: Pin<&mut HostListModel>, active: bool, open_hosts: &QString);
+
+        #[qsignal]
+        fn availability_changed(self: Pin<&mut HostListModel>, statuses: QVariant, enabled: bool);
+
         #[qinvokable]
         fn delete_group(self: Pin<&mut HostListModel>, path: &QString) -> QVariant;
 
@@ -323,14 +347,6 @@ pub mod qobject {
         #[qinvokable]
         fn icon_choices(self: &HostListModel) -> QVariant;
 
-        /// Starts the reachability probe of a connection (JSON) off the GUI thread; the result
-        /// arrives as `probe_finished(token, …)`. Returns the token.
-        #[qinvokable]
-        fn test_connection(self: Pin<&mut HostListModel>, entry_json: &QString) -> i32;
-
-        #[qinvokable]
-        fn probe_title(self: &HostListModel, entry_json: &QString) -> QString;
-
         /// `{"<kind>": "<why it cannot be opened here>"}` for the New connection menus; kinds
         /// that can be opened are left out (Linux: none; Windows: serial, VNC / Telnet without a client).
         #[qinvokable]
@@ -352,7 +368,7 @@ pub mod qobject {
 
 // ---- Rows for QML ------------------------------------------------------------------------
 
-const ROLES: [&str; 18] = [
+const ROLES: [&str; 20] = [
     "depth",
     "kind",
     "label",
@@ -371,6 +387,8 @@ const ROLES: [&str; 18] = [
     "environmentName",
     "environmentColor",
     "environmentInherited",
+    "connectionIndex",
+    "pinnedShortcut",
 ];
 /// `Qt::UserRole`.
 const USER_ROLE: i32 = 0x0100;
@@ -384,6 +402,7 @@ pub struct HostListModelRust {
     deps: Injected,
     status: QString,
     hint: QString,
+    availability: availability::Worker,
 }
 
 fn qs(s: &str) -> QString {
@@ -472,11 +491,20 @@ impl qobject::HostListModel {
             10 => QVariant::from(&v.row.expanded),
             11 => QVariant::from(&v.row.has_children),
             12 => text(&v.tooltip),
-            13 => QVariant::from(&(!v.row.in_recent && v.row.kind != RowKind::Recent)),
+            13 => QVariant::from(&(!v.row.is_shortcut() && v.row.kind != RowKind::Recent)),
             14 => text(&v.environment),
             15 => text(&v.environment_name),
             16 => text(&v.environment_color),
             17 => QVariant::from(&v.environment_inherited),
+            18 => {
+                let index = if v.row.kind == RowKind::Connection {
+                    i32::try_from(v.row.index).unwrap_or(-1)
+                } else {
+                    -1
+                };
+                QVariant::from(&index)
+            }
+            19 => QVariant::from(&v.row.in_pinned),
             _ => QVariant::default(),
         }
     }
@@ -491,6 +519,19 @@ impl qobject::HostListModel {
 
     fn row_count(&self, _parent: &QModelIndex) -> i32 {
         i32::try_from(self.list.row_count()).unwrap_or(i32::MAX)
+    }
+
+    fn open_host_indices(&self, connections_json: &QString) -> QVariant {
+        let Value::Seq(connections) = parse_json("openHostIndices", connections_json) else {
+            return crate::qml_variant::from_json(&serde_json::json!([]));
+        };
+        let indices: Vec<_> = self.with_list(|_, app| {
+            connections
+                .iter()
+                .filter_map(|conn| current_entry_index(&app.cfg, conn))
+                .collect()
+        });
+        crate::qml_variant::from_json(&serde_json::json!(indices))
     }
 
     fn refresh(mut self: Pin<&mut Self>) {
@@ -512,6 +553,21 @@ impl qobject::HostListModel {
     fn set_filter(mut self: Pin<&mut Self>, text: &QString) {
         let changed = self.as_mut().rust_mut().list.set_filter(&text.to_string());
         if changed {
+            self.as_mut().refresh();
+        }
+    }
+
+    fn set_workload_names(mut self: Pin<&mut Self>, names_json: &QString) {
+        let names = match parse_json("setWorkloadNames", names_json) {
+            Value::Map(pairs) => pairs
+                .iter()
+                .filter_map(|(index, names)| {
+                    Some((value_str(index).parse().ok()?, value_str(names)))
+                })
+                .collect(),
+            _ => std::collections::HashMap::new(),
+        };
+        if self.as_mut().rust_mut().list.set_workload_names(names) {
             self.as_mut().refresh();
         }
     }
@@ -806,6 +862,28 @@ impl qobject::HostListModel {
             .unwrap_or_default()
     }
 
+    fn recent_hosts(&self) -> QVariant {
+        self.with_list(|_, app| {
+            let rows: Vec<_> = recent_connections(&app.cfg)
+                .into_iter()
+                .take(3)
+                .map(
+                    |(index, conn)| serde_json::json!({"index": index, "label": entry_label(conn)}),
+                )
+                .collect();
+            crate::qml_variant::from_json(&serde_json::json!(rows))
+        })
+    }
+
+    fn is_pinned(&self, index: i32) -> bool {
+        self.with_list(|list, app| list.is_pinned(&app.cfg, index))
+    }
+
+    fn set_pinned(&self, index: i32, pinned: bool) -> QVariant {
+        let out = self.with_list(|list, app| list.set_pinned(&mut app.cfg, index, pinned));
+        outcome_variant(&out)
+    }
+
     fn delete_group(mut self: Pin<&mut Self>, path: &QString) -> QVariant {
         let out = self
             .as_mut()
@@ -843,32 +921,6 @@ impl qobject::HostListModel {
 
     fn icon_choices(&self) -> QVariant {
         crate::qml_variant::from_json(&self.list.icon_choices_value(theme_icon))
-    }
-
-    fn test_connection(mut self: Pin<&mut Self>, entry_json: &QString) -> i32 {
-        let conn = parse_json("test_connection", entry_json);
-        if !matches!(conn, Value::Map(_)) {
-            return -1;
-        }
-        let (timeout, token) = self
-            .as_mut()
-            .rust_mut()
-            .with_list_mut(|list, app| (hosts::probe_timeout(&app.cfg), list.next_probe_token()));
-        let thread = self.qt_thread();
-        // A plain thread; a probe cannot be interrupted, and once the model is gone the
-        // queued result is dropped.
-        let spawned = std::thread::Builder::new()
-            .name("termigator-probe".to_owned())
-            .spawn(move || {
-                let text = hosts::report_json(&probe_connection(&conn, timeout, true));
-                let _ = thread.queue(move |m| m.probe_finished(token, qs(&text)));
-            });
-        if spawned.is_ok() { token } else { -1 }
-    }
-
-    fn probe_title(&self, entry_json: &QString) -> QString {
-        let conn = parse_json("probe_title", entry_json);
-        qs(&self.with_list(|list, _| list.probe_title(&conn)))
     }
 
     fn kind_support(&self) -> QVariant {

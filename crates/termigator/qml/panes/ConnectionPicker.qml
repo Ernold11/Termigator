@@ -4,6 +4,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 
 // File → Connect to… (and File → New tab under window.new_tab_picker, issue #6): pick where
 // the tab goes; centred over its parent, the terminal panes. "Local shell" is the first row,
@@ -22,7 +23,10 @@ QQC2.Popup {
     property var completions: []
     // The first row; callers that pick files (Commander) name this computer instead of a shell.
     property string localLabel: qsTr("Local shell")
-    // The rows: {text, local}.
+    // Containers and guests to offer as well: {text, host, …} (HostsWorkloads.targets).
+    property var workloads: []
+    property var openWorkload: null // fn(one of them)
+    // The rows: {text, local, workload}.
     readonly property var rows: {
         const needle = field.text.trim().toLowerCase();
         const out = [];
@@ -36,6 +40,14 @@ QQC2.Popup {
                 out.push({
                     "text": c,
                     "local": false
+                });
+        }
+        for (const w of workloads) {
+            if (w.text.toLowerCase().includes(needle))
+                out.push({
+                    "text": w.text,
+                    "local": false,
+                    "workload": w
                 });
         }
         return out;
@@ -62,6 +74,11 @@ QQC2.Popup {
         if (row && row.local) {
             close();
             localShell();
+            return;
+        }
+        if (row && row.workload) {
+            close();
+            openWorkload(row.workload);
             return;
         }
         const target = row ? row.text : field.text.trim();
@@ -139,18 +156,20 @@ QQC2.Popup {
                 required property int index
                 required property var modelData
                 // The label of the host, as its tab and its row in Hosts show it.
-                readonly property var label: modelData.local ? null : picker.controller.quickLabel(modelData.text)
+                readonly property var label: modelData.local ? null : picker.controller.quickLabel(modelData.workload ? modelData.workload.host : modelData.text)
 
                 width: ListView.view.width
                 text: modelData.text
-                icon.name: modelData.local ? "utilities-terminal" : "network-connect"
+                // Our style tints a full-colour icon into a square.
+                icon.name: modelData.local || modelData.workload ? (Look.styled ? "utilities-terminal-symbolic" : "utilities-terminal") : "network-connect"
                 highlighted: ListView.isCurrentItem
                 focusPolicy: Qt.NoFocus
                 Accessible.description: label ? label.name : ""
                 // The picker is its own window, so the main window (and the style's selection
                 // colour) goes inactive: on Windows that is near the background under white text.
                 background: Rectangle {
-                    color: row.highlighted ? activePalette.highlight : row.hovered ? Qt.alpha(activePalette.highlight, 0.2) : "transparent"
+                    // Our style's ink is Look.selectedText: the fill has to be its pair.
+                    color: row.highlighted ? (Look.styled ? Look.selected : activePalette.highlight) : row.hovered ? (Look.styled ? Look.hover : Qt.alpha(activePalette.highlight, 0.2)) : "transparent"
                     radius: Kirigami.Units.cornerRadius
 
                     EnvMark {

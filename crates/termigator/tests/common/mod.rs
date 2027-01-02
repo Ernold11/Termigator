@@ -39,6 +39,98 @@ pub fn write_executable(path: &std::path::Path, body: &str) {
     );
 }
 
+/// Prepends fixture programs without assuming a platform's PATH separator.
+pub fn prepend_path(dirs: &[&Path]) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(
+        dirs.iter()
+            .map(|p| std::borrow::Cow::Borrowed(p.as_os_str()))
+            .chain(
+                std::env::split_paths(&path).map(|p| std::borrow::Cow::Owned(p.into_os_string())),
+            ),
+    )
+    .expect("test PATH")
+}
+
+pub fn build_windows_ssh(bin: &Path) {
+    fs::create_dir_all(bin).expect("stub bin directory");
+    let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+    if let Some(linker) = std::env::var_os("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER") {
+        rustc
+            .arg("-C")
+            .arg(format!("linker={}", linker.to_string_lossy()));
+    }
+    let out = rustc
+        .args(["--edition=2024", "-o"])
+        .arg(bin.join("ssh.exe"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/ssh_stub.rs"))
+        .output()
+        .expect("run rustc for the SSH fixture");
+    assert!(
+        out.status.success(),
+        "build ssh.exe: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A fake SSH client for tunnels: record each invocation, then fail or wait to be stopped.
+pub fn tunnel_ssh_stub(dir: &Path) -> PathBuf {
+    let (bin, pids, args) = (dir.join("bin"), dir.join("pids"), dir.join("args"));
+    for subdir in [&bin, &pids, &args] {
+        fs::create_dir_all(subdir).expect("SSH fixture directory");
+    }
+    if cfg!(windows) {
+        build_windows_ssh(&bin);
+    } else {
+        let script = format!(
+            "#!/bin/sh\n\
+             echo $$ > '{pids}'/$$\n\
+             printf '%s\\n' \"$@\" > '{args}'/$$\n\
+             case \"$*\" in '-O check '*) echo 'Control socket connect(x): No such file or directory' >&2; exit 255;; esac\n\
+             case \"$*\" in *fail:1*) echo 'Could not request local forwarding.' >&2; exit 255;; esac\n\
+             exec sleep 60\n",
+            pids = pids.display(),
+            args = args.display()
+        );
+        write_executable(&bin.join("ssh"), &script);
+    }
+    bin
+}
+
+/// Git for Windows, not the WSL bash on PATH. The test can also use a nonstandard installation.
+pub fn git_bash() -> Option<PathBuf> {
+    let git = std::env::var_os("TERMIGATOR_TEST_GIT_DIR").map_or_else(
+        || {
+            let root =
+                std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+            PathBuf::from(root).join("Git")
+        },
+        PathBuf::from,
+    );
+    let bash = git.join("bin/bash.exe");
+    if bash.is_file() {
+        Some(bash)
+    } else {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "Skipping {}: Git for Windows bash.exe not found at {}",
+            std::thread::current().name().unwrap_or("smoke test"),
+            bash.display()
+        );
+        None
+    }
+}
+
+pub fn git_bash_path(bash: &Path, stub_bin: Option<&Path>) -> std::ffi::OsString {
+    let git = bash.parent().and_then(Path::parent).expect("Git directory");
+    let tools = git.join("usr/bin");
+    match stub_bin {
+        Some(bin) => prepend_path(&[bin, &tools]),
+        None => prepend_path(&[&tools]),
+    }
+}
+
 pub struct Launched {
     pub child: Child,
     pub config: PathBuf,
@@ -141,6 +233,31 @@ pub fn launch_env(name: &str, config_yaml: &str, args: &[&str], env: &[(&str, &s
     launch_files(name, &[("config.yaml", config_yaml)], args, env)
 }
 
+/// Whether the smokes run in another interface style than the default (see [`in_style`]).
+#[allow(dead_code)] // not every test file asks
+pub fn styled() -> bool {
+    std::env::var_os("TERMIGATOR_SMOKE_STYLE").is_some_and(|v| !v.is_empty())
+}
+
+/// TERMIGATOR_SMOKE_STYLE=<style>: the smokes with that interface style wherever a config names none
+/// (by hand: `TERMIGATOR_SMOKE_STYLE=Termigator.Style cargo test ...`).
+#[allow(dead_code)] // files_smoke.rs starts the binary itself
+pub fn in_style(yaml: &str) -> String {
+    let style = std::env::var("TERMIGATOR_SMOKE_STYLE").unwrap_or_default();
+    if style.is_empty() || yaml.contains("quick_style") {
+        return yaml.to_owned();
+    }
+    let line = format!("quick_style: {style}");
+    if yaml.contains("window: {") {
+        yaml.replacen("window: {", &format!("window: {{{line}, "), 1)
+    } else if yaml.contains("window:\n") {
+        yaml.replacen("window:\n", &format!("window:\n  {line}\n"), 1)
+    } else {
+        let rest = if yaml.trim() == "{}" { "" } else { yaml };
+        format!("window: {{{line}}}\n{rest}")
+    }
+}
+
 /// [`launch_env`] with any files in the config dir (`config.yaml`, `session.yaml`, …).
 pub fn launch_files(
     name: &str,
@@ -153,6 +270,11 @@ pub fn launch_files(
     let config = dir.join("config");
     fs::create_dir_all(&config).expect("config dir");
     for (file, text) in files {
+        let text = if *file == "config.yaml" {
+            in_style(text)
+        } else {
+            text.to_string()
+        };
         fs::write(config.join(file), text).expect("config file");
     }
     // A Unix socket path must fit in sun_path (108 bytes); the target dir may be deeper.

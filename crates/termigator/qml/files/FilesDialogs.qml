@@ -162,7 +162,7 @@ Item {
             menu.takeItem(0).destroy();
         const s = JSON.parse(panel.files.bookmarkState());
         const add = (text, fn, enabled) => {
-            menu.addItem(menuItemRef.createObject(null, {
+            menu.addItem(menuItemRef.createObject(menu.contentItem, {
                 "text": text,
                 "run": fn,
                 "enabled": enabled
@@ -171,7 +171,7 @@ Item {
         add(qsTr("Bookmark this folder"), () => panel.files.addBookmark(), s.canAdd);
         add(qsTr("Remove bookmark"), () => panel.files.removeBookmark(), s.canRemove);
         if (s.marks.length > 0)
-            menu.addItem(separatorRef.createObject(null));
+            menu.addItem(separatorRef.createObject(menu.contentItem));
         for (const m of s.marks)
             add(m, () => navigateFn(m), true);
     }
@@ -179,7 +179,7 @@ Item {
     // Compare / sync a local folder with the current remote one. `direction` for the Commander
     // card ("upload" | "download" | "both"); the Files panel keeps the dialog's default.
     function synchronize(localDir, direction) {
-        if (!panel.files.hasTarget || panel.files.cwd === "")
+        if (panel.containerMode || !panel.files.hasTarget || panel.files.cwd === "")
             return null;
         const dlg = syncComponent.createObject(panel, {
             "localDir": localDir || panel.twoPaneDir(),

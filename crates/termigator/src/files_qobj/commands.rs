@@ -24,7 +24,7 @@ use termigator_core::remote::files::{
     LocalResourceSample, RESOURCES_NO_MASTER, RunPurpose, SideStat, TransferJob,
 };
 use termigator_core::remote::footer_shell;
-use termigator_core::remote::listing::{Argv, RemoteEntry, machine_key};
+use termigator_core::remote::listing::{Argv, RemoteEntry, login_key};
 use termigator_core::remote::local_list::{DirSizeCancel, LocalDone, LocalWork};
 use termigator_core::shell::split;
 
@@ -329,6 +329,7 @@ impl qobject::FilesCore {
         err: Vec<u8>,
     ) {
         self.as_mut().rust_mut().pending.remove(&token);
+        let was_windows = self.service.is_windows();
         let active = self.active;
         let terminal_user = self.terminal_user.to_string();
         let as_user = self.as_user.to_string();
@@ -348,6 +349,9 @@ impl qobject::FilesCore {
                     &as_user,
                 )
             });
+        if !was_windows && self.service.is_windows() {
+            self.publish_commander_conn();
+        }
         self.as_mut().apply(fx);
     }
 
@@ -638,7 +642,7 @@ impl qobject::FilesCore {
         argv: Argv,
         script: Argv,
     ) {
-        let key = machine_key(&conn);
+        let key = login_key(&conn);
         if self.footer_hold.is_none() && !self.service.cwd().is_empty() {
             self.as_mut().rust_mut().footer_hold = Some(footer_shell::hold(key.clone()));
         }

@@ -21,6 +21,34 @@ Item {
 
     visible: false
 
+    property var hostRefreshes: ({})
+
+    function refreshOnHost(side, key) {
+        if (!side?.commanderView || side.commanderView.sideJson(side).key !== key)
+            return;
+        if (side.files.busy) {
+            hostRefreshes[side.side] = key;
+            hostRefreshTimer.start();
+        } else {
+            delete hostRefreshes[side.side];
+            side.files.refresh();
+        }
+    }
+
+    Timer {
+        id: hostRefreshTimer
+        interval: 100
+        onTriggered: {
+            const pending = s.hostRefreshes;
+            s.hostRefreshes = {};
+            for (const side of [s.leftSide, s.rightSide]) {
+                const key = side ? pending[side.side] : "";
+                if (key)
+                    s.refreshOnHost(side, key);
+            }
+        }
+    }
+
     function attachSides(left, right) {
         leftSide = left;
         rightSide = right;
@@ -54,6 +82,10 @@ Item {
             if (owner === "" || owner === "right") {
                 if (s.rightSide && s.rightSide.files)
                     s.rightSide.files.transferFinished(json);
+            }
+            if (job.onHost) {
+                s.refreshOnHost(s.leftSide, job.onHostKey);
+                s.refreshOnHost(s.rightSide, job.onHostKey);
             }
             // A relay changed both hosts (the source too when moving): refresh both sides.
             if (job.relay) {

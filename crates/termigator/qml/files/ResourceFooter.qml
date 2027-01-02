@@ -5,6 +5,7 @@ import QtQuick.Controls.impl as QQCImpl
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // A thin static footer row under a file list or terminal: CPU (percent + 12-sample sparkline),
 // RAM and disk (percent + bar; sizes in the tooltip) and network rates (`FilesCore.resourceStats`). Threshold colours
@@ -17,8 +18,9 @@ Rectangle {
     required property var core
     // Called before each refresh (the terminal footer updates this computer's cwd here).
     property var prepare: null
-    // window.resource_footer. The window's controller, the way EnvMark finds it.
-    property bool on: true
+    property bool windowRow: false
+    property string tabTitle: ""
+    property bool on: false
     // window.resource_footer_quiet.
     property bool quiet: false
     readonly property var hostWindow: Window.window
@@ -34,7 +36,9 @@ Rectangle {
     }
     function readSetting() {
         const c = root.appController();
-        root.on = c ? c.windowBool("resource_footer", true) : true;
+        const w = root.hostWindow;
+        const perPane = c ? c.windowBool("resource_footer_per_pane", false) : false;
+        root.on = (!c || c.windowBool("resource_footer", true)) && (root.windowRow ? !perPane : perPane || !!(w && w.area && !w.controller));
         root.quiet = c ? c.windowBool("resource_footer_quiet", false) : false;
     }
     onHostWindowChanged: readSetting()
@@ -82,7 +86,7 @@ Rectangle {
     function netColor(down) {
         return root.quiet ? root.muted : down ? root.netDownColor : root.netUpColor;
     }
-    readonly property string details: root.stats ? [
+    readonly property string details: root.stats ? (root.tabTitle !== "" ? root.tabTitle + "\n" : "") + [
         qsTr("CPU %1%").arg(root.cpuPct),
         qsTr("RAM %1 of %2 GB used").arg(root.stats.ramUsed.toFixed(1)).arg(root.stats.ramTotal.toFixed(1)),
         qsTr("Disk %1 of %2 GB free").arg(root.stats.diskFree.toFixed(1)).arg(root.stats.diskTotal.toFixed(1)),
@@ -118,6 +122,11 @@ Rectangle {
         color: root.textColor(level)
         sourceSize: Qt.size(Kirigami.Units.iconSizes.small, Kirigami.Units.iconSizes.small)
         Accessible.ignored: true
+    }
+
+    // Our look: a bar says how much is used, colour is for a warning.
+    function barColor(lvl) {
+        return Look.styled && lvl === "ok" ? root.muted : root.levelColor(lvl);
     }
 
     function levelColor(lvl) {
@@ -182,11 +191,11 @@ Rectangle {
     }
 
     function refresh() {
-        if (!root.on || !root.targetReady)
+        if (!root.live || !root.targetReady)
             return;
         if (root.prepare)
             root.prepare();
-        if (typeof root.core.refreshResourceStats === "function")
+        if (typeof root.core?.refreshResourceStats === "function")
             root.core.refreshResourceStats();
     }
 
@@ -244,6 +253,22 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         visible: root.hasData
         spacing: Kirigami.Units.largeSpacing
+
+        Item {
+            visible: root.windowRow
+            Layout.fillWidth: true
+        }
+
+        QQC2.Label {
+            visible: root.tabTitle !== "" && root.width >= 16 * Kirigami.Units.gridUnit
+            Layout.maximumWidth: 10 * Kirigami.Units.gridUnit
+            Layout.minimumWidth: 0
+            text: root.tabTitle
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            font: Kirigami.Theme.smallFont
+            color: root.muted
+        }
 
         // CPU: icon, percent and the 12-sample sparkline.
         RowLayout {
@@ -319,7 +344,7 @@ Rectangle {
                     width: parent.width * root.ramPct / 100
                     height: parent.height
                     radius: 1
-                    color: root.levelColor(root.ramLevel)
+                    color: root.barColor(root.ramLevel)
                 }
             }
         }
@@ -356,12 +381,13 @@ Rectangle {
                     width: parent.width * root.diskPct / 100
                     height: parent.height
                     radius: 1
-                    color: root.levelColor(root.diskLevel)
+                    color: root.barColor(root.diskLevel)
                 }
             }
         }
 
         Item {
+            visible: !root.windowRow
             Layout.fillWidth: true
         }
 
@@ -408,6 +434,11 @@ Rectangle {
         onTriggered: root.refresh()
     }
 
+    onCoreChanged: {
+        cpuHistory = [];
+        if (live && targetReady)
+            refresh();
+    }
     onLiveChanged: if (live) refresh()
     onTargetReadyChanged: if (targetReady && live) refresh()
     Component.onCompleted: {

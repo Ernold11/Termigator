@@ -18,6 +18,7 @@ ColumnLayout {
     // The folder shown (the core's cwd in this system's spelling); "" until the first listing.
     readonly property string path: localCore.cwd
     readonly property alias status: localCore.status
+    readonly property alias core: localCore
     // Selected rows (as in FileList) and the anchor/current row.
     property alias selection: fileSide.selection
     property alias currentRow: fileSide.currentRow
@@ -245,10 +246,6 @@ ColumnLayout {
             return;
         failedTarget = "";
         localCore.refresh();
-    }
-
-    function whenIdle(work) {
-        return fileSide.actions.whenIdle(work);
     }
 
     function copyPath(row) {

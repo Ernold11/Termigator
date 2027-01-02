@@ -16,6 +16,10 @@ QQC2.ScrollView {
     id: scroll
 
     property Window window: null
+    // Opening optional content can add scrollable height without asking for a larger window.
+    property real extraHeight: 0
+    readonly property real scrollBarWidth: QQC2.ScrollBar.vertical.implicitWidth
+    readonly property real fittedHeight: inner.implicitHeight + 2 * edge - extraHeight
     // Room above and below the content: the clip of the scroll area would cut a field's frame that
     // touches it when the dialog sits on a half pixel (a centred popup, a fractional scale).
     readonly property int edge: 2
@@ -34,7 +38,7 @@ QQC2.ScrollView {
     // Grow the window by what the content misses, not past the screen: when it opens (also at a
     // restored, smaller size) and when content grows on its own (a message, a longer list).
     function fit() {
-        const missing = Math.ceil(inner.implicitHeight + 2 * edge - availableHeight);
+        const missing = Math.ceil(fittedHeight - availableHeight);
         if (missing <= 0 || !window || !window.visible)
             return;
         const want = Math.min(window.height + missing, Math.max(screenHeight, window.minimumHeight));
@@ -49,11 +53,11 @@ QQC2.ScrollView {
     // Explicit sizes: the implicit ones of ScrollView follow contentWidth, which follows the width.
     Layout.preferredWidth: inner.implicitWidth + leftPadding + rightPadding
     Layout.minimumWidth: inner.Layout.minimumWidth + leftPadding + rightPadding
-    Layout.preferredHeight: inner.implicitHeight + 2 * edge
+    Layout.preferredHeight: fittedHeight
     // Small enough that a short screen still shows the footer; a short form never scrolls.
-    Layout.minimumHeight: Math.min(inner.implicitHeight + 2 * edge, Kirigami.Units.gridUnit * 8)
+    Layout.minimumHeight: Math.min(fittedHeight, Kirigami.Units.gridUnit * 8)
     implicitWidth: inner.implicitWidth + leftPadding + rightPadding
-    implicitHeight: inner.implicitHeight + 2 * edge + topPadding + bottomPadding
+    implicitHeight: fittedHeight + topPadding + bottomPadding
     contentWidth: availableWidth
     contentHeight: inner.height + 2 * edge
     QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff

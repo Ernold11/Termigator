@@ -163,6 +163,44 @@ Item {
             expect(status !== null && status.text.indexOf(leftSide.files.status) === 0 && status.text.indexOf("This computer") >= 0, "status " + (status ? status.text : "none") + " vs " + leftSide.files.status);
             leftSide.list.forceActiveFocus();
         },
+        () => {
+            rightSide.list.forceActiveFocus();
+            press(Qt.Key_Home);
+            leftSide.list.forceActiveFocus();
+            leftSide.list.positionViewAtIndex(rowOf(leftSide, "copy.txt") + 1, ListView.Contain);
+        },
+        () => {
+            const row = rowOf(leftSide, "copy.txt");
+            const marked = leftSide.list.itemAtIndex(row);
+            const inactive = rightSide.list.itemAtIndex(rightSide.currentRow);
+            if (!marked || !inactive)
+                return false;
+            held.selectionInk = String(marked.textColor);
+            held.selectionFill = String(marked.color);
+            const before = leftSide.files.status;
+            leftSide.files.status = "Cannot read a file";
+            leftSide.selectRows([row]);
+            const status = find("commanderStatus", view).text;
+            expect(status.startsWith("Cannot read a file · 1 selected, 9 B"), "single selection: " + status);
+            leftSide.files.status = before;
+            expect(marked.border.width === 1 && String(marked.border.color) === held.selectionInk,
+                "cursor on a selection: width " + marked.border.width + ", color " + marked.border.color + " vs " + held.selectionInk);
+            press(Qt.Key_Down);
+        },
+        () => {
+            const marked = leftSide.list.itemAtIndex(rowOf(leftSide, "copy.txt"));
+            const label = find("commanderRowName", marked);
+            const inactive = rightSide.list.itemAtIndex(rightSide.currentRow);
+            const cursor = leftSide.list.itemAtIndex(leftSide.currentRow);
+            expect(marked !== cursor && marked.border.width === 0 && String(marked.color) === held.selectionFill,
+                "selection fill or frame changed: " + marked.color + " vs " + held.selectionFill + ", border " + marked.border.width);
+            expect(label.font.bold && String(label.color) !== held.selectionInk && String(marked.metadataColor) === String(label.color),
+                "selection ink: " + label.color + " vs " + held.selectionInk + ", metadata " + marked.metadataColor + ", bold " + label.font.bold);
+            expect(cursor && cursor.border.width === 1 && String(cursor.border.color) === String(cursor.textColor)
+                && String(cursor.border.color) !== String(label.color), "cursor should be a neutral frame");
+            expect(inactive.border.width === 1 && String(inactive.border.color) === String(Qt.alpha(inactive.textColor, 0.4)), "inactive cursor should keep a faint frame");
+            leftSide.selectRows([]);
+        },
         // The check of existing names refuses once either side changed its host: while the names
         // are read, or later, while a question is open.
         () => {
@@ -213,8 +251,8 @@ Item {
             leftSide.saveWidths();
             expect(leftSide.widthFor("size") === before + 30, "left size width " + leftSide.widthFor("size"));
             expect(rightSide.widthFor("size") === before + 30, "right size width " + rightSide.widthFor("size") + " vs " + (before + 30));
-            leftSide.resetWidths();
-            expect(rightSide.widthFor("size") === before, "right reset width " + rightSide.widthFor("size"));
+            rightSide.resetWidths();
+            expect(rightSide.widthFor("size") === before && leftSide.widthFor("size") === before, "right reset did not reach left: " + leftSide.widthFor("size"));
         },
         // Space on the "sub" folder selects it and computes its size in the background; the
         // result appears in the row's Size cell and counts in the selected size in the status.
@@ -253,7 +291,8 @@ Item {
                 return false;
             press(Qt.Key_Escape);
             expect(leftSide.selection.length === 0, "Space folder selection left: " + JSON.stringify(leftSide.selection));
-            leftSide.activate(target);
+            leftSide.selectRows([target]);
+            find("commanderF3", view).click();
         },
         // Entering the subfolder through activate.
         () => {
@@ -312,8 +351,17 @@ Item {
         () => {
             leftSide.selectRows([rowOf(leftSide, "move.txt")]);
             lastFinished = null;
-            view.moveSelected();
-            expect(acceptTransferDialog(), "move dialog did not open");
+            find("commanderMove", view).click();
+            expect(view.transferDialog.visible, "move dialog did not open");
+        },
+        () => {
+            const dlg = view.transferDialog;
+            if (!dlg.maskField.visible)
+                return false;
+            dlg.maskField.forceActiveFocus();
+            if (!dlg.maskField.activeFocus)
+                return false;
+            press(Qt.Key_Return, Qt.NoModifier, "\r");
         },
         () => {
             if (!leftSide.askBox.visible)
@@ -417,7 +465,8 @@ Item {
             expect(find("rightPlace", rightSide) !== null && find("rightPlace", rightSide).text === "This computer", "right place button");
             expect(leftSide.placeColor === "" && !find("leftPlaceColor", leftSide).visible, "left colour bar");
             expect(rightSide.placeColor === "" && !find("rightPlaceColor", rightSide).visible, "right colour bar");
-            leftSide.placePicker.start();
+            find("leftPlace", leftSide).forceActiveFocus();
+            find("leftPlace", leftSide).click();
             expect(leftSide.placePicker.visible, "picker did not open");
             leftSide.placePicker.text = "This computer";
             leftSide.placePicker.accept();
@@ -538,6 +587,73 @@ Item {
         () => {
             if (rowOf(leftSide, "keydel.txt") >= 0)
                 return false;
+        },
+        // The F-key bar works on the active right side, not on the remembered left folder.
+        () => {
+            if (leftSide.files.busy || rightSide.files.busy)
+                return false;
+            rightSide.list.forceActiveFocus();
+            if (!rightSide.active)
+                return false;
+            const button = find("commanderF7", view);
+            expect(button.visible && button.enabled, "right F7 button disabled");
+            button.click();
+        },
+        () => {
+            if (!rightSide.prompt.opened)
+                return false;
+            expect(rightSide.prompt.title === "New local folder" && !leftSide.prompt.visible, "F7 prompted on the wrong side");
+            rightSide.prompt.field.text = "right-button-folder";
+            rightSide.prompt.accept();
+        },
+        () => {
+            const row = rowOf(rightSide, "right-button-folder");
+            if (rightSide.files.busy || rightSide.prompt.visible || row < 0)
+                return false;
+            expect(rightSide.rowInfo(row).isDir && rowOf(leftSide, "right-button-folder") < 0, "F7 created the wrong entry");
+            rightSide.selectRows([row]);
+            find("commanderF2", view).click();
+        },
+        () => {
+            if (!rightSide.prompt.opened)
+                return false;
+            expect(rightSide.prompt.field.text === "right-button-folder", "F2 did not prefill the current name");
+            rightSide.prompt.field.text = "right-renamed-folder";
+            rightSide.prompt.accept();
+        },
+        () => {
+            const row = rowOf(rightSide, "right-renamed-folder");
+            if (rightSide.files.busy || rightSide.prompt.visible || row < 0)
+                return false;
+            expect(rowOf(rightSide, "right-button-folder") < 0 && rowOf(leftSide, "right-renamed-folder") < 0, "F2 did not rename only on the right");
+            rightSide.selectRows([row]);
+            find("commanderF8", view).click();
+        },
+        () => {
+            if (!rightSide.askBox.visible)
+                return false;
+            expect(rightSide.askBox.text.includes('"right-renamed-folder"') && !leftSide.askBox.visible, "F8 confirmed the wrong target");
+            rightSide.askBox.buttonClicked(MessageDialog.No, MessageDialog.NoRole);
+            rightSide.askBox.close();
+        },
+        () => {
+            if (rightSide.files.busy)
+                return false;
+            expect(rowOf(rightSide, "right-renamed-folder") >= 0, "Cancel deleted the folder");
+            rightSide.selectRows([rowOf(rightSide, "right-renamed-folder")]);
+            find("commanderF8", view).click();
+        },
+        () => {
+            if (!rightSide.askBox.visible)
+                return false;
+            rightSide.askBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+            rightSide.askBox.close();
+        },
+        () => {
+            if (rightSide.files.busy || rowOf(rightSide, "right-renamed-folder") >= 0)
+                return false;
+            expect(rowOf(rightSide, "right.txt") >= 0 && rowOf(leftSide, "keynewdir") >= 0, "F8 removed an unrelated entry");
+            leftSide.list.forceActiveFocus();
         },
         // Ctrl+R refreshes the active side (the listing starts again).
         () => {
@@ -744,16 +860,17 @@ Item {
             leftSide.bookmarkMenu.itemAt(1).triggered();
             expect(!JSON.parse(leftSide.files.bookmarkState()).canRemove, "bookmark not removed");
         },
-        // The card keeps its own side panel: hidden when it opened, toggled by its button.
+        // The card keeps its own side panel: hidden when it opened, toggled from the toolbar.
         () => {
-            const b = find("leftSidePanelStart", view);
+            const b = find("tb_view.sidebar", shell.header);
             expect(!shell.sidebarVisible, "side panel shown in a new Commander card");
-            expect(b !== null && b.visible && b.text === "Show side panel", "side panel button " + (b ? b.text : "none"));
-            expect(find("rightSidePanelEnd", view) !== null && !find("rightSidePanelEnd", view).visible, "right button visible");
-            b.clicked();
-            expect(shell.sidebarVisible && b.text === "Hide side panel", "side panel not shown by the button");
-            b.clicked();
-            expect(!shell.sidebarVisible, "side panel not hidden again");
+            const shared = find("sharedResourceFooter", shell.footer);
+            expect(shared.core === shell.panesArea.activeView.footerCore && shared.core !== null && shared.tabTitle === "This computer", "footer of the Commander card: " + shared.tabTitle);
+            expect(b !== null && b.visible && !b.checked && b.hint === "Show side panel", "side panel button " + b?.hint);
+            b.click();
+            expect(shell.sidebarVisible && b.checked && b.hint === "Hide side panel", "side panel not shown by the button");
+            b.click();
+            expect(!shell.sidebarVisible && !b.checked, "side panel not hidden again");
         },
         // A shell tab shows the shared state (visible); back on the card, its own (hidden).
         () => {
@@ -1024,8 +1141,8 @@ Item {
             expect(!dlg.canAccept && !dlg.standardButton(QQC2.Dialog.Ok).enabled, "OK enabled with empty mask");
             dlg.maskField.text = "*";
             // Tab order: path, mask, OK, Cancel, the header's close button, path again.
-            // org.kde.breeze has no such button.
-            const breeze = prefs.runningStyle() === "org.kde.breeze";
+            // org.kde.breeze and ours have no such button.
+            const breeze = ["org.kde.breeze", "Termigator.Style"].includes(prefs.runningStyle());
             dlg.pathField.forceActiveFocus();
             const order = [];
             for (let k = 0; k < 5; ++k) {
@@ -1089,7 +1206,7 @@ Item {
                 return false;
             leftSide.selectRows([rowOf(leftSide, "mask.txt"), rowOf(leftSide, "skip.bin")]);
             lastFinished = null;
-            view.copySelected();
+            find("commanderCopy", view).click();
         },
         () => {
             const dlg = view.transferDialog;
@@ -1098,7 +1215,8 @@ Item {
             dlg.pathField.text = "sub";
             dlg.maskField.text = "*.txt";
             expect(dlg.canAccept, "edited dialog not acceptable");
-            dlg.accept();
+            dlg.maskField.forceActiveFocus();
+            press(Qt.Key_Return);
         },
         () => {
             const j = doneJob();
@@ -1286,13 +1404,13 @@ Item {
             expect(leftSide.selection.length === 0 && leftSide.currentRow === rowOf(leftSide, "left.txt"), "Shift+F5 cursor " + leftSide.currentRow);
             lastFinished = null;
             transfers.clearFinished();
-            press(Qt.Key_F5, Qt.ShiftModifier);
+            find("commanderCopyAs", view).click();
             return true;
         },
         () => {
             if (!leftSide.prompt.visible)
                 return false;
-            expect(leftSide.prompt.title === "Copy under a new name", "Shift+F5 prompt " + leftSide.prompt.title);
+            expect(leftSide.prompt.title === "Copy under a new name", "Copy as prompt " + leftSide.prompt.title);
             leftSide.prompt.field.text = "left-copy.txt";
             leftSide.prompt.accept();
         },
@@ -1627,7 +1745,7 @@ Item {
             const side = rightSide;
             if (!side || side.files.busy)
                 return false;
-            const dir = dstPath() + "/cdir";
+            const dir = dstPath() + (Qt.platform.os === "windows" ? "\\" : "/") + "cdir";
             if (side.files.cwd !== dir) {
                 side.goTo(dir);
                 return false;
@@ -1703,8 +1821,10 @@ Item {
     }
 
     function buildCollisionChecks() {
+        // The native separator: a listed folder and the dialog's path are compared as text.
+        const sep = Qt.platform.os === "windows" ? "\\" : "/";
         function destDir(suffix) {
-            return held.rightDir.replace(/[\\/]+$/, "") + "/" + suffix;
+            return held.rightDir.replace(/[\\/]+$/, "") + sep + suffix;
         }
         function hiddenCase(answer, suffix) {
             const path = () => destDir(suffix);
@@ -1729,7 +1849,7 @@ Item {
         const bPath = () => held.rightDir;
         const bSub = () => held.rightDir.replace(/[\\/]+$/, "") + "/sub";
         function moveFolderCase(answer, suffix) {
-            const src = () => held.leftDir.replace(/[\\/]+$/, "") + "/cc_c_" + suffix + "_src";
+            const src = () => held.leftDir.replace(/[\\/]+$/, "") + sep + "cc_c_" + suffix + "_src";
             const dst = () => destDir("cc_c_" + suffix + "_dst");
             const steps = [
                 () => collisionEnsurePlace(src(), dst(), false, false)(),
@@ -1757,7 +1877,7 @@ Item {
             };
         }
         function folderCase(answer, suffix) {
-            const src = () => held.leftDir.replace(/[\\/]+$/, "") + "/cc_c_" + suffix + "_src";
+            const src = () => held.leftDir.replace(/[\\/]+$/, "") + sep + "cc_c_" + suffix + "_src";
             const dst = () => destDir("cc_c_" + suffix + "_dst");
             const steps = [
                 () => collisionEnsurePlace(src(), dst(), false, false)(),

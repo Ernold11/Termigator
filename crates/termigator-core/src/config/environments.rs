@@ -1,6 +1,6 @@
 //! Environment categories: the names and colours an entry or folder can be marked with.
 //!
-//! The categories live in config.yaml (`environments:`) as a list of `{id, name, color}` maps.
+//! The categories live in config.yaml (`environments:`) as a list of maps with a stable id.
 //! `id` is what entries store in `environment:` (stable across renames), `name` is what the menus
 //! show and `color` is a CSS/Qt colour string. A config without the key gets the four built-in
 //! categories; an empty list means the user removed them all.
@@ -16,6 +16,8 @@ pub struct Environment {
     pub name: String,
     /// A Qt/CSS colour (`#rrggbb` from the picker).
     pub color: String,
+    /// Ask before ending a running session marked with this label.
+    pub ask_close: bool,
 }
 
 /// `(id, name, color)` of the built-in categories. The ids are the values older configs used.
@@ -33,12 +35,20 @@ fn text(v: &Value, key: &str) -> String {
     }
 }
 
+fn default_ask_close(id: &str) -> bool {
+    id.eq_ignore_ascii_case("production")
+}
+
 fn environment_value(e: &Environment) -> Value {
-    Value::Map(vec![
+    let mut fields = vec![
         (Value::Str("id".into()), Value::Str(e.id.clone())),
         (Value::Str("name".into()), Value::Str(e.name.clone())),
         (Value::Str("color".into()), Value::Str(e.color.clone())),
-    ])
+    ];
+    if e.ask_close != default_ask_close(&e.id) {
+        fields.push((Value::Str("ask_close".into()), Value::Bool(e.ask_close)));
+    }
+    Value::Map(fields)
 }
 
 fn set_key(map: &mut Value, key: &str, value: Value) {
@@ -60,30 +70,21 @@ fn remove_key(map: &mut Value, key: &str) {
 
 /// The default list as a config value (used by `default_config`).
 pub fn default_value() -> Value {
-    Value::Seq(
-        DEFAULTS
-            .iter()
-            .map(|(id, name, color)| {
-                environment_value(&Environment {
-                    id: (*id).to_owned(),
-                    name: (*name).to_owned(),
-                    color: (*color).to_owned(),
-                })
-            })
-            .collect(),
-    )
+    Value::Seq(builtins().map(|e| environment_value(&e)).collect())
 }
 
 /// The built-in categories.
 pub fn defaults() -> Vec<Environment> {
-    DEFAULTS
-        .iter()
-        .map(|(id, name, color)| Environment {
-            id: (*id).to_owned(),
-            name: (*name).to_owned(),
-            color: (*color).to_owned(),
-        })
-        .collect()
+    builtins().collect()
+}
+
+fn builtins() -> impl Iterator<Item = Environment> {
+    DEFAULTS.into_iter().map(|(id, name, color)| Environment {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        color: color.to_owned(),
+        ask_close: default_ask_close(id),
+    })
 }
 
 fn slug(name: &str) -> String {
@@ -112,7 +113,15 @@ fn parse_item(v: &Value) -> Option<Environment> {
     if id.is_empty() {
         return None;
     }
-    Some(Environment { id, name, color })
+    let ask_close = v
+        .get("ask_close")
+        .map_or_else(|| default_ask_close(&id), truthy);
+    Some(Environment {
+        id,
+        name,
+        color,
+        ask_close,
+    })
 }
 
 fn parse_list(items: &[Value]) -> Vec<Environment> {
@@ -166,7 +175,7 @@ pub fn name(cfg: &Value, value: &str) -> String {
         .unwrap_or_else(|| strip_space(value).to_owned())
 }
 
-/// The categories as JSON for QML: `[{id, name, color}, …]`.
+/// The categories as JSON for QML: `[{id, name, color, ask_close}, …]`.
 pub fn to_json(envs: &[Environment]) -> serde_json::Value {
     serde_json::Value::Array(
         envs.iter()
@@ -175,6 +184,7 @@ pub fn to_json(envs: &[Environment]) -> serde_json::Value {
                     "id": e.id,
                     "name": e.name,
                     "color": e.color,
+                    "ask_close": e.ask_close,
                 })
             })
             .collect(),
@@ -218,7 +228,7 @@ pub fn set(cfg: &mut Value, envs: &[Environment]) {
     }
 }
 
-/// Applies an edited list from QML (a JSON array of `{id, name, color}` objects).
+/// Applies an edited list from QML.
 pub fn apply(cfg: &mut Value, draft: &serde_json::Value) {
     let Some(items) = draft.as_array() else {
         return;
@@ -245,6 +255,33 @@ mod tests {
         assert_eq!(envs[0].id, "production");
         assert_eq!(envs[0].name, "Production");
         assert!(list(&cfg("environments: []")).is_empty());
+    }
+
+    #[test]
+    fn close_confirmation_defaults_and_overrides_round_trip_through_settings() {
+        let mut c = cfg("environments: [
+            {id: PRODUCTION, name: Live, color: red},
+            {id: test, name: Production, color: blue},
+            {id: redis, name: Redis, color: green, ask_close: true}
+        ]");
+        let before = c.clone();
+        let mut draft = to_json(&list(&c));
+        assert_eq!(draft[0]["ask_close"], true);
+        assert_eq!(draft[1]["ask_close"], false);
+        assert_eq!(draft[2]["ask_close"], true);
+        apply(&mut c, &draft);
+        assert_eq!(c, before);
+
+        draft[0]["ask_close"] = false.into();
+        draft[2]["ask_close"] = false.into();
+        apply(&mut c, &draft);
+        assert_eq!(to_json(&list(&c)), draft);
+        let Value::Seq(items) = c.get("environments").unwrap() else {
+            panic!("environment list");
+        };
+        assert_eq!(items[0].get("ask_close"), Some(&Value::Bool(false)));
+        assert!(items[1].get("ask_close").is_none());
+        assert!(items[2].get("ask_close").is_none());
     }
 
     #[test]
@@ -291,6 +328,7 @@ mod tests {
             id: "test".into(),
             name: "Test".into(),
             color: "#3daee9".into(),
+            ask_close: false,
         }];
         set(&mut c, &envs);
         let conns = match c.get("connections") {
@@ -318,6 +356,7 @@ mod tests {
             id: "prod".into(),
             name: "Production".into(),
             color: "#ff0000".into(),
+            ask_close: false,
         }];
         set(&mut c, &envs);
         let conns = match c.get("connections") {

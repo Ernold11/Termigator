@@ -15,15 +15,15 @@ Item {
 
     // ---- building blocks
 
-    function newMenu(title) {
-        return menuComponent.createObject(panel, {
+    function newMenu(title, owner) {
+        return menuComponent.createObject(owner ?? panel, {
             "title": title || "",
             "menuIconName": title ? panel.hosts.menuIcon(title) : ""
         });
     }
 
     function add(menu, text, fn, enabled, iconName) {
-        const item = itemComponent.createObject(null, {
+        const item = itemComponent.createObject(menu.contentItem, {
             "text": text,
             "run": fn,
             "enabled": enabled === undefined ? true : enabled,
@@ -63,18 +63,18 @@ Item {
     }
 
     // Cut / Copy / Paste of the row's menu (the same calls as Ctrl+X / Ctrl+C / Ctrl+V).
-    function clipItems(menu, row) {
-        keyed(add(menu, qsTr("Cut"), () => panel.copyRows(true)), "Ctrl+X");
-        keyed(add(menu, qsTr("Copy"), () => panel.copyRows(false)), "Ctrl+C");
-        keyed(add(menu, qsTr("Paste"), () => panel.pasteAt(row), panel.hosts.hasClip()), "Ctrl+V");
+    function clipItems(menu, row, folder) {
+        keyed(add(menu, folder ? qsTr("Cut folder") : qsTr("Cut entry"), () => panel.copyRows(true)), "Ctrl+X");
+        keyed(add(menu, folder ? qsTr("Copy folder") : qsTr("Copy entry"), () => panel.copyRows(false)), "Ctrl+C");
+        keyed(add(menu, folder ? qsTr("Paste into folder") : qsTr("Paste entry"), () => panel.pasteAt(row), panel.hosts.hasClip()), "Ctrl+V");
     }
 
     function sep(menu) {
-        menu.addItem(separatorComponent.createObject(null));
+        menu.addItem(separatorComponent.createObject(menu.contentItem));
     }
 
     function sub(menu, title) {
-        const s = newMenu(title);
+        const s = newMenu(title, menu);
         menu.addMenu(s);
         return s;
     }
@@ -136,6 +136,8 @@ Item {
     function fillMulti(menu, indices) {
         const n = indices.length;
         add(menu, qsTr("Connect %1 entries").arg(n), () => panel.connectMany(indices), panel.shell.openConnection !== null);
+        add(menu, n <= 4 ? qsTr("Connect side by side") : qsTr("Connect side by side (up to 4)"),
+            () => panel.connectSideBySide(indices), n <= 4 && panel.shell.openConnection !== null && panel.shell.panesArea !== null);
         sep(menu);
         add(menu, qsTr("Edit %1 entries…").arg(n), () => panel.bulkEdit(indices), panel.shell.openBulkEdit !== null);
         add(menu, qsTr("Move %1 entries to folder…").arg(n), () => panel.bulkMove(indices));
@@ -147,29 +149,53 @@ Item {
         keyed(add(menu, qsTr("Delete %1 entries…").arg(n), () => panel.bulkDelete(indices)), "Del");
     }
 
-    // Manual / A–Z / Z–A of the list's context menu.
-    function sortMenu(menu) {
-        const s = sub(menu, qsTr("Sort"));
+    function sortItems(menu, labels) {
         const now = panel.hosts.sortMode();
-        for (const [mode, text] of [["manual", qsTr("Manual (drag to reorder)")], ["az", qsTr("Name A–Z")], ["za", qsTr("Name Z–A")]]) {
-            const item = add(s, text, () => panel.finish(panel.hosts.setSortMode(mode)), true, "");
+        const modes = ["manual", "az", "za"];
+        for (const [index, mode] of modes.entries()) {
+            const item = add(menu, labels[index], () => panel.finish(panel.hosts.setSortMode(mode)), true, "");
             item.checkable = true;
             item.checked = now === mode;
         }
     }
 
+    function organizeMenu(menu, row, i) {
+        const s = sub(menu, qsTr("Organize"));
+        const folder = i.kind === "group";
+        const manual = panel.hosts.sortMode() === "manual";
+        if (i.kind === "connection") {
+            const pinned = panel.hosts.isPinned(i.index);
+            add(s, pinned ? qsTr("Unpin from top") : qsTr("Pin to top"),
+                () => panel.finish(panel.hosts.setPinned(i.index, !pinned)), true, pinned ? "window-unpin" : "pin");
+        }
+        if (folder) {
+            add(s, qsTr("Move folder to…"), () => panel.moveFolder(i.path));
+        } else {
+            add(s, qsTr("Duplicate entry"), () => panel.duplicate(i));
+            add(s, qsTr("Move to folder…"), () => panel.moveToGroup(i));
+        }
+        sep(s);
+        clipItems(s, row, folder);
+        sep(s);
+        const move = delta => folder ? panel.finish(panel.hosts.moveFolderBy(i.path, delta)) : panel.moveBy(i, delta);
+        keyed(add(s, qsTr("Move up"), () => move(-1), manual), "Alt+Up");
+        keyed(add(s, qsTr("Move down"), () => move(1), manual), "Alt+Down");
+        sep(s);
+        sortItems(s, [qsTr("Sort list: manual"), qsTr("Sort list: A–Z"), qsTr("Sort list: Z–A")]);
+    }
+
     function copyLabel(protocol) {
         switch (protocol) {
         case "rdp":
-            return qsTr("Copy RDP command");
+            return qsTr("RDP command");
         case "vnc":
-            return qsTr("Copy VNC command");
+            return qsTr("VNC command");
         case "telnet":
-            return qsTr("Copy Telnet command");
+            return qsTr("Telnet command");
         case "serial":
-            return qsTr("Copy serial command");
+            return qsTr("Serial command");
         }
-        return qsTr("Copy SSH command");
+        return qsTr("SSH command");
     }
 
     // ---- the list's context menu
@@ -179,7 +205,6 @@ Item {
         const i = panel.info(row);
         const editor = panel.shell.openEditor !== null;
         const toggleText = i && i.expanded ? qsTr("Collapse") : qsTr("Expand");
-        const manual = panel.hosts.sortMode() === "manual";
         if (i && i.kind === "recent") {
             keyed(add(m, toggleText, () => panel.toggle(row)), "Space");
             return m;
@@ -200,66 +225,57 @@ Item {
             keyed(add(m, qsTr("New folder…"), () => panel.addGroup("")), "Ctrl+N");
             keyed(add(m, qsTr("Paste"), () => panel.pasteAt(-1), panel.hosts.hasClip()), "Ctrl+V");
             sep(m);
-            sortMenu(m);
+            sortItems(sub(m, qsTr("Sort")), [qsTr("Manual (drag to reorder)"), qsTr("Name A–Z"), qsTr("Name Z–A")]);
         } else if (i.kind === "group") {
             const g = i.path;
             keyed(add(m, toggleText, () => panel.toggle(row)), "Space");
             sep(m);
             keyed(addKind(m, qsTr("Add SSH connection here…"), "ssh", g, editor), "Ctrl+Shift+N");
-            addKind(m, qsTr("Add RDP connection here…"), "rdp", g, editor);
-            addKind(m, qsTr("Add VNC connection here…"), "vnc", g, editor);
-            addKind(m, qsTr("Add Telnet connection here…"), "telnet", g, editor);
-            addKind(m, qsTr("Add serial connection here…"), "serial", g, editor);
-            addKind(m, qsTr("Add favorite command here…"), "favorite", g, editor);
-            sep(m);
+            const other = sub(m, qsTr("Add other here"));
+            addKind(other, qsTr("Add RDP connection here…"), "rdp", g, editor);
+            addKind(other, qsTr("Add VNC connection here…"), "vnc", g, editor);
+            addKind(other, qsTr("Add Telnet connection here…"), "telnet", g, editor);
+            addKind(other, qsTr("Add serial connection here…"), "serial", g, editor);
+            addKind(other, qsTr("Add favorite command here…"), "favorite", g, editor);
             keyed(add(m, qsTr("New subfolder…"), () => panel.addGroup(g)), "Ctrl+N");
-            envMenu(m, g);
+            sep(m);
             keyed(add(m, qsTr("Rename folder"), () => panel.startRename(row)), "F2");
-            add(m, qsTr("Move folder to…"), () => panel.moveFolder(g));
-            sep(m);
-            clipItems(m, row);
-            sep(m);
-            keyed(add(m, qsTr("Move up"), () => panel.finish(panel.hosts.moveFolderBy(g, -1)), manual), "Alt+Up");
-            keyed(add(m, qsTr("Move down"), () => panel.finish(panel.hosts.moveFolderBy(g, 1)), manual), "Alt+Down");
-            sortMenu(m); // also here: a full list has no empty space to right-click
+            envMenu(m, g);
+            organizeMenu(m, row, i);
             sep(m);
             keyed(add(m, qsTr("Delete folder…"), () => panel.deleteGroup(g)), "Del");
         } else {
             const conn = i.kind === "connection";
             keyed(add(m, qsTr("Connect / Run"), () => panel.openEntry(i), panel.shell.openConnection !== null), "Enter");
             if (conn) {
+                if (i.protocol === "ssh") {
+                    add(m, qsTr("Open files (SFTP)"), () => panel.shell.openFilesTab(panel.hosts.entryJson("connection", i.index)), panel.shell.openFilesTab !== null);
+                    add(m, qsTr("Open in Commander"), () => panel.shell.openCommanderTab(panel.hosts.entryJson("connection", i.index)), panel.shell.openCommanderTab !== null);
+                    const transfer = sub(m, qsTr("Transfer"));
+                    add(transfer, qsTr("Upload file to host…"), () => panel.shell.scpTransfer(panel.hosts.entryJson("connection", i.index), true), panel.shell.scpTransfer !== null);
+                    add(transfer, qsTr("Download file from host…"), () => panel.shell.scpTransfer(panel.hosts.entryJson("connection", i.index), false), panel.shell.scpTransfer !== null);
+                    sep(m);
+                }
                 add(m, qsTr("Test connection…"), () => panel.testConnection(i.index));
+                if (i.protocol === "ssh" && panel.openHostIndices.includes(i.index))
+                    add(m, qsTr("Refresh containers"), () => panel.refreshWorkloads(i.index));
                 if (i.protocol !== "serial") {
                     const net = sub(m, qsTr("Network tools"));
                     for (const t of panel.tools)
                         add(net, t[1], () => panel.runNettool(t[0], i.index), panel.shell.openInner !== null);
                 }
-                add(m, copyLabel(i.protocol), () => panel.copyCommand(i.index));
-                add(m, qsTr("Copy address"), () => panel.copyAddress(i.index));
-                if (i.protocol === "ssh") {
-                    sep(m);
-                    add(m, qsTr("Open files (SFTP)"), () => panel.shell.openFilesTab(panel.hosts.entryJson("connection", i.index)), panel.shell.openFilesTab !== null);
-                    if (panel.shell.commanderOn)
-                        add(m, qsTr("Open in Commander"), () => panel.shell.openCommanderTab(panel.hosts.entryJson("connection", i.index)), panel.shell.openCommanderTab !== null);
-                    add(m, qsTr("Upload file to host…"), () => panel.shell.scpTransfer(panel.hosts.entryJson("connection", i.index), true), panel.shell.scpTransfer !== null);
-                    add(m, qsTr("Download file from host…"), () => panel.shell.scpTransfer(panel.hosts.entryJson("connection", i.index), false), panel.shell.scpTransfer !== null);
-                }
+                const copy = sub(m, qsTr("Copy"));
+                add(copy, copyLabel(i.protocol), () => panel.copyCommand(i.index), true, "utilities-terminal");
+                add(copy, qsTr("Address"), () => panel.copyAddress(i.index), true, "edit-link");
             }
             sep(m);
             add(m, qsTr("Edit…"), () => panel.editEntry(i), editor);
             keyed(add(m, qsTr("Rename"), () => panel.startRename(row)), "F2");
-            add(m, qsTr("Duplicate entry"), () => panel.duplicate(i));
-            add(m, qsTr("Move to folder…"), () => panel.moveToGroup(i));
             if (conn) {
                 entryEnvMenu(m, i);
                 iconMenu(m, [i.index]);
             }
-            sep(m);
-            clipItems(m, row);
-            sep(m);
-            keyed(add(m, qsTr("Move up"), () => panel.moveBy(i, -1), manual), "Alt+Up");
-            keyed(add(m, qsTr("Move down"), () => panel.moveBy(i, 1), manual), "Alt+Down");
-            sortMenu(m); // also here: a full list has no empty space to right-click
+            organizeMenu(m, row, i);
             sep(m);
             keyed(add(m, qsTr("Delete…"), () => panel.removeEntry(i)), "Del");
         }

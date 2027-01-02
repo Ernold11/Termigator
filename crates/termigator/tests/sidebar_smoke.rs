@@ -14,7 +14,6 @@ const CONFIG: &str = "\
 # my hosts
 window:
   width: 900
-  commander_experimental: true
 connections:
 - {label: web, host: 10.0.0.5, user: admin, group: prod, distro: ubuntu, environment: production}
 - {label: db, host: 10.0.0.6, user: root, group: prod/db}
@@ -80,7 +79,7 @@ fn host_list_runs_offscreen() {
     // "Add to Hosts…" from a tab: saved, without the tab's password; the update in place.
     assert!(hosts.contains("label: jump"), "tab not added:\n{hosts}");
     assert!(
-        hosts.contains("host: 10.0.0.70"),
+        hosts.contains("fullscreen: true") && !hosts.contains("host: 10.0.0.70"),
         "tab update not saved:\n{hosts}"
     );
     assert!(
@@ -143,6 +142,39 @@ fn collapsed_recent_stays_shut() {
         log.contains("termigator recent smoke: done"),
         "stderr:\n{log}"
     );
+}
+
+#[test]
+fn host_availability_is_opt_in_and_skips_routed_connections() {
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let port = listener.local_addr().expect("local address").port();
+    let config = format!(
+        "connections:\n\
+         - {{label: direct, protocol: telnet, host: 127.0.0.1, port: {port}}}\n\
+         - {{label: routed, protocol: vnc, host: 127.0.0.1, port: {port}, ssh_gateway: direct}}\n"
+    );
+    let check = "--smoke-check=sidebar/AvailabilitySmoke.qml";
+    let mut run = common::launch("availability-off", &config, &[check]);
+    let status = run.wait(15, |_| {});
+    assert!(status.success(), "{}", run.log());
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+    let config = format!("launch: {{host_status_poll: true}}\n{config}");
+    let mut run = common::launch(
+        "availability-on",
+        &config,
+        &[check, "--availability-opt-in"],
+    );
+    let status = run.wait(15, |_| {});
+    assert!(status.success(), "{}", run.log());
+    drop(listener.accept().expect("one TCP check of the direct host"));
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
 /// Open folders (nested ones too) and a collapsed Recent come back after a restart; a folder that

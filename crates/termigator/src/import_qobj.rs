@@ -34,7 +34,7 @@ use termigator_core::import::windows::{
     PUTTY_REG, installed, local_moba, local_putty_reg, local_superputty,
 };
 use termigator_core::paths::Paths;
-use termigator_core::vault::plaintext_password_count;
+use termigator_core::vault::{self, plaintext_password_count};
 use termigator_core::window::SETUP_DONE_KEY;
 
 use crate::inject::Injected;
@@ -172,6 +172,13 @@ impl Outcome {
         let j = json!({"text": self.text, "changed": self.changed, "warn": self.warn});
         QString::from(j.to_string().as_str())
     }
+
+    /// [`Outcome::json`] plus `restored`: the files on disk were replaced.
+    fn json_restored(&self, restored: bool) -> QString {
+        let j = json!({"text": self.text, "changed": self.changed, "warn": self.warn,
+            "restored": restored});
+        QString::from(j.to_string().as_str())
+    }
 }
 
 fn home() -> PathBuf {
@@ -281,12 +288,13 @@ impl qobject::ImportBackend {
                 .with_state(|app| putty_rows(&mut app.cfg, rows, &local_user()))
                 .json();
         }
-        let source = if picked.is_empty() {
-            default_sessions_dir().unwrap_or_default()
-        } else {
+        let by_hand = !picked.is_empty();
+        let source = if by_hand {
             PathBuf::from(picked)
+        } else {
+            default_sessions_dir().unwrap_or_default()
         };
-        self.with_state(|app| putty(&mut app.cfg, &source, &local_user()))
+        self.with_state(|app| putty(&mut app.cfg, &source, &local_user(), by_hand))
             .json()
     }
 
@@ -316,8 +324,9 @@ impl qobject::ImportBackend {
             .into_iter()
             .map(PathBuf::from)
             .collect();
+        let by_hand = !picked.is_empty();
         let sources = remmina_sources(&picked, &home());
-        self.with_state(|app| remmina(&mut app.cfg, &sources, &home()))
+        self.with_state(|app| remmina(&mut app.cfg, &sources, &home(), by_hand))
             .json()
     }
 
@@ -379,27 +388,35 @@ impl qobject::ImportBackend {
     }
 
     fn restore(&self, path: &QString) -> QString {
-        self.with_state(|app| {
-            let out = restore_zip(&app.paths, &path_of(path));
-            if out.changed {
-                match save::load(&app.paths) {
-                    Ok(cfg) => {
-                        app.cfg = merge_defaults_owned(cfg);
-                        // A backup from before the key: nothing to offer to its owner.
-                        set_in(&mut app.cfg, &["window", SETUP_DONE_KEY], Value::Bool(true));
-                    }
-                    Err(e) => {
-                        return Outcome::warning(format!("Restored, but cannot read it:\n{e}"));
-                    }
-                }
-            }
-            out
-        })
-        .json()
+        let (out, restored) =
+            self.with_state(|app| restore_and_reload(&app.paths, &mut app.cfg, &path_of(path)));
+        out.json_restored(restored)
     }
 }
 
 // ---- Pure logic (unit-tested below) ------------------------------------------------------
+
+/// [`restore_zip`], then `cfg` from the restored files. The flag: the files were replaced.
+pub fn restore_and_reload(paths: &Paths, cfg: &mut Value, zip: &Path) -> (Outcome, bool) {
+    let out = restore_zip(paths, zip);
+    let restored = out.changed;
+    if restored {
+        // The files bring their own vault: the key in memory must not seal anything for it.
+        vault::lock();
+        match save::load(paths) {
+            Ok(loaded) => {
+                *cfg = merge_defaults_owned(loaded);
+                // A backup from before the key: nothing to offer to its owner.
+                set_in(cfg, &["window", SETUP_DONE_KEY], Value::Bool(true));
+            }
+            Err(e) => {
+                let out = Outcome::warning(format!("Restored, but cannot read it:\n{e}"));
+                return (out, restored);
+            }
+        }
+    }
+    (out, restored)
+}
 
 fn seq<'a>(cfg: &'a Value, key: &str) -> &'a [Value] {
     match cfg.get(key) {
@@ -485,9 +502,14 @@ fn import_source(cfg: &mut Value, id: &str) -> Outcome {
         "putty" if cfg!(windows) => {
             putty_rows(cfg, parse_putty_reg(&local_putty_reg(), &user), &user)
         }
-        "putty" => putty(cfg, &default_sessions_dir().unwrap_or_default(), &user),
-        "superputty" => putty(cfg, &local_superputty().unwrap_or_default(), &user),
-        "remmina" => remmina(cfg, &remmina_sources(&[], &home), &home),
+        "putty" => putty(
+            cfg,
+            &default_sessions_dir().unwrap_or_default(),
+            &user,
+            false,
+        ),
+        "superputty" => putty(cfg, &local_superputty().unwrap_or_default(), &user, false),
+        "remmina" => remmina(cfg, &remmina_sources(&[], &home), &home, false),
         _ => Outcome::warning(format!("Unknown import source: {id}")),
     }
 }
@@ -592,13 +614,23 @@ pub fn moba_text(cfg: &mut Value, text: &str, user: &str) -> Outcome {
 }
 
 /// `_import_putty`: `source` is a folder of session files, a `.reg` or a SuperPuTTY `.xml`.
-pub fn putty(cfg: &mut Value, source: &Path, user: &str) -> Outcome {
-    let parsed = if source.is_dir() {
+pub fn putty(cfg: &mut Value, source: &Path, user: &str, picked: bool) -> Outcome {
+    let mut parsed = if source.is_dir() {
         parse_putty_sessions_dir(source, user)
     } else {
         parse_putty_export(source, user)
     };
-    putty_rows(cfg, parsed, user)
+    let dropped = if picked {
+        strip_command_options(&mut parsed)
+    } else {
+        Vec::new()
+    };
+    let mut out = putty_rows(cfg, parsed, user);
+    if out.changed {
+        out.text.push_str(&dropped_note(&dropped));
+        out.warn = !dropped.is_empty();
+    }
+    out
 }
 
 /// [`putty`] for rows already parsed (Windows: PuTTY's registry key).
@@ -671,14 +703,7 @@ pub fn ssh_config(cfg: &mut Value, path: &Path, home: &Path, user: &str) -> Outc
     if !notes.is_empty() {
         t.push_str(&format!("\n\n{}", notes.join("\n")));
     }
-    if !dropped.is_empty() {
-        t.push_str(&format!(
-            "\n\nNot imported, because on connect they run programs on this computer or hand \
-             the server your SSH agent or display (if you trust this file, add them back in the \
-             entry: Extra ssh arguments, Forward agent, X11 forwarding):\n{}",
-            dropped.join("\n")
-        ));
-    }
+    t.push_str(&dropped_note(&dropped));
     Outcome {
         text: t,
         changed: true,
@@ -686,14 +711,32 @@ pub fn ssh_config(cfg: &mut Value, path: &Path, home: &Path, user: &str) -> Outc
     }
 }
 
+/// What [`strip_command_options`] turned off, for the result text; "" when nothing.
+fn dropped_note(dropped: &[String]) -> String {
+    if dropped.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nNot imported, because on connect they run programs on this computer or hand the \
+         server your SSH agent or display (if you trust this file, add them back in the entry: \
+         Extra ssh arguments, Forward agent, X11 forwarding):\n{}",
+        dropped.join("\n")
+    )
+}
+
 /// `_import_remmina`: never the passwords.
-pub fn remmina(cfg: &mut Value, sources: &[PathBuf], home: &Path) -> Outcome {
+pub fn remmina(cfg: &mut Value, sources: &[PathBuf], home: &Path, picked: bool) -> Outcome {
     let existing: Vec<Value> = seq(cfg, "connections")
         .iter()
         .filter(|c| matches!(c, Value::Map(_)))
         .cloned()
         .collect();
-    let res = parse_remmina_profiles(sources, &existing, home);
+    let mut res = parse_remmina_profiles(sources, &existing, home);
+    let dropped = if picked {
+        strip_command_options(&mut res.connections)
+    } else {
+        Vec::new()
+    };
     let mut skipped = res.skipped.clone();
     skipped.sort();
     let skipped_types = skipped
@@ -731,10 +774,11 @@ pub fn remmina(cfg: &mut Value, sources: &[PathBuf], home: &Path) -> Outcome {
     if !notes.is_empty() {
         t.push_str(&format!("\n\n{}", notes.join("\n")));
     }
+    t.push_str(&dropped_note(&dropped));
     Outcome {
         text: t,
         changed: true,
-        warn: false,
+        warn: !dropped.is_empty(),
     }
 }
 

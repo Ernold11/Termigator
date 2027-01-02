@@ -12,11 +12,8 @@ FocusScope {
 
     required property var session
     readonly property var host: session.host
-    // The host-to-host transfer in flight: when the source side's busy falls back to false,
-    // the destination side (another panel on the same host) refreshes too.
-    property var hostRefreshFrom: null
-    property var hostRefreshTo: null
-    property bool hostRefreshArmed: false
+    // As-user operations have no queue job to trigger a refresh on the other side.
+    property var asUserRefresh: null
     // The request counter of `namesListed` answers (one listing at a time is answered by `req`).
     property int namesSeq: 0
     readonly property alias leftSide: left
@@ -35,8 +32,7 @@ FocusScope {
     // _right (false = hidden shown, the default).
     property bool showHiddenLeft: true
     property bool showHiddenRight: true
-    // With more than one row selected the status line counts them and sums the files' sizes
-    // (folders count as 0): "N selected, <size>".
+    // A single selection must not hide an error from the active side.
     readonly property string statusText: {
         const side = view.activeSide;
         if (!side)
@@ -54,7 +50,8 @@ FocusScope {
             ++count;
             bytes += Number(i.size || 0);
         }
-        const base = count > 1 ? qsTr("%1 selected, %2").arg(count).arg(helper.humanSize(bytes)) : side.files.status;
+        const selected = count > 0 ? qsTr("%1 selected, %2").arg(count).arg(helper.humanSize(bytes)) : "";
+        const base = count > 1 ? selected : count === 1 ? side.files.status + " · " + selected : side.files.status;
         const free = Number(side.files.freeSpace);
         if (free >= 0)
             return qsTr("%1 · %2 free").arg(base).arg(helper.humanSize(free));
@@ -105,14 +102,14 @@ FocusScope {
             return;
         }
         const dir = from.files.cwd;
-        if (dir === "" || to.files.busy)
+        if (dir === "" || to.files.busy || !from.canUseName({}))
             return;
         to.goTo(dir);
     }
 
     // Ctrl+U: the two columns trade places and folders; the keyboard stays on this column.
     function swapSides() {
-        if (left.files.busy || right.files.busy)
+        if (left.files.busy || right.files.busy || !left.canUseName({}) || !right.canUseName({}))
             return;
         const l = left.placeState();
         const r = right.placeState();
@@ -136,6 +133,8 @@ FocusScope {
         const local = left.localTarget ? left : right;
         if (local.files.cwd === "")
             return qsTr("Open a local folder first.");
+        if (host.files.cwdLossy() || local.files.cwdLossy())
+            return host.invalidName;
         return "";
     }
 
@@ -230,7 +229,7 @@ FocusScope {
             return out;
         for (let r = 0; r < side.model; ++r) {
             const i = side.rowInfo(r);
-            if (i.kind === "entry")
+            if (i.kind === "entry" && !i.lossyName)
                 out.push(i);
         }
         return out;
@@ -348,34 +347,20 @@ FocusScope {
             from.inform(qsTr("Select files or folders first."));
             return;
         }
-        const items = rows.map(r => {
-            const i = from.rowInfo(r);
-            return { name: i.name, isDir: !!i.isDir };
-        });
+        const items = from.operationItems(rows);
+        if (items.length === 0 || !to.canUseName({}))
+            return;
         const verb = move ? qsTr("Move") : qsTr("Copy");
         const heading = items.length === 1 ? qsTr("%1 \"%2\" to:").arg(verb).arg(items[0].name) : qsTr("%1 %2 items to:").arg(verb).arg(items.length);
         // The names mean nothing in another folder: OK after the source moved on does nothing.
-        const go = from.held(from.files, rows, (now, destination, mask) => runOperation(move, items, destination, mask, from, to));
+        const go = from.held(from.files, rows, (now, destination, mask) => runOperation(move, from, to, now, destination, mask));
         transferDialog.ask(verb, heading, to.files.cwd, go);
     }
 
-    function runOperation(move, itemsArg, destination, mask, fromArg, toArg) {
-        const from = fromArg || activeSide;
-        const to = toArg || (from === left ? right : left);
-        if (!from || !to)
+    function runOperation(move, from, to, rows, destination, mask) {
+        let items = from.operationItems(rows);
+        if (items.length === 0 || !to.canUseName({}))
             return;
-        let items = Array.isArray(itemsArg) ? itemsArg.slice() : null;
-        if (!items) {
-            const rows = from.selectedRows();
-            if (rows.length === 0) {
-                from.inform(qsTr("Select files or folders first."));
-                return;
-            }
-            items = rows.map(r => {
-                const i = from.rowInfo(r);
-                return { name: i.name, isDir: !!i.isDir };
-            });
-        }
         // The mask filters the selected names at the top level; folders always pass.
         if (mask !== undefined && mask !== null) {
             items = items.filter(i => !!i.isDir || maskMatches(i.name, mask));
@@ -383,10 +368,6 @@ FocusScope {
                 from.inform(qsTr("No files match the mask \"%1\".").arg(String(mask)));
                 return;
             }
-        }
-        if (items.length === 0) {
-            from.inform(qsTr("Select files or folders first."));
-            return;
         }
         const target = destination === undefined || destination === null || destination === "" ? to.files.cwd : resolveDestination(to, destination);
         if (target === "") {
@@ -423,16 +404,7 @@ FocusScope {
     function dropOperation(fromSide, rows, move, dir) {
         if (fromSide !== left && fromSide !== right)
             return;
-        const items = [];
-        for (const r of rows) {
-            if (!(r >= 0 && r < fromSide.model))
-                continue;
-            const i = fromSide.rowInfo(r);
-            if (i.kind === "entry" && !items.some(x => x.name === i.name))
-                items.push({ name: i.name, isDir: !!i.isDir });
-        }
-        if (items.length > 0)
-            runOperation(move, items, dir ? String(dir) : "", null, fromSide, fromSide === left ? right : left);
+        runOperation(move, fromSide, fromSide === left ? right : left, rows, dir);
     }
 
     function nameKey(name, ignoreCase) {
@@ -481,8 +453,7 @@ FocusScope {
         return { collisions, refusal: folderNames.length > 0 ? qsTr("A folder with this name already exists on the other side: %1").arg(folderNames.join(", ")) : "" };
     }
 
-    // Copy / move between two folders on the same host: one cp / mv ordered on the source
-    // side's connection; the destination side refreshes when the source finishes.
+    // Copy / move between two folders on the same host, using the source side's connection.
     function runOnSameHost(from, to, route) {
         const sources = Array.isArray(route.sources) ? route.sources : [];
         if (sources.length === 0)
@@ -503,15 +474,20 @@ FocusScope {
             const start = chosen => {
                 if (chosen.length === 0 || !unchanged())
                     return;
-                // Said in a box: with a selection the status line shows its count instead.
-                if (from.files.busy) {
-                    from.inform(qsTr("Busy — try again in a moment."));
-                    return;
+                if (from.files.hasAsUserShell()) {
+                    if (from.files.busy) {
+                        from.inform(qsTr("Busy — try again in a moment."));
+                        return;
+                    }
+                    view.asUserRefresh = { from, to, key: view.sideJson(from).key };
+                    from.files.copyOnHost(moving, JSON.stringify(chosen), target);
+                    if (!from.files.busy)
+                        view.asUserRefresh = null;
+                } else {
+                    const error = view.session.transfers.copyOnHost(JSON.stringify(chosen), target, moving, from.side);
+                    if (error !== "")
+                        from.inform(error);
                 }
-                view.hostRefreshFrom = from;
-                view.hostRefreshTo = to;
-                view.hostRefreshArmed = false;
-                from.files.copyOnHost(moving, JSON.stringify(chosen), target);
             };
             const proceed = chosen => {
                 if (chosen.length === 0)
@@ -655,19 +631,13 @@ FocusScope {
     }
 
     Connections {
-        target: view.hostRefreshFrom ? view.hostRefreshFrom.files : null
+        target: view.asUserRefresh ? view.asUserRefresh.from.files : null
 
         function onBusyChanged() {
-            if (!view.hostRefreshFrom || !view.hostRefreshTo)
-                return;
-            if (view.hostRefreshFrom.files.busy) {
-                view.hostRefreshArmed = true;
-            } else if (view.hostRefreshArmed) {
-                const dest = view.hostRefreshTo;
-                view.hostRefreshArmed = false;
-                view.hostRefreshTo = null;
-                if (dest && dest.files)
-                    dest.files.refresh();
+            const op = view.asUserRefresh;
+            if (op && !op.from.files.busy) {
+                view.asUserRefresh = null;
+                view.session.refreshOnHost(op.to, op.key);
             }
         }
     }

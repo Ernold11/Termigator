@@ -90,6 +90,7 @@ Item {
             "transientParent": shell,
             "defaultTerminal": backend.defaultTerminal()
         });
+        dlg.validate = () => dlg.target.trim() === "" ? qsTr("Enter user@host.") : "";
         dlg.accepted.connect(() => {
             const handler = shell.quickConnectHandler;
             const err = handler ? handler(dlg.target, dlg.terminal) : "";

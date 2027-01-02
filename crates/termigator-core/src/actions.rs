@@ -461,9 +461,42 @@ pub const ACTIONS: &[Action] = &[
         &["Ctrl+)", "Ctrl+Shift+D"],
     )
     .tip("Split the active pane into top and bottom halves, the new pane below"),
-    act("view.move_tab", "View", "Mov&e tab", "go-next", &[])
+    act("view.focus_pane", "View", "Fo&cus pane", "focus-windows", &[])
         .sep()
         .sub(),
+    act(
+        "view.focus_pane_left",
+        "View/Focus pane",
+        "&Left",
+        "go-previous",
+        &["Alt+Shift+Left"],
+    )
+    .tip("Move the keyboard to the pane on the left"),
+    act(
+        "view.focus_pane_right",
+        "View/Focus pane",
+        "&Right",
+        "go-next",
+        &["Alt+Shift+Right"],
+    )
+    .tip("Move the keyboard to the pane on the right"),
+    act(
+        "view.focus_pane_up",
+        "View/Focus pane",
+        "&Up",
+        "go-up",
+        &["Alt+Shift+Up"],
+    )
+    .tip("Move the keyboard to the pane above"),
+    act(
+        "view.focus_pane_down",
+        "View/Focus pane",
+        "&Down",
+        "go-down",
+        &["Alt+Shift+Down"],
+    )
+    .tip("Move the keyboard to the pane below"),
+    act("view.move_tab", "View", "Mov&e tab", "go-next", &[]).sub(),
     act(
         "view.move_tab_left",
         "View/Move tab",
@@ -1062,11 +1095,28 @@ pub fn editable(a: &Action) -> bool {
         )
 }
 
-/// The keys of `a`: the user's when set, else the table's.
+/// The keys of `a`: the user's when set, else the table's. New pane focus defaults
+/// yield to existing user shortcuts in the main window.
 pub fn keys_of(a: &Action, b: &Bindings) -> Vec<String> {
-    b.get(a.id)
-        .cloned()
-        .unwrap_or_else(|| a.keys.iter().map(|k| (*k).to_owned()).collect())
+    if let Some(keys) = b.get(a.id) {
+        return keys.clone();
+    }
+    a.keys
+        .iter()
+        .filter(|&&key| {
+            if b.is_empty() || !a.id.starts_with("view.focus_pane_") {
+                return true;
+            }
+            let chord = parse_chord(key);
+            !b.iter().any(|(id, keys)| {
+                by_id(id).is_some_and(|other| {
+                    matches!(other.context, Context::Window | Context::DisplayOnly)
+                        && keys.iter().any(|k| parse_chord(k) == chord)
+                })
+            })
+        })
+        .map(|&k| k.to_owned())
+        .collect()
 }
 
 /// `Ctrl+WheelUp` and the like (see [`MOUSE_GESTURES`]) rather than a key.
@@ -1081,6 +1131,19 @@ pub fn mouse_gesture(seq: &str) -> Option<String> {
         .iter()
         .find(|g| g.eq_ignore_ascii_case(&key))
         .map(|g| format!("{}{g}", mods_text(mods)))
+}
+
+/// `Alt+B` or `Shift+Alt+B` (canonical: this order, upper case) for Alt with a letter or digit;
+/// `None` for any other chord.
+pub fn alt_letter(seq: &str) -> Option<String> {
+    let (mods, key) = parse_chord(seq);
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if mods & !SHIFT == ALT && c.is_alphanumeric() => {
+            Some(format!("{}{key}", mods_text(mods)))
+        }
+        _ => None,
+    }
 }
 
 /// Why `seq` cannot be bound, `None` when it can.

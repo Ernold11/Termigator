@@ -88,7 +88,13 @@ Item {
             expect(trayIcons() === 1, "tray icons: " + trayIcons());
             expect(trayIconLoads(), "the tray icon is not the app icon");
             expect(shell.controller.closeAction() === "ask", "default " + shell.controller.closeAction());
-            shell.newLocalShell("");
+            const shellPlan = shell.panesArea.controller.localShell("");
+            shell.panesArea.addTab({
+                "title": "Production shell",
+                "inner": shellPlan.inner,
+                "conn": {"environment": "production"}
+            });
+            shell.controller.setWindowBool("confirm_close", false);
         },
         () => liveCount() > 0,
         // 1. The close button asks.
@@ -99,6 +105,7 @@ Item {
             expect(shell.closeChoiceBox.title === "Close Termigator?", "title " + shell.closeChoiceBox.title);
             expect(box.text === "In the system tray Termigator stays ready to open again.", box.text);
             expect(box.informativeText.startsWith("1 embedded session(s) are still running"), "what exit ends: " + box.informativeText);
+            expect(box.informativeText.endsWith("\nLabelled Production: Production shell"), "protected sessions: " + box.informativeText);
             expect(box.buttonText(MessageDialog.Ok) === "Hide in Tray", "ok text " + box.buttonText(MessageDialog.Ok));
             expect(box.buttonText(MessageDialog.Close) === "Exit", "close text " + box.buttonText(MessageDialog.Close));
             expect(box.buttonText(MessageDialog.Cancel) !== "", "no Cancel");

@@ -1,9 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Controls.impl as Impl
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 import "../shell/keys.js" as KeyNames
 
 // A pane of the split tree, or the tab area of a detached window: the tab bar with the pane's
@@ -23,10 +25,34 @@ FocusScope {
     readonly property bool isSplit: false
     readonly property var currentTab: current >= 0 && current < tabIds.length ? area.tabById(tabIds[current]) : null
     readonly property bool accent: paneId >= 0 && area.paneCount > 1 && area.activePane === paneId
+    property int configRevision: 0 // a label renamed or recoloured
+    // The pane's x in the window: 0 is the window's edge, where no splitter's handle keeps the tabs off.
+    readonly property real windowX: {
+        let x = 0;
+        for (let i = view; i; i = i.parent)
+            x += i.x;
+        return x;
+    }
     readonly property Item coords: paneId >= 0 ? area : view // what a dragged tab's positions are relative to
     readonly property alias menu: menu
     readonly property alias renameDialog: paneRenameDialog
     readonly property alias renameField: paneRenameField
+
+    // [name, fill, ink] of the tab's label on this theme, [] without one. Look.side and Look.dark
+    // stand for the theme: the colours are worked out again when it changes.
+    function tabLabel(tab) {
+        if (!Look.styled || !tab || tab.environment === "" || configRevision < 0 || !Look.side)
+            return [];
+        return area.shell.controller.tabLabel(tab.environment, Look.dark);
+    }
+
+    Connections {
+        target: view.area.shell.controller
+
+        function onConfigChanged() {
+            view.configRevision++;
+        }
+    }
 
     function setTabs(ids, cur) {
         if (JSON.stringify(ids) !== JSON.stringify(tabIds))
@@ -96,11 +122,11 @@ FocusScope {
         for (const e of entries) {
             if (e === "-") {
                 if (!afterSep)
-                    menu.addItem(separatorComponent.createObject(null));
+                    menu.addItem(separatorComponent.createObject(menu.contentItem));
                 afterSep = true;
                 continue;
             }
-            const item = itemComponent.createObject(null, {
+            const item = itemComponent.createObject(menu.contentItem, {
                 "text": e.text,
                 "enabled": e.enabled !== false,
                 "checkable": !!e.checkable,
@@ -221,6 +247,10 @@ FocusScope {
                     // flow back up as this bar's (and the pane's) implicit width.
                     implicitWidth: 0
                     currentIndex: view.current
+                    Binding on leftPadding {
+                        when: Look.styled
+                        value: view.windowX === 0 ? 4 : 0
+                    }
                     // At once, as in org.kde.desktop: org.kde.breeze glides, so a drag took a moving tab.
                     Component.onCompleted: {
                         const list = contentItem as ListView;
@@ -242,28 +272,51 @@ FocusScope {
 
                             // The terminal sets textColor for a logging tab.
                             readonly property bool tinted: tab !== null && tab.textColor.a > 0
+                            // The Termigator style fills the front tab of the pane with the focus.
+                            readonly property bool activePane: view.accent || view.area.paneCount < 2
+                            readonly property bool broadcastTarget: tab !== null && tab.multiexecTarget
+                            // [name, fill] of the tab's label, [] without one; the style reads labelPaint.
+                            readonly property var label: view.tabLabel(tab)
+                            readonly property var labelPaint: label.length > 0 && label[1] !== "" ? ({
+                                    "fill": label[1]
+                                }) : undefined
+                            readonly property string labelName: label.length > 0 ? qsTr("Label: %1").arg(label[0]) : ""
+                            readonly property color titleInk: !Look.styled ? Kirigami.Theme.textColor : checked ? Look.text : Look.muted
+                            // Of a connection's tab in our style: "on", "wait" (logging in), "lost" (it failed),
+                            // "off" (it ended) or "".
+                            readonly property string link: !Look.styled || !tab || !tab.conn ? ""
+                                : tab.live ? (tab.connecting ? "wait" : "on")
+                                : tab.connectionFailed ? "lost" : tab.iconName === "network-disconnect" ? "off" : ""
+                            readonly property string linkName: ({
+                                    "on": qsTr("Connected"),
+                                    "wait": qsTr("Connecting"),
+                                    "lost": qsTr("Connection failed"),
+                                    "off": qsTr("Disconnected")
+                                })[link] ?? ""
+                            // Room for the label's bar before the title.
+                            readonly property real barRoom: Look.styled ? 2 + (envMark.shown ? 10 : 0) : 0
                             // Its title's own width; a narrow pane gives each tab an equal share
                             // (not below a few letters), the title elides and the close button stays.
                             // From the text's metrics, not the row's implicit width: the row is laid out
                             // inside this width, so reading it back made a binding loop.
-                            readonly property real natural: (tabIcon.visible ? Kirigami.Units.iconSizes.small + tintedRow.spacing : 0) + Math.ceil(titleMetrics.advanceWidth) + Kirigami.Units.largeSpacing + 2 * Kirigami.Units.smallSpacing + closeButton.width
+                            readonly property real natural: (Look.styled ? 8 : 0) + barRoom + (tabIcon.visible ? Kirigami.Units.iconSizes.small + tintedRow.spacing : 0) + (logIcon.visible ? Kirigami.Units.iconSizes.small + tintedRow.spacing : 0) + Math.ceil(titleMetrics.advanceWidth) + (link !== "" ? 14 + tintedRow.spacing : 0) + Kirigami.Units.largeSpacing + 2 * Kirigami.Units.smallSpacing + closeButton.width
 
                             // The style paints the tab itself (QTabBar); the title and icon are the
                             // row below, the close button sits at the right end, as with tabsClosable.
                             width: Math.min(natural, Math.max(6 * Kirigami.Units.gridUnit, bar.width / Math.max(1, view.tabIds.length)))
                             focusPolicy: Qt.TabFocus
-                            Accessible.name: tab ? tab.text : ""
+                            Accessible.name: [tab ? tab.text : "", labelName, linkName].filter(t => t !== "").join(" — ")
                             // QTabBar has no automatic mnemonics; Alt+letter belongs to the terminal.
                             Kirigami.MnemonicData.enabled: false
-                            QQC2.ToolTip.visible: hovered && tab !== null && tab.toolTip !== ""
-                            QQC2.ToolTip.text: tab ? tab.toolTip : ""
+                            QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text !== ""
+                            QQC2.ToolTip.text: [tab ? tab.toolTip : "", labelName, linkName].filter(t => t !== "").join("\n")
                             QQC2.ToolTip.delay: 700
 
                             RowLayout {
                                 id: tintedRow
 
                                 anchors.left: parent.left
-                                anchors.leftMargin: Kirigami.Units.largeSpacing
+                                anchors.leftMargin: Kirigami.Units.largeSpacing + button.barRoom
                                 anchors.right: closeButton.left
                                 anchors.rightMargin: Kirigami.Units.smallSpacing
                                 anchors.verticalCenter: parent.verticalCenter
@@ -272,8 +325,20 @@ FocusScope {
                                 Kirigami.Icon {
                                     id: tabIcon
 
-                                    source: button.tab ? button.tab.iconName : ""
+                                    // The mark after the title says it already.
+                                    source: !button.tab || button.link !== "" && button.tab.iconName === "network-disconnect" ? "" : button.tab.iconName
                                     visible: source !== ""
+                                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                                }
+                                // A logging tab: a red title would look like a lost connection.
+                                Kirigami.Icon {
+                                    id: logIcon
+
+                                    source: "document-edit"
+                                    isMask: true
+                                    color: button.titleInk
+                                    visible: Look.styled && button.tinted
                                     Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                     Layout.preferredHeight: Kirigami.Units.iconSizes.small
                                 }
@@ -284,7 +349,35 @@ FocusScope {
                                     Layout.minimumWidth: 0
                                     elide: Text.ElideRight
                                     text: button.tab ? button.tab.text : ""
-                                    color: button.tinted ? button.tab.textColor : Kirigami.Theme.textColor
+                                    color: button.tinted && !Look.styled ? button.tab.textColor : button.titleInk
+                                }
+                                // Told apart by shape too: a full square (as in the host list), a hollow one, a plug.
+                                Item {
+                                    objectName: "tabLinkMark"
+                                    visible: button.link !== ""
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+
+                                    Rectangle {
+                                        readonly property bool waiting: button.link === "wait"
+
+                                        anchors.centerIn: parent
+                                        visible: waiting || button.link === "on"
+                                        width: waiting ? 10 : 8
+                                        height: width
+                                        radius: 2
+                                        color: waiting ? "transparent" : Look.readableAccent(Kirigami.Theme.positiveTextColor, Look.side)
+                                        border.width: waiting ? 2 : 0
+                                        border.color: Look.readableAccent(Kirigami.Theme.neutralTextColor, Look.side)
+                                    }
+                                    // Not Kirigami.Icon: it leaves our own icons uncoloured.
+                                    Impl.IconImage {
+                                        anchors.fill: parent
+                                        visible: button.link === "lost" || button.link === "off"
+                                        name: Look.ownIcon("tg-unplugged")
+                                        sourceSize: Qt.size(14, 14)
+                                        color: button.link === "lost" ? Look.readableAccent(Kirigami.Theme.negativeTextColor, Look.side) : Look.muted
+                                    }
                                 }
                             }
 
@@ -295,20 +388,32 @@ FocusScope {
                                 text: titleLabel.text
                             }
 
-                            // The connection's environment along the top of its tab.
+                            // The connection's environment: along the top of its tab; ours, a bar before the title.
                             EnvMark {
-                                width: button.width
-                                height: 3
+                                id: envMark
+
+                                objectName: "tabLabelMark"
+                                x: Look.styled ? 10 : 0
+                                y: Look.styled ? (button.height - height) / 2 : 0
+                                width: Look.styled ? 4 : button.width
+                                height: Look.styled ? 16 : 3
+                                radius: Look.styled ? 2 : 0
                                 environment: button.tab ? button.tab.environment : ""
                             }
 
                             // This tab receives MultiExec input.
                             Rectangle {
+                                // On the framed tab the ink's line keeps it apart from an orange label.
+                                readonly property bool framed: Look.styled && button.checked && button.activePane
+
+                                objectName: "tabBroadcastMark"
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
-                                height: 3
-                                visible: button.tab !== null && button.tab.multiexecTarget
+                                height: framed ? 5 : 3
+                                border.width: framed ? 1 : 0
+                                border.color: button.titleInk
+                                visible: button.broadcastTarget
                                 color: Kirigami.Theme.neutralTextColor
                             }
 
@@ -441,15 +546,16 @@ FocusScope {
         Item {
             id: logo
 
-            readonly property int side: 96
+            readonly property int side: Look.styled ? 148 : 96
 
-            visible: view.height >= side + placeholder.hintRoom + buttons.implicitHeight + 3 * placeholder.spacing
+            visible: view.height >= side + placeholder.hintRoom + buttons.implicitHeight
+                + (recent.visible ? recent.implicitHeight + placeholder.spacing : 0) + 3 * placeholder.spacing
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: side
             Layout.preferredHeight: side
 
             function chomp() {
-                if (Kirigami.Units.longDuration <= 0 || chompGif.playing)
+                if (Kirigami.Units.longDuration <= 0 || !view.area.shell.controller.windowBool("animations", true) || chompGif.playing)
                     return; // reduced motion, or already chomping
                 chompGif.lastShown = 0;
                 chompGif.currentFrame = 0;
@@ -509,13 +615,20 @@ FocusScope {
             }
         }
         QQC2.Label {
+            visible: Look.styled && hint.visible
+            Layout.alignment: Qt.AlignHCenter
+            text: qsTr("Open a shell, I don't bite")
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
+            font.weight: Font.Bold
+        }
+        QQC2.Label {
             id: hint
 
             visible: view.height >= placeholder.hintRoom + buttons.implicitHeight + 2 * placeholder.spacing
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: KeyNames.text(qsTr("No terminal open\n\nDouble-click a host, or press Ctrl+Shift+T for a local shell."))
+            text: KeyNames.text(Look.styled ? qsTr("Double-click a host, or press Ctrl+Shift+T for a local shell.") : qsTr("No terminal open\n\nDouble-click a host, or press Ctrl+Shift+T for a local shell."))
         }
         // Side by side when they fit across the pane, else stacked.
         GridLayout {
@@ -523,7 +636,11 @@ FocusScope {
 
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.smallSpacing
-            columns: view.width >= newShellButton.implicitWidth + closePaneButton.implicitWidth + 4 * columnSpacing ? 2 : 1
+            readonly property int buttonCount: 1 + Number(addHostButton.visible) + Number(closePaneButton.visible)
+            readonly property real buttonsWidth: newShellButton.implicitWidth
+                + (addHostButton.visible ? addHostButton.implicitWidth + columnSpacing : 0)
+                + (closePaneButton.visible ? closePaneButton.implicitWidth + columnSpacing : 0)
+            columns: view.width >= buttonsWidth + 2 * columnSpacing ? buttonCount : 1
 
             // Same as the tab bar's "+": the default shell in *this* pane.
             QQC2.Button {
@@ -533,10 +650,22 @@ FocusScope {
                 Layout.alignment: Qt.AlignHCenter
                 icon.name: view.area.shell.controller.themeIconName("utilities-terminal")
                 text: qsTr("New local shell")
+                highlighted: Look.styled
                 onClicked: {
                     view.area.setActive(view.paneId);
                     view.area.newLocalShell("");
                 }
+            }
+            QQC2.Button {
+                id: addHostButton
+
+                objectName: "addHostFromEmptyPane"
+                visible: Look.styled && view.main && view.paneId >= 0
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Add host")
+                icon.name: "list-add"
+                enabled: view.area.shell.shellActions.actions["file.new.ssh"].enabled
+                onClicked: view.area.shell.shellActions.actions["file.new.ssh"].trigger()
             }
             QQC2.Button {
                 id: closePaneButton
@@ -549,6 +678,44 @@ FocusScope {
                 onClicked: view.closeThisPane()
             }
         }
+
+        ColumnLayout {
+            id: recent
+
+            readonly property var hosts: view.area.shell.recentHosts ?? []
+            objectName: "emptyPaneRecentHosts"
+            visible: Look.styled && view.main && view.paneId >= 0 && hosts.length > 0
+                && view.height >= placeholder.hintRoom + buttons.implicitHeight
+                    + (hosts.length + 1) * 2 * Kirigami.Units.gridUnit + 3 * placeholder.spacing
+            Layout.alignment: Qt.AlignHCenter
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: Math.min(view.width, 270)
+            spacing: 2
+
+            QQC2.Label {
+                Layout.leftMargin: 10
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                text: qsTr("Recent hosts")
+                color: Look.heading
+            }
+
+            Repeater {
+                model: recent.hosts
+
+                QQC2.ItemDelegate {
+                    required property var modelData
+                    objectName: "emptyPaneRecentHost"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    icon.name: "network-server"
+                    text: modelData.label
+                    onClicked: {
+                        view.area.setActive(view.paneId);
+                        view.area.shell.openRecentHost?.(modelData.index);
+                    }
+                }
+            }
+        }
     }
 
     // The target of Split, Close pane and "+" while the view is split.
@@ -558,8 +725,22 @@ FocusScope {
         anchors.top: parent.top
         height: 2
         z: 2
-        visible: view.accent
-        color: Kirigami.Theme.highlightColor
+        objectName: "paneLine"
+        visible: view.accent && view.area.activeLine
+        // As the front tab of this pane.
+        readonly property var label: view.tabIds.length > 0 ? view.tabLabel(view.area.tabById(view.tabIds[view.current])) : []
+        color: label.length > 0 && label[1] !== "" ? label[1] : Kirigami.Theme.highlightColor
+    }
+
+    // Ours: the other panes step back a little. A light theme has dark terminals: black, and not on its tabs.
+    Rectangle {
+        objectName: "paneDim"
+        anchors.fill: parent
+        anchors.topMargin: !Look.dark && barRow.visible ? barRow.height : 0
+        z: 2
+        visible: Look.styled && view.paneId >= 0 && view.area.paneCount > 1 && !view.accent
+        color: Look.dark ? Look.side : "black"
+        opacity: 0.15
     }
 
     // Any press in the pane (tab bar, empty pane, a view) makes it the active one, then goes on

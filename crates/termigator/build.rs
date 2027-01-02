@@ -11,10 +11,15 @@ const QML_FILES: &[&str] = &[
     "qml/panes/SplitGrip.qml",
     "qml/panes/PaneTab.qml",
     "qml/panes/DetachedWindow.qml",
+    "qml/panes/LogWindow.qml",
     "qml/panes/DockOverlay.qml",
     "qml/panes/TabDrag.qml",
     "qml/panes/ConnectionPicker.qml",
     "qml/panes/PanesSmoke.qml",
+    "qml/panes/PaneFocusCheck.qml",
+    "qml/panes/PaneResizeCheck.qml",
+    "qml/panes/PaneSharesCheck.qml",
+    "qml/panes/PickerFocusCheck.qml",
     "qml/shell/FollowSmoke.qml",
     "qml/shell/QuickConnectSmoke.qml",
     "qml/shell/LocalShellCheck.qml",
@@ -22,14 +27,17 @@ const QML_FILES: &[&str] = &[
     "qml/shell/E2eCheck.qml",
     "qml/shell/E2eCommander.qml",
     "qml/shell/ShellMenuCheck.qml",
+    "qml/shell/MenuStressCheck.qml",
     "qml/import/ImportWinCheck.qml",
     "qml/shell/SoundCheck.qml",
+    "qml/shell/ToolbarSmoke.qml",
     "qml/terminal/TerminalHost.qml",
     "qml/terminal/TabSession.qml",
     "qml/terminal/TerminalView.qml",
     "qml/terminal/TerminalFindBar.qml",
     "qml/terminal/TerminalSmoke.qml",
     "qml/terminal/PasteSmoke.qml",
+    "qml/terminal/AltKeysSmoke.qml",
     "qml/terminal/GridCheck.qml",
     "qml/shell/ShellWindow.qml",
     "qml/shell/ShellTray.qml",
@@ -48,6 +56,7 @@ const QML_FILES: &[&str] = &[
     "qml/shell/DialogSize.qml",
     "qml/shell/DialogBody.qml",
     "qml/shell/DialogLayoutCheck.qml",
+    "qml/shell/RowSpacingCheck.qml",
     "qml/shell/TrayQuitCheck.qml",
     "qml/shell/AppPalette.qml",
     "qml/shell/MessageBox.qml",
@@ -62,14 +71,18 @@ const QML_FILES: &[&str] = &[
     "qml/shell/AppMenuItem.qml",
     // Lower-case: a JavaScript library imported by path, not a QML type in the qmldir.
     "qml/shell/keys.js",
+    "qml/sidebar/workloads.js",
     "qml/shell/SingleInstanceSmoke.qml",
     "qml/shell/SmokeCheck.qml",
+    "qml/shell/MotionCheck.qml",
     "qml/shell/StartupCheck.qml",
     "qml/shell/RestartCheck.qml",
     "qml/shell/CloseChoiceCheck.qml",
     "qml/shell/LookCheck.qml",
+    "qml/shell/OwnIconsCheck.qml",
     "qml/shell/ShowcaseCheck.qml",
     "qml/shell/ThemeSwitchCheck.qml",
+    "qml/shell/BusyCheck.qml",
     "qml/shell/ChoiceCheck.qml",
     "qml/shell/EnglishCheck.qml",
     "qml/shell/SidebarSideCheck.qml",
@@ -94,6 +107,7 @@ const QML_FILES: &[&str] = &[
     "qml/preferences/PreferencesSmoke.qml",
     "qml/editors/EditorHost.qml",
     "qml/editors/EditorDialog.qml",
+    "qml/editors/GroupedDialog.qml",
     "qml/editors/EdField.qml",
     "qml/editors/EdCheck.qml",
     "qml/editors/TabPages.qml",
@@ -107,6 +121,7 @@ const QML_FILES: &[&str] = &[
     "qml/editors/KeyPathField.qml",
     "qml/editors/CredentialSync.qml",
     "qml/editors/SshDialog.qml",
+    "qml/editors/FoldGroup.qml",
     "qml/editors/RdpDialog.qml",
     "qml/editors/VncDialog.qml",
     "qml/editors/TelnetDialog.qml",
@@ -124,14 +139,17 @@ const QML_FILES: &[&str] = &[
     "qml/sidebar/HostsDialogs.qml",
     "qml/sidebar/HostsToolbar.qml",
     "qml/sidebar/HostRow.qml",
+    "qml/sidebar/HostWorkloadRows.qml",
+    "qml/sidebar/HostsWorkloads.qml",
     "qml/sidebar/PromptDialog.qml",
     "qml/sidebar/DeleteFolderDialog.qml",
-    "qml/sidebar/ConnectionTestDialog.qml",
     "qml/sidebar/SidebarSmoke.qml",
     "qml/sidebar/HostsKeysSmoke.qml",
     "qml/sidebar/RecentSmoke.qml",
+    "qml/sidebar/AvailabilitySmoke.qml",
     "qml/sidebar/FoldersSmoke.qml",
     "qml/sidebar/WarningSmoke.qml",
+    "qml/sidebar/FoldMotionCheck.qml",
     "qml/tools/ToolDialog.qml",
     "qml/tools/ToolsHost.qml",
     "qml/tools/TunnelsDialog.qml",
@@ -181,7 +199,7 @@ const QML_FILES: &[&str] = &[
     "qml/files/FilesLocalCheck.qml",
     "qml/files/CommanderCheck.qml",
     "qml/files/CommanderHostCheck.qml",
-    "qml/files/CommanderOffCheck.qml",
+    "qml/files/CommanderAvailableCheck.qml",
     "qml/files/FilesCheck.qml",
     "qml/files/FileMenuCheck.qml",
     "qml/files/FilesAuthCheck.qml",
@@ -190,6 +208,8 @@ const QML_FILES: &[&str] = &[
     "qml/files/LocalCwdCheck.qml",
     "qml/rdp/RdpHost.qml",
     "qml/rdp/RdpView.qml",
+    "qml/rdp/RdpCheck.qml",
+    "qml/rdp/RdpLiveCheck.qml",
     "qml/import/ImportHost.qml",
     "qml/import/ImportSmoke.qml",
 ];
@@ -239,72 +259,77 @@ fn main() {
         // Pictures for the QML, in the binary (an installed one has no source tree):
         // qrc:/qt/qml/Termigator/qml/assets/…
         .qrc_resources(
-            QResources::new().resource(
-                [16, 24, 32, 48, 64, 128, 256, 512].into_iter().fold(
-                    QResource::new()
-                        .prefix("/qt/qml/Termigator")
-                        // Resource footer icons (mask, tinted by the footer).
-                        .file(
-                            QResourceFile::new("../../assets/footer/cpu.svg")
-                                .alias("qml/assets/footer/cpu.svg"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/footer/ram.svg")
-                                .alias("qml/assets/footer/ram.svg"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/footer/disk.svg")
-                                .alias("qml/assets/footer/disk.svg"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/footer/warning.svg")
-                                .alias("qml/assets/footer/warning.svg"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/footer/net.svg")
-                                .alias("qml/assets/footer/net.svg"),
-                        )
-                        // The coloured mark of a category in a menu (mask, tinted by the entry).
-                        .file(
-                            QResourceFile::new("../../assets/menu/blank.svg")
-                                .alias("qml/assets/menu/blank.svg"),
-                        )
-                        // The logo (empty pane, update dialog) and its chomp (scripts/make-logo.py).
-                        .file(
-                            QResourceFile::new("../../assets/termigator-croc.png")
-                                .alias("qml/assets/termigator-croc.png"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/termigator-croc-chomp.gif")
-                                .alias("qml/assets/termigator-croc-chomp.gif"),
-                        )
-                        // Status crocodiles (192 px, shown at 96 and 64): connection tests, message boxes.
-                        .file(
-                            QResourceFile::new("../../assets/status/croc-ok.png")
-                                .alias("qml/assets/status/croc-ok.png"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/status/croc-failed.png")
-                                .alias("qml/assets/status/croc-failed.png"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/status/croc-question.png")
-                                .alias("qml/assets/status/croc-question.png"),
-                        )
-                        .file(
-                            QResourceFile::new("../../assets/status/croc-warning.png")
-                                .alias("qml/assets/status/croc-warning.png"),
-                        ),
-                    // The window icon of an installed build without the hicolor theme icon
-                    // (Windows): setAppIcon reads qml/assets/icons from here.
-                    |r, size| {
-                        r.file(
-                            QResourceFile::new(format!("../../assets/icons/termigator-{size}.png"))
+            QResources::new()
+                .resource(
+                    [16, 24, 32, 48, 64, 128, 256, 512].into_iter().fold(
+                        QResource::new()
+                            .prefix("/qt/qml/Termigator")
+                            // Resource footer icons (mask, tinted by the footer).
+                            .file(
+                                QResourceFile::new("../../assets/footer/cpu.svg")
+                                    .alias("qml/assets/footer/cpu.svg"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/footer/ram.svg")
+                                    .alias("qml/assets/footer/ram.svg"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/footer/disk.svg")
+                                    .alias("qml/assets/footer/disk.svg"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/footer/warning.svg")
+                                    .alias("qml/assets/footer/warning.svg"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/footer/net.svg")
+                                    .alias("qml/assets/footer/net.svg"),
+                            )
+                            // The coloured mark of a category in a menu (mask, tinted by the entry).
+                            .file(
+                                QResourceFile::new("../../assets/menu/blank.svg")
+                                    .alias("qml/assets/menu/blank.svg"),
+                            )
+                            // The logo (empty pane, update dialog) and its chomp (scripts/make-logo.py).
+                            .file(
+                                QResourceFile::new("../../assets/termigator-croc.png")
+                                    .alias("qml/assets/termigator-croc.png"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/termigator-croc-chomp.gif")
+                                    .alias("qml/assets/termigator-croc-chomp.gif"),
+                            )
+                            // Status crocodiles (192 px, shown at 96 and 64): connection tests, message boxes.
+                            .file(
+                                QResourceFile::new("../../assets/status/croc-ok.png")
+                                    .alias("qml/assets/status/croc-ok.png"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/status/croc-failed.png")
+                                    .alias("qml/assets/status/croc-failed.png"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/status/croc-question.png")
+                                    .alias("qml/assets/status/croc-question.png"),
+                            )
+                            .file(
+                                QResourceFile::new("../../assets/status/croc-warning.png")
+                                    .alias("qml/assets/status/croc-warning.png"),
+                            ),
+                        // The window icon of an installed build without the hicolor theme icon
+                        // (Windows): setAppIcon reads qml/assets/icons from here.
+                        |r, size| {
+                            r.file(
+                                QResourceFile::new(format!(
+                                    "../../assets/icons/termigator-{size}.png"
+                                ))
                                 .alias(format!("qml/assets/icons/termigator-{size}.png")),
-                        )
-                    },
-                ),
-            ),
+                            )
+                        },
+                    ),
+                )
+                .resource(folder_resource("style/Termigator", "/qt/qml/Termigator"))
+                .resource(folder_resource("style/icons", "/icons")),
         );
     // logind's sleep signal (lock_watch_native.cpp).
     let builder = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
@@ -414,6 +439,29 @@ fn main() {
     }
     remove_stale_qmltypes(&out_dir);
     builder.build();
+}
+
+/// Every file below `dir` as a resource under `prefix`: the "Termigator" look (its Qt Quick
+/// Controls style is found by its `qmldir`, like an installed one) and its icons.
+fn folder_resource(dir: &str, prefix: &str) -> QResource {
+    println!("cargo:rerun-if-changed={dir}");
+    let mut resource = QResource::new().prefix(prefix);
+    let mut folders = vec![std::path::PathBuf::from(dir)];
+    while let Some(folder) = folders.pop() {
+        let entries = std::fs::read_dir(&folder).expect("look resources");
+        let mut paths: Vec<_> = entries.map(|e| e.expect("look resource").path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let alias = path.strip_prefix(dir).expect("below dir");
+            let alias = alias.to_string_lossy().replace('\\', "/");
+            resource = resource.file(QResourceFile::new(&path).alias(alias));
+        }
+    }
+    resource
 }
 
 /// qt-build-utils 0.10 runs qmlcachegen before qmltyperegistrar rewrites `plugin.qmltypes`, so an

@@ -3,8 +3,8 @@ import QtQuick.Controls as QQC2
 
 // Smoke-only check (tests/theme_smoke.rs): in the context menu of a host and in its Label submenu
 // (coloured dots) every icon, every text and every key starts or ends in the same column, whatever
-// the style, and no text runs into its key. In a small window, which cuts the menu, its scroll bar
-// shows without scrolling and stands beside the entries. Prints a line per entry; exits 3 after a failed expectation, else 0.
+// the style, and no text runs into its key. In a small window the long Set icon submenu shows its
+// scroll bar without scrolling, beside the entries. Exits 3 after a failed expectation, else 0.
 Item {
     id: check
 
@@ -58,6 +58,19 @@ Item {
         }
     }
 
+    function openSubmenu(title) {
+        const m = panel.contextMenu;
+        for (let i = 0; i < m.count; ++i) {
+            const sub = m.menuAt(i);
+            if (sub?.title === title) {
+                m.currentIndex = i;
+                sub.popup(m.itemAt(i), 20, 0);
+                return sub;
+            }
+        }
+        throw new Error("Missing submenu: " + title);
+    }
+
     Timer {
         interval: 700
         running: true
@@ -72,9 +85,21 @@ Item {
                     if (check.panel.info(r).kind === "connection")
                         check.panel.openContextMenu(r, 10, 10);
             } else if (check.step === 2) {
-                const m = check.panel.contextMenu;
-                check.measure(m, "host", true);
-                const bar = m.bar;
+                check.measure(check.panel.contextMenu, "host", true);
+                check.sub = check.openSubmenu("Label");
+            } else if (check.step === 3) {
+                check.measure(check.sub, "label", false);
+                const marks = check.all(check.sub.contentItem, c => c.objectName === "labelMark" && c.visible && c.width > 5);
+                if (marks.length !== 4 || new Set(marks.map(c => c.color.toString())).size !== 4)
+                    check.wrong("the label marks do not show their colours");
+                check.sub.close();
+                check.shell.minimumHeight = 240;
+                check.shell.height = 280;
+            } else if (check.step === 4) {
+                check.sub = check.openSubmenu("Set icon");
+            } else {
+                const m = check.sub;
+                const bar = m.scrollBar;
                 const left = bar.mapToItem(m.contentItem, 0, 0).x;
                 console.log(`menu columns bar: ${m.contentItem.height} of ${m.contentItem.contentHeight} shown, bar at ${left}, entries ${m.contentItem.width} wide`);
                 if (m.contentItem.height >= m.contentItem.contentHeight)
@@ -83,17 +108,6 @@ Item {
                     check.wrong("the menu is cut and shows no scroll bar");
                 if (left + 0.6 < m.contentItem.width)
                     check.wrong("the scroll bar covers the entries");
-                for (let i = 0; i < m.count; ++i)
-                    if (m.menuAt(i) && m.menuAt(i).title === "Label") {
-                        m.currentIndex = i;
-                        m.menuAt(i).popup(m.itemAt(i), 20, 0);
-                        check.sub = m.menuAt(i);
-                    }
-            } else {
-                check.measure(check.sub, "label", false);
-                const marks = check.all(check.sub.contentItem, c => c.objectName === "labelMark" && c.visible && c.width > 5);
-                if (marks.length !== 4 || new Set(marks.map(c => c.color.toString())).size !== 4)
-                    check.wrong("the label marks do not show their colours");
                 Qt.exit(check.bad ? 3 : 0);
             }
             check.step++;

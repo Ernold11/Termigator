@@ -113,6 +113,8 @@ pub enum Seal {
     /// They need the master password, which was not entered this run: the file is written
     /// without them and the UI asks.
     NeedsUnlock,
+    /// They could not be encrypted: they stay in memory, the file is written without them.
+    Failed,
 }
 
 /// Encrypts new plain-text passwords, without any prompt.
@@ -137,7 +139,7 @@ pub fn seal_pending(cfg: &mut Value) -> Seal {
     };
     // A password that cannot be sealed stays plain in memory and is not written (save strips it).
     if vault::seal_connections(&mut list, &key).is_err() {
-        return Seal::Nothing;
+        return Seal::Failed;
     }
     store_combined(cfg, list, n_conns);
     Seal::Sealed

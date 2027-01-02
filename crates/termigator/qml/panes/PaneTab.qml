@@ -5,6 +5,8 @@ import QtQuick
 // so anything that must survive the move (the session) belongs here, not in the view.
 // Who sets what is listed at the top of PanesArea.qml.
 QtObject {
+    id: self
+
     required property int tabId
 
     // Set when the tab opens (PanesArea.addTab); Rename sets title and text.
@@ -25,6 +27,14 @@ QtObject {
 
     // Set by the view's owner (the terminal, the Files tab).
     property bool live: embedded   // the session still runs (close questions, liveSessions)
+    // Closing it ends work: not the log of a container, which the next Show Logs brings back.
+    readonly property bool working: live && workload?.logs !== true
+    property bool transportLost: false
+    property bool connecting: false       // live, but its login is not over yet
+    property bool connectionFailed: false // ended because the connection failed, not on purpose
+    property string workloadHost: ""
+    property var workloadResult: null
+    property var workload: null
     property string iconName       // state icon: stopped, recording, activity, bell
     property string toolTip
     property color textColor: "transparent" // a logging tab's red title; transparent = theme
@@ -32,10 +42,25 @@ QtObject {
     property bool recordingActive: false    // tab menu: "Stop recording" / "Record (asciinema)…"
     property bool multiexecExcluded: false  // tab menu: Exclude from MultiExec (the terminal reads it)
     property bool multiexecTarget: false    // MultiExec is on and this tab receives its input
-    // The connection's environment id (session.yaml `environment:`), or "" — the tab
-    // bar and the terminal frame ask the config for its colour.
-    readonly property string environment: {
-        return conn && typeof conn === "object" ? String(conn.environment || "").trim() : "";
+    // The connection's environment id, or "" — the tab bar and the terminal frame ask the config
+    // for its colour. That of the saved entry as it is now, not as the tab was opened.
+    property var controller: null // the app's
+    property string environment
+    readonly property Connections labels: Connections {
+        target: self.controller
+        function onConfigChanged() {
+            self.readEnvironment();
+        }
+    }
+
+    onConnChanged: readEnvironment()
+    onControllerChanged: readEnvironment()
+
+    function readEnvironment() {
+        if (!conn || typeof conn !== "object")
+            environment = "";
+        else
+            environment = controller ? controller.tabEnvironment(JSON.stringify(conn)) : String(conn.environment || "").trim();
     }
     property var session: null     // the session behind the views (survives moves)
     property var closeQuestion: null // fn() -> "" or a Yes/No question asked before closing

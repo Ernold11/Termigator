@@ -268,9 +268,12 @@ pub mod qobject {
         #[qinvokable]
         fn sort_by(self: Pin<&mut FilesCore>, column: i32);
 
-        /// `{kind: up|entry|none, name, path, isDir, isLink, size}` of a row.
+        /// `{kind: up|entry|none, name, lossyName, path, isDir, isLink, size}` of a row.
         #[qinvokable]
         fn row_info(self: &FilesCore, row: i32) -> QString;
+
+        #[qinvokable]
+        fn cwd_lossy(self: &FilesCore) -> bool;
 
         /// Single file → `local` (scp; a link may point at a folder, so it goes with `-r`).
         #[qinvokable]
@@ -300,6 +303,9 @@ pub mod qobject {
         /// checked original on the source host after both legs succeeded.
         #[qinvokable]
         fn queue_relay(self: Pin<&mut FilesCore>, steps_json: &QString, moving: bool);
+
+        #[qinvokable]
+        fn has_as_user_shell(self: &FilesCore) -> bool;
 
         /// The question about remote names that exist in the target folder, "" when none.
         #[qinvokable]
@@ -398,7 +404,8 @@ pub mod qobject {
         #[qinvokable]
         fn poll_edits(self: Pin<&mut FilesCore>);
 
-        /// `["name (host)"]` of the copies still watched, for the question before closing.
+        /// `["name (host)"]` of the open copies with changes not uploaded (or never saved), for the question
+        /// before closing.
         #[qinvokable]
         fn edit_names(self: &FilesCore) -> QString;
 
@@ -487,7 +494,7 @@ mod ops;
 pub use helpers::*;
 
 /// Set in a check run: the footer reads hosts the way it does on Windows.
-const FOOTER_SHELL_ENV: &str = "TERMIGATOR_FOOTER_SHELL";
+pub(crate) const FOOTER_SHELL_ENV: &str = "TERMIGATOR_FOOTER_SHELL";
 
 pub struct FilesCoreRust {
     cwd: QString,

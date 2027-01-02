@@ -21,12 +21,13 @@ use super::{
 fn names_json(entries: &[RemoteEntry], ignore_case: bool) -> String {
     let names: Vec<J> = entries
         .iter()
-        .map(|e| {
-            serde_json::json!({
-                "name": display_name(&e.name),
+        .filter_map(|e| {
+            let name = std::str::from_utf8(&e.name).ok()?;
+            Some(serde_json::json!({
+                "name": name,
                 "isDir": e.is_dir,
                 "isLink": e.is_link,
-            })
+            }))
         })
         .collect();
     serde_json::json!({ "names": names, "ignoreCase": ignore_case }).to_string()

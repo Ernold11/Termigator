@@ -506,3 +506,21 @@ fn install_command_per_distribution() {
         assert!(m.contains("Settings → Connections"), "{m}");
     }
 }
+
+#[test]
+fn tiger_low_colour_levels() {
+    for (colors, level) in [("64", 1), ("8", 0)] {
+        let flags = option_flags(
+            VncKind::TigerVnc,
+            &conn(&format!("{{vnc_colors: '{colors}'}}")),
+        );
+        assert_eq!(
+            flags.unwrap(),
+            [
+                "-AutoSelect=0".to_owned(),
+                "-FullColor=0".to_owned(),
+                format!("-LowColorLevel={level}")
+            ]
+        );
+    }
+}

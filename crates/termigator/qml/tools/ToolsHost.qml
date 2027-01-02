@@ -60,6 +60,30 @@ Item {
         return tunnelsWindow;
     }
 
+    function openTunnelMenu(menu, button) {
+        const list = JSON.parse(backend.tunnelsJson());
+        if (list.length === 0) {
+            openTunnels();
+            return;
+        }
+        while (menu.count > 0)
+            menu.removeItem(menu.itemAt(0));
+        for (const tunnel of list) {
+            const stop = tunnel.status === "starting" || tunnel.status === "running";
+            const name = tunnel.name.replace(/&/g, "&&");
+            menu.addItem(tunnelItem.createObject(menu.contentItem, {
+                "text": stop ? qsTr("Stop %1").arg(name) : tunnel.status === "failed" ? qsTr("Start %1 (failed)").arg(name) : qsTr("Start %1").arg(name),
+                "run": stop ? () => backend.stopTunnel(tunnel.name) : () => host.startTunnel(tunnel.name)
+            }));
+        }
+        menu.addItem(separatorItem.createObject(menu.contentItem));
+        menu.addItem(tunnelItem.createObject(menu.contentItem, {
+            "text": qsTr("Manage tunnels…"),
+            "run": () => host.openTunnels()
+        }));
+        menu.popup(button, 0, button.height);
+    }
+
     function autostart() {
         backend.autostart().forEach(name => startTunnel(name));
     }
@@ -91,13 +115,13 @@ Item {
             menu.removeItem(menu.itemAt(0));
         const list = backend.snippets();
         for (const sn of list)
-            menu.addItem(snippetItem.createObject(null, {
+            menu.addItem(snippetItem.createObject(menu.contentItem, {
                 "text": sn.name,
                 "snippet": sn
             }));
         if (list.length > 0)
-            menu.addItem(separatorItem.createObject(null));
-        menu.addItem(manageItem.createObject(null));
+            menu.addItem(separatorItem.createObject(menu.contentItem));
+        menu.addItem(manageItem.createObject(menu.contentItem));
     }
 
     // Runs a snippet: typed into the current terminal, or with MultiExec on into every
@@ -128,7 +152,7 @@ Item {
             prompt.ask(sn.name, asked[i] + ":", "", null, 0, text => {
                 answers[asked[i]] = text;
                 next(i + 1);
-            });
+            }, false, true);
         };
         next(0);
     }
@@ -259,6 +283,11 @@ Item {
         id: tunnelsComponent
 
         TunnelsDialog {}
+    }
+    Component {
+        id: tunnelItem
+
+        AppMenuItem {}
     }
     Component {
         id: snippetsComponent

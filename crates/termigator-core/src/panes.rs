@@ -549,6 +549,25 @@ impl Panes {
         Ok(new)
     }
 
+    /// Next panel of a side-by-side connection. The first terminal stays in its pane. New
+    /// terminals go right of it, then below each of the top panes, in that order. `size` is
+    /// the first pane's width and height before splitting: both columns have the same height.
+    pub fn split_side_by_side(
+        &mut self,
+        first: PaneId,
+        second: PaneId,
+        opened: usize,
+        size: (i64, i64),
+    ) -> Option<PaneId> {
+        let (pane, dock, extent) = match opened {
+            1 => (first, Dock::Right, size.0),
+            2 => (first, Dock::Bottom, size.1),
+            3 => (second, Dock::Bottom, size.1),
+            _ => return None,
+        };
+        self.split(pane, dock, false, extent).ok()
+    }
+
     /// Set the sizes of the splitter at `path` (child indices from the root; `[]` is the root);
     /// ignored unless there is one size per child (as `_restore_session` does).
     pub fn set_sizes(&mut self, path: &[usize], sizes: Vec<i64>) -> Result<(), PaneError> {

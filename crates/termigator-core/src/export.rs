@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::config::doc::{self, Value};
 use crate::config::model::{proxy_jump_value, strip_space, truthy, value_str};
-use crate::config::save::write_atomic;
+use crate::config::save::{put_back, read_original, write_atomic};
 use crate::proto::ssh::forward_specs_from_yaml;
 use crate::shell;
 
@@ -77,6 +77,26 @@ pub fn ssh_alias(label: &str, taken: &mut HashSet<String>) -> String {
     taken.insert(alias.to_lowercase());
     alias
 }
+
+/// OpenSSH takes the rest of these lines literally (commands) or reads them as several
+/// arguments: quotes around the whole value would break them.
+const UNQUOTED: [&str; 15] = [
+    "remotecommand",
+    "proxycommand",
+    "localcommand",
+    "knownhostscommand",
+    "sendenv",
+    "setenv",
+    "localforward",
+    "remoteforward",
+    "ipqos",
+    "rekeylimit",
+    "canonicaldomains",
+    "permitremoteopen",
+    "channeltimeout",
+    "userknownhostsfile",
+    "globalknownhostsfile",
+];
 
 /// A value is one line of the file; a line break would start a new directive.
 fn one_line(value: &str) -> String {
@@ -183,13 +203,12 @@ fn forward_to_config(spec: &str) -> String {
 
 fn host_block(conn: &Value, alias: &str) -> Vec<String> {
     let mut lines = vec![format!("Host {alias}")];
-    // words=true: the value is several arguments (LocalForward 8080 host:80) — quoting it
-    // whole would make it one, which ssh rejects.
-    let put = |lines: &mut Vec<String>, key: &str, value: Option<String>, words: bool| {
+    let put = |lines: &mut Vec<String>, key: &str, value: Option<String>| {
         if let Some(v) = value {
             let v = one_line(&v);
             let v = strip_space(&v);
             if !v.is_empty() {
+                let words = UNQUOTED.contains(&key.to_lowercase().as_str());
                 let v = if words { v.to_owned() } else { quote(v) };
                 lines.push(format!("    {key} {v}"));
             }
@@ -197,8 +216,8 @@ fn host_block(conn: &Value, alias: &str) -> Vec<String> {
     };
     let get = |k: &str| conn.get(k);
 
-    put(&mut lines, "HostName", text(get("host")), false);
-    put(&mut lines, "User", text(get("user")), false);
+    put(&mut lines, "HostName", text(get("host")));
+    put(&mut lines, "User", text(get("user")));
     let default_port = match get("port") {
         None | Some(Value::Null) => true,
         Some(Value::Str(s)) => s.is_empty() || s == "22",
@@ -207,37 +226,22 @@ fn host_block(conn: &Value, alias: &str) -> Vec<String> {
         _ => false,
     };
     if !default_port {
-        put(&mut lines, "Port", text(get("port")), false);
+        put(&mut lines, "Port", text(get("port")));
     }
     if tr(get("identity_file")) {
-        put(
-            &mut lines,
-            "IdentityFile",
-            text(get("identity_file")),
-            false,
-        );
-        put(&mut lines, "IdentitiesOnly", Some("yes".to_owned()), false);
+        put(&mut lines, "IdentityFile", text(get("identity_file")));
+        put(&mut lines, "IdentitiesOnly", Some("yes".to_owned()));
     }
     let pj = match proxy_jump_value(conn) {
         Some(Value::Seq(items)) => Some(items.iter().map(value_str).collect::<Vec<_>>().join(",")),
         other => text(other),
     };
-    put(&mut lines, "ProxyJump", pj, false);
+    put(&mut lines, "ProxyJump", pj);
     for spec in forward_specs_from_yaml(get("local_forwards")) {
-        put(
-            &mut lines,
-            "LocalForward",
-            Some(forward_to_config(&spec)),
-            true,
-        );
+        put(&mut lines, "LocalForward", Some(forward_to_config(&spec)));
     }
     for spec in forward_specs_from_yaml(get("remote_forwards")) {
-        put(
-            &mut lines,
-            "RemoteForward",
-            Some(forward_to_config(&spec)),
-            true,
-        );
+        put(&mut lines, "RemoteForward", Some(forward_to_config(&spec)));
     }
     let df = get("dynamic_forward");
     let df_off = match df {
@@ -250,45 +254,34 @@ fn host_block(conn: &Value, alias: &str) -> Vec<String> {
     if !df_off {
         let s = text(df).unwrap_or_default();
         if !["none", "off", "no", "false"].contains(&s.to_lowercase().as_str()) {
-            put(&mut lines, "DynamicForward", Some(s), false);
+            put(&mut lines, "DynamicForward", Some(s));
         }
     }
     let yes = || Some("yes".to_owned());
     if is_true(get("forward_agent")) {
-        put(&mut lines, "ForwardAgent", yes(), false);
+        put(&mut lines, "ForwardAgent", yes());
     }
     if is_true(get("x11_forwarding")) {
-        put(&mut lines, "ForwardX11", yes(), false);
+        put(&mut lines, "ForwardX11", yes());
         if is_true(get("x11_trusted")) {
-            put(&mut lines, "ForwardX11Trusted", yes(), false);
+            put(&mut lines, "ForwardX11Trusted", yes());
         }
     }
     if is_true(get("compression")) {
-        put(&mut lines, "Compression", yes(), false);
+        put(&mut lines, "Compression", yes());
     }
     if is_true(get("request_tty")) || tr(get("remote_command")) {
-        put(&mut lines, "RequestTTY", yes(), false);
+        put(&mut lines, "RequestTTY", yes());
     }
-    put(
-        &mut lines,
-        "RemoteCommand",
-        text(get("remote_command")),
-        false,
-    );
+    put(&mut lines, "RemoteCommand", text(get("remote_command")));
     put(
         &mut lines,
         "StrictHostKeyChecking",
         text(get("strict_host_key_checking")),
-        false,
     );
     if tr(get("remote_locale")) {
         let l = text(get("remote_locale")).unwrap_or_default();
-        put(
-            &mut lines,
-            "SetEnv",
-            Some(format!("LANG={l} LC_ALL={l}")),
-            true,
-        );
+        put(&mut lines, "SetEnv", Some(format!("LANG={l} LC_ALL={l}")));
     }
     let (opts, left) = extra_options(conn);
     let have: HashSet<String> = lines[1..]
@@ -298,7 +291,7 @@ fn host_block(conn: &Value, alias: &str) -> Vec<String> {
         .collect();
     for (key, val) in opts {
         if !have.contains(&key.to_lowercase()) {
-            put(&mut lines, &key, Some(val), false);
+            put(&mut lines, &key, Some(val));
         }
     }
     if !left.is_empty() {
@@ -436,7 +429,7 @@ fn zip_text(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Option<String>
 /// `session.yaml` (a list, or a mapping with `connections`) to `session` when the zip has one —
 /// older backups made without connections have none, and the current file then stays.
 /// Nothing is written unless both parse; each replaced file is kept as
-/// [`before_restore_path`] first. Returns whether `session.yaml` was restored.
+/// [`before_restore_path`] first. A failed write puts both files back. Returns whether `session.yaml` was restored.
 pub fn restore_backup(zip_path: &Path, config: &Path, session: &Path) -> Result<bool, String> {
     let file = fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut zip = ZipArchive::new(file).map_err(|e| format!("not a Termigator backup: {e}"))?;
@@ -455,22 +448,50 @@ pub fn restore_backup(zip_path: &Path, config: &Path, session: &Path) -> Result<
             Err(e) => return Err(format!("session.yaml in the zip: {e}")),
         }
     }
+    // The connections stay as they are: with a file the app cannot read next to it, the restored
+    // config.yaml would not be read either and the next save would write over it.
+    if session_text.is_none() && session.is_file() {
+        let text = fs::read_to_string(session).map_err(|e| e.to_string());
+        if let Err(e) = text.and_then(|t| doc::load(&t).map_err(|e| e.to_string())) {
+            return Err(format!(
+                "the zip has no session.yaml and the current one cannot be read. Repair or move it \
+                 first; nothing was changed.\n{}: {e}",
+                session.display()
+            ));
+        }
+    }
     let mut writes = vec![(config, cfg_text)];
     if let Some(t) = session_text {
         writes.push((session, t));
     }
+    let mut originals = Vec::new();
     for (path, _) in &writes {
-        if path.is_file() {
+        let original = read_original(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if original.is_some() {
             let keep = before_restore_path(path);
             fs::copy(path, &keep).map_err(|e| format!("{}: {e}", keep.display()))?;
             platform::set_private_file(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
         } else if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
+        originals.push(original);
     }
-    for (path, text) in &writes {
-        write_atomic(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        platform::set_private_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for (i, (path, text)) in writes.iter().enumerate() {
+        let written = write_atomic(path, text).and_then(|()| platform::set_private_file(path));
+        let Err(e) = written else {
+            continue;
+        };
+        let mut message = format!("{}: {e}", path.display());
+        for ((p, _), original) in writes[..=i].iter().zip(&originals) {
+            if let Err(e) = put_back(p, original.as_deref()) {
+                message += &format!("\nCould not put {} back: {e}", p.display());
+                if original.is_some() {
+                    let keep = before_restore_path(p);
+                    message += &format!(" (the old file is {})", keep.display());
+                }
+            }
+        }
+        return Err(message);
     }
     Ok(writes.len() == 2)
 }

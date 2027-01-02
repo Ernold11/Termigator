@@ -19,8 +19,8 @@ use termigator_core::proto::ssh::Env;
 use termigator_core::proto::ssh_master::with_control_master_no;
 use termigator_core::remote::listing::{RemoteOps, display_name};
 use termigator_core::remote::sync::{
-    Direction, RunPlan, SyncAction, SyncOp, compare_roots, expanded_local_root, parse_remote_tree,
-    plan_sync, remote_tree_argv, scan_sync,
+    Direction, RunPlan, SYNC_MARKER, SyncAction, SyncOp, compare_roots, parse_remote_tree,
+    plan_sync, remote_tree_argv, review_selection, scan_sync,
 };
 
 // The pure view of the plan lives in core (`remote::sync`); re-exported so the
@@ -108,7 +108,8 @@ pub struct FileSyncCoreRust {
     conn: Option<Value>,
     label: String,
     queue: String,
-    plan: Vec<SyncAction>,
+    compared: Option<(SyncRoots, Vec<SyncAction>)>,
+    revision: u64,
     /// The compare command in flight: its cancel handle and Supervisor attempt (cancelled
     /// in `shutdown`, with the exit reported later by the worker that holds the outcome).
     cancel: Option<(CancelHandle, AttemptId)>,
@@ -123,6 +124,19 @@ pub struct FileSyncCoreRust {
     deps: Injected,
 }
 
+#[derive(PartialEq, Eq)]
+struct SyncRoots {
+    local: PathBuf,
+    remote: Vec<u8>,
+    direction: Direction,
+}
+
+struct Comparison {
+    roots: SyncRoots,
+    checked: Option<Vec<usize>>,
+    revision: u64,
+}
+
 /// A FileSync start held back by the gate (Stage 2.1d-a, T2/T3): everything the
 /// continuation needs once the gate lets the attempt through.
 enum ParkedStart {
@@ -130,9 +144,7 @@ enum ParkedStart {
     Compare {
         attempt: AttemptId,
         cmd: Command,
-        local_path: PathBuf,
-        direction: Direction,
-        shown_remote: String,
+        comparison: Comparison,
     },
     /// The remote mkdir before the copies: after the wait the copies are enqueued.
     Mkdir {
@@ -183,6 +195,7 @@ impl FileSyncCoreRust {
 
 impl qobject::FileSyncCore {
     fn bind(mut self: Pin<&mut Self>, binding: &QString, queue: &QString) {
+        self.as_mut().invalidate();
         let j: J = crate::qml_json::value("bind", &binding.to_string()).unwrap_or(J::Null);
         let conn = j.get("conn").map(Value::from_json);
         let label = j.get("label").and_then(J::as_str).unwrap_or_default();
@@ -193,25 +206,29 @@ impl qobject::FileSyncCore {
     }
 
     fn invalidate(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().plan.clear();
+        let mut me = self.as_mut().rust_mut();
+        me.compared = None;
+        me.revision = me.revision.wrapping_add(1);
     }
 
     fn compare(mut self: Pin<&mut Self>, local: &QString, remote: &QString, direction: &QString) {
-        // The roots (local folder exists, remote not empty) are checked in core.
-        let home = termigator_core::platform::home_text();
-        let (local_path, remote) =
-            match compare_roots(&stripped(local), &stripped(remote), home.as_deref()) {
-                Ok(roots) => roots,
-                Err(e) => {
-                    msg(self, "error", &e);
-                    return;
-                }
-            };
+        if *self.busy() {
+            return;
+        }
+        self.as_mut().invalidate();
+        let direction = Direction::parse(&direction.to_string()).unwrap_or(Direction::Upload);
+        match sync_roots(local, remote, direction) {
+            Ok(roots) => self.start_compare(roots, None),
+            Err(e) => msg(self, "error", &e),
+        }
+    }
+
+    fn start_compare(mut self: Pin<&mut Self>, roots: SyncRoots, checked: Option<Vec<usize>>) {
         let Some(conn) = self.conn.clone() else {
             return;
         };
         let launch = self.launch_section();
-        let argv = match build(&conn, &launch, |o| remote_tree_argv(o, &remote)) {
+        let argv = match build(&conn, &launch, |o| remote_tree_argv(o, &roots.remote)) {
             Ok(a) => a,
             Err(e) => {
                 let t = if e.is_empty() {
@@ -230,10 +247,13 @@ impl qobject::FileSyncCore {
                 return;
             }
         };
-        msg(self.as_mut(), "info", "Comparing…");
         self.as_mut().set_busy(true);
-        let direction = Direction::parse(&direction.to_string()).unwrap_or(Direction::Upload);
-        let shown_remote = display_name(&remote);
+        msg(self.as_mut(), "info", "Comparing…");
+        let comparison = Comparison {
+            roots,
+            checked,
+            revision: self.revision,
+        };
         let mut cmd = Command::new(
             argv.iter()
                 .map(|a| termigator_core::platform::os_string_from_vec(a.clone())),
@@ -265,14 +285,7 @@ impl qobject::FileSyncCore {
                 argv: run_argv,
             } => {
                 cmd.argv = run_argv;
-                self.spawn_compare(
-                    supervisor,
-                    attempt,
-                    cmd,
-                    local_path,
-                    direction,
-                    shown_remote,
-                );
+                self.spawn_compare(supervisor, attempt, cmd, comparison);
             }
             Begun::Wait { attempt } => {
                 if self.as_mut().rust_mut().gated.is_some() {
@@ -281,20 +294,24 @@ impl qobject::FileSyncCore {
                     // back): a second parked start would leak its attempt, so it
                     // is withdrawn instead.
                     supervisor.withdrawn(attempt);
-                    self.failed_compare(&shown_remote, &SupervisedError::Shutdown.to_string());
+                    self.failed_compare(
+                        &comparison.roots.remote,
+                        &SupervisedError::Shutdown.to_string(),
+                    );
                     return;
                 }
                 self.as_mut().rust_mut().gated = Some(ParkedStart::Compare {
                     attempt,
                     cmd,
-                    local_path,
-                    direction,
-                    shown_remote,
+                    comparison,
                 });
                 msg(self.as_mut(), "info", "Waiting for the terminal's login…");
             }
             Begun::Failed => {
-                self.failed_compare(&shown_remote, &SupervisedError::Shutdown.to_string());
+                self.failed_compare(
+                    &comparison.roots.remote,
+                    &SupervisedError::Shutdown.to_string(),
+                );
             }
         }
     }
@@ -302,7 +319,8 @@ impl qobject::FileSyncCore {
     /// The compare failed before any process ran (a refused `begin()`, a runner
     /// refusal or a `Refused` gate): exactly the message a failed supervised
     /// spawn always produced.
-    fn failed_compare(mut self: Pin<&mut Self>, shown_remote: &str, message: &str) {
+    fn failed_compare(mut self: Pin<&mut Self>, remote: &[u8], message: &str) {
+        let shown_remote = display_name(remote);
         self.as_mut().set_busy(false);
         msg(
             self,
@@ -322,21 +340,19 @@ impl qobject::FileSyncCore {
         supervisor: Arc<Supervisor>,
         attempt: AttemptId,
         cmd: Command,
-        local_path: PathBuf,
-        direction: Direction,
-        shown_remote: String,
+        comparison: Comparison,
     ) {
         let running = match spawn_attempt(&supervisor, attempt, cmd) {
             Ok(running) => running,
             Err(e) => {
-                self.failed_compare(&shown_remote, &e.to_string());
+                self.failed_compare(&comparison.roots.remote, &e.to_string());
                 return;
             }
         };
         self.as_mut().rust_mut().cancel = Some((running.cancel_handle(), attempt));
         let thread = self.qt_thread();
-        let reply = thread.clone();
         let sup = Arc::clone(&supervisor);
+        let revision = comparison.revision;
         // `running` reaches the thread through a channel, so a thread that cannot start leaves
         // it here: its real outcome is still waited for and reported (Phase 4).
         let (running_tx, running_rx) =
@@ -366,27 +382,26 @@ impl qobject::FileSyncCore {
                 } else {
                     (out.code(), out.stdout, out.stderr)
                 };
+                let roots = &comparison.roots;
+                let marker = [SYNC_MARKER.as_bytes(), b"\n"].concat();
                 let result = if rc != 0 {
                     Err(format!(
-                        "Listing {shown_remote} failed: {}",
+                        "Listing {} failed: {}",
+                        display_name(&roots.remote),
                         err_text(&stderr, rc)
+                    ))
+                } else if !stdout.windows(marker.len()).any(|line| line == marker) {
+                    Err(format!(
+                        "Listing {} failed: No file list was received.",
+                        display_name(&roots.remote)
                     ))
                 } else {
                     let (tree, rejected) = parse_remote_tree(&stdout);
-                    let plan = plan_sync(&scan_sync(&local_path), &tree, direction);
+                    let plan = plan_sync(&scan_sync(&roots.local), &tree, roots.direction);
                     Ok((plan, rejected))
                 };
-                let _ = thread.queue(move |mut c: Pin<&mut qobject::FileSyncCore>| {
-                    c.as_mut().set_busy(false);
-                    match result {
-                        Err(text) => msg(c, "error", &text),
-                        Ok((plan, rejected)) => {
-                            let (rows, level, text) = plan_json(&plan, &rejected);
-                            c.as_mut().rust_mut().plan = plan;
-                            c.as_mut().plan_ready(qs(&rows.to_string()));
-                            msg(c, level, &text);
-                        }
-                    }
+                let _ = thread.queue(move |c: Pin<&mut qobject::FileSyncCore>| {
+                    c.comparison_finished(comparison, result);
                 });
             })
         {
@@ -398,14 +413,66 @@ impl qobject::FileSyncCore {
                 report_exit(&sup, attempt, &out);
             }
             let text = format!("Could not start a thread: {e}");
-            let _ = reply.queue(move |mut c: Pin<&mut qobject::FileSyncCore>| {
-                c.as_mut().set_busy(false);
-                msg(c, "error", &text);
-            });
+            self.as_mut().rust_mut().cancel = None;
+            self.as_mut().set_busy(false);
+            if self.revision == revision {
+                msg(self, "error", &text);
+            }
         } else {
             // The receiver is the thread just started, blocked on this send.
             let _ = running_tx.send(running);
         }
+    }
+
+    fn comparison_finished(
+        mut self: Pin<&mut Self>,
+        comparison: Comparison,
+        result: Result<(Vec<SyncAction>, Vec<Vec<u8>>), String>,
+    ) {
+        self.as_mut().rust_mut().cancel = None;
+        self.as_mut().set_busy(false);
+        if comparison.revision != self.revision {
+            return;
+        }
+        let (plan, rejected) = match result {
+            Ok(result) => result,
+            Err(text) => {
+                msg(self, "error", &text);
+                return;
+            }
+        };
+        let Comparison { roots, checked, .. } = comparison;
+        let ticks = if let Some(checked) = checked {
+            let Some((_, old)) = &self.compared else {
+                return;
+            };
+            match review_selection(old, &checked, &plan) {
+                Some(ticks) => Some(ticks),
+                None => {
+                    let todo = checked
+                        .into_iter()
+                        .map(|i| old[i].clone())
+                        .collect::<Vec<_>>();
+                    self.execute(&roots, &todo);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let (mut rows, mut level, mut text) = plan_json(&plan, &rejected);
+        if let Some(ticks) = ticks {
+            if let Some(rows) = rows["rows"].as_array_mut() {
+                for (row, checked) in rows.iter_mut().zip(ticks) {
+                    row["checked"] = J::Bool(checked);
+                }
+            }
+            level = "warning";
+            text = "Files changed since the comparison. Review the new plan.".to_owned();
+        }
+        self.as_mut().rust_mut().compared = Some((roots, plan));
+        self.as_mut().plan_ready(qs(&rows.to_string()));
+        msg(self, level, &text);
     }
 
     /// The gate let a parked start through (Stage 2.1d-a, T2/T3): spawn it on
@@ -421,9 +488,7 @@ impl qobject::FileSyncCore {
             ParkedStart::Compare {
                 attempt,
                 cmd,
-                local_path,
-                direction,
-                shown_remote,
+                comparison,
             } => {
                 let Some(cmd) = settle(
                     released,
@@ -437,17 +502,13 @@ impl qobject::FileSyncCore {
                     &supervisor,
                     attempt,
                 ) else {
-                    self.failed_compare(&shown_remote, &SupervisedError::Shutdown.to_string());
+                    self.failed_compare(
+                        &comparison.roots.remote,
+                        &SupervisedError::Shutdown.to_string(),
+                    );
                     return;
                 };
-                self.spawn_compare(
-                    supervisor,
-                    attempt,
-                    cmd,
-                    local_path,
-                    direction,
-                    shown_remote,
-                );
+                self.spawn_compare(supervisor, attempt, cmd, comparison);
             }
             ParkedStart::Mkdir {
                 attempt,
@@ -462,7 +523,7 @@ impl qobject::FileSyncCore {
                     &supervisor,
                     attempt,
                 ) else {
-                    // Today's Shutdown path of the mkdir: no message, no copies (T3).
+                    self.set_busy(false);
                     return;
                 };
                 self.spawn_mkdir(supervisor, attempt, argv, env, plan);
@@ -470,21 +531,42 @@ impl qobject::FileSyncCore {
         }
     }
 
-    fn run(mut self: Pin<&mut Self>, checked_json: &QString, local: &QString, remote: &QString) {
-        let todo: Vec<SyncAction> = int_list("run", checked_json)
-            .iter()
-            .filter_map(|i| self.plan.get(*i))
-            .filter(|a| a.op != SyncOp::Conflict)
-            .cloned()
-            .collect();
-        if todo.is_empty() {
+    fn run(self: Pin<&mut Self>, checked_json: &QString, local: &QString, remote: &QString) {
+        if *self.busy() {
             return;
         }
-        let home = termigator_core::platform::home_text();
-        let local_root = expanded_local_root(&stripped(local), home.as_deref());
-        let remote_root = stripped(remote).into_bytes();
+        let Some((compared, plan)) = &self.compared else {
+            return;
+        };
+        let roots = match sync_roots(local, remote, compared.direction) {
+            Ok(roots) if &roots == compared => roots,
+            Ok(_) => {
+                msg(self, "error", "Compare these folders before synchronizing.");
+                return;
+            }
+            Err(e) => {
+                msg(self, "error", &e);
+                return;
+            }
+        };
+        let checked: Vec<usize> = int_list("run", checked_json)
+            .into_iter()
+            .filter(|&i| {
+                plan.get(i)
+                    .is_some_and(|action| action.op != SyncOp::Conflict)
+            })
+            .collect();
+        if !checked.is_empty() {
+            self.start_compare(roots, Some(checked));
+        }
+    }
+
+    fn execute(mut self: Pin<&mut Self>, roots: &SyncRoots, todo: &[SyncAction]) {
+        let Some(conn) = self.conn.clone() else {
+            return;
+        };
         // Defence in depth: every local path must stay inside the chosen folder.
-        let plan = match RunPlan::prepare(&local_root, &remote_root, &todo) {
+        let plan = match RunPlan::prepare(&roots.local, &roots.remote, todo) {
             Ok(p) => p,
             Err(text) => {
                 msg(self, "error", &text);
@@ -501,9 +583,6 @@ impl qobject::FileSyncCore {
                 return;
             }
         }
-        let Some(conn) = self.conn.clone() else {
-            return;
-        };
         let launch = self.launch_section();
         let sys_env = Env::system();
         let ops = RemoteOps {
@@ -534,6 +613,7 @@ impl qobject::FileSyncCore {
                 return;
             }
         };
+        self.as_mut().set_busy(true);
         let thread = self.qt_thread();
         // T3 (Stage 2.1d-a): the attempt is begun and the gate decides on the GUI
         // thread — only then does the worker thread run `run_blocking_on` on the
@@ -566,8 +646,8 @@ impl qobject::FileSyncCore {
             }
             Begun::Wait { attempt } => {
                 if self.as_mut().rust_mut().gated.is_some() {
-                    // Not reachable through the dialog; see the compare's Wait arm.
                     supervisor.withdrawn(attempt);
+                    self.set_busy(false);
                     return;
                 }
                 self.as_mut().rust_mut().gated = Some(ParkedStart::Mkdir {
@@ -578,7 +658,7 @@ impl qobject::FileSyncCore {
                 });
             }
             Begun::Failed => {
-                // Today's Shutdown path: no message, no copies.
+                self.set_busy(false);
             }
         }
     }
@@ -598,18 +678,25 @@ impl qobject::FileSyncCore {
         let thread = self.qt_thread();
         let reply = thread.clone();
         let sup = Arc::clone(&supervisor);
+        let revision = self.revision;
         if let Err(e) = std::thread::Builder::new()
             .name("termigator-sync-mkdir".to_owned())
             .spawn(move || {
                 let done = run_blocking_on(&supervisor, attempt, &argv, env, 120);
-                let _ = thread.queue(move |c: Pin<&mut qobject::FileSyncCore>| match done {
-                    None => {}
-                    Some(d) if d.rc != 0 => msg(
-                        c,
-                        "error",
-                        &format!("Creating remote folders failed: {}", err_text(&d.err, d.rc)),
-                    ),
-                    Some(_) => c.enqueue_copies(&plan),
+                let _ = thread.queue(move |mut c: Pin<&mut qobject::FileSyncCore>| {
+                    c.as_mut().set_busy(false);
+                    if c.revision != revision {
+                        return;
+                    }
+                    match done {
+                        None => {}
+                        Some(d) if d.rc != 0 => msg(
+                            c,
+                            "error",
+                            &format!("Creating remote folders failed: {}", err_text(&d.err, d.rc)),
+                        ),
+                        Some(_) => c.enqueue_copies(&plan),
+                    }
                 });
             })
         {
@@ -618,7 +705,10 @@ impl qobject::FileSyncCore {
             // the error (P4-5).
             sup.spawn_failed(attempt);
             let text = format!("Could not start a thread: {e}");
-            let _ = reply.queue(move |c: Pin<&mut qobject::FileSyncCore>| msg(c, "error", &text));
+            let _ = reply.queue(move |mut c: Pin<&mut qobject::FileSyncCore>| {
+                c.as_mut().set_busy(false);
+                msg(c, "error", &text);
+            });
         }
     }
 
@@ -629,6 +719,8 @@ impl qobject::FileSyncCore {
         };
         let (queue, label) = (self.queue.clone(), self.label.clone());
         let app = self.deps.handle("FileSyncCore").clone();
+        // shortcut: the destination can change while a copy waits in the queue; recheck at job start
+        // when the queue can pause for a changed destination.
         for c in &plan.copies {
             if !c.upload
                 && let Some(dir) = c.local.parent()
@@ -665,7 +757,7 @@ impl qobject::FileSyncCore {
                 plan.copies.len()
             ),
         );
-        self.as_mut().rust_mut().plan.clear();
+        self.as_mut().invalidate();
         self.queued();
     }
 
@@ -676,6 +768,8 @@ impl qobject::FileSyncCore {
     }
 
     fn shutdown(mut self: Pin<&mut Self>) {
+        self.as_mut().invalidate();
+        self.as_mut().set_busy(false);
         // Cancellation order: the Supervisor hears about the cancel first, then the process
         // group is signalled. `exited()` comes later, from the worker, once it holds the
         // real outcome — a cancel alone is never reported as an exit.
@@ -692,4 +786,121 @@ impl qobject::FileSyncCore {
                 .withdrawn(parked.attempt());
         }
     }
+}
+
+fn sync_roots(
+    local: &QString,
+    remote: &QString,
+    direction: Direction,
+) -> Result<SyncRoots, String> {
+    let home = termigator_core::platform::home_text();
+    let (local, remote) = compare_roots(&stripped(local), &stripped(remote), home.as_deref())?;
+    Ok(SyncRoots {
+        local,
+        remote,
+        direction,
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn check_sync_refusal() {
+    use std::sync::Mutex;
+    use termigator_core::proc::supervisor::{SshClass, SupEvent};
+
+    crate::qobject_tests::with_core(
+        "FileSyncCore",
+        |mut core: Pin<&mut qobject::FileSyncCore>, app| {
+            let sup = app.borrow().supervisor.clone();
+            let events = sup.take_receiver().expect("supervisor events");
+            let attempt = sup
+                .begin(SshClass::ControlPersist)
+                .expect("comparison attempt");
+            let messages = Arc::new(Mutex::new(Vec::new()));
+            let _message = core.as_mut().on_message({
+                let messages = Arc::clone(&messages);
+                move |_, level, text| {
+                    messages
+                        .lock()
+                        .expect("messages")
+                        .push((level.to_string(), text.to_string()))
+                }
+            });
+
+            core.as_mut().set_busy(true);
+            core.as_mut().rust_mut().gated = Some(ParkedStart::Compare {
+                attempt,
+                cmd: Command::new(["/bin/false"]),
+                comparison: Comparison {
+                    roots: SyncRoots {
+                        local: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                        remote: b"/checked".to_vec(),
+                        direction: Direction::Upload,
+                    },
+                    checked: None,
+                    revision: 0,
+                },
+            });
+            core.as_mut().gate_released(Released::Refused);
+            assert!(!*core.busy());
+            assert_eq!(
+                *messages.lock().expect("messages"),
+                [(
+                    "error".to_owned(),
+                    "Listing /checked failed: Shutting down — the command was not started."
+                        .to_owned()
+                )]
+            );
+            assert!(
+                matches!(events.try_recv(), Ok(SupEvent::AttemptWithdrawn { attempt: id, .. }) if id == attempt)
+            );
+            assert!(
+                events.try_recv().is_err(),
+                "a refused comparison must not spawn"
+            );
+
+            let mkdir = sup.begin(SshClass::ControlPersist).expect("mkdir attempt");
+            core.as_mut().rust_mut().gated = Some(ParkedStart::Mkdir {
+                attempt: mkdir,
+                argv: vec![OsString::from("/bin/false")],
+                env: BTreeMap::new(),
+                plan: RunPlan {
+                    local_dirs: Vec::new(),
+                    remote_dirs: vec![b"/checked/sub".to_vec()],
+                    copies: Vec::new(),
+                },
+            });
+            core.as_mut().gate_released(Released::Refused);
+            assert!(
+                matches!(events.try_recv(), Ok(SupEvent::AttemptWithdrawn { attempt, .. }) if attempt == mkdir)
+            );
+            assert!(events.try_recv().is_err(), "a refused mkdir must not spawn");
+            assert_eq!(
+                messages.lock().expect("messages").len(),
+                1,
+                "closing does not show a mkdir error"
+            );
+
+            sup.shutdown();
+            core.as_mut().bind(
+                &qs(r#"{"conn":{"host":"test.invalid","user":"u"}}"#),
+                &qs("none"),
+            );
+            core.as_mut().compare(
+                &qs(env!("CARGO_MANIFEST_DIR")),
+                &qs("/closed"),
+                &qs("upload"),
+            );
+            assert!(!*core.busy());
+            let messages = messages.lock().expect("messages");
+            assert_eq!(
+                messages
+                    .last()
+                    .map(|(level, text)| (level.as_str(), text.as_str())),
+                Some((
+                    "error",
+                    "Listing /closed failed: Shutting down — the command was not started."
+                ))
+            );
+        },
+    );
 }

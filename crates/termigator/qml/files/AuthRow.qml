@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // A host whose saved password is sealed: the vault asks for the master password first.
 Rectangle {
@@ -15,7 +16,7 @@ Rectangle {
     objectName: root.bannerName
     Layout.fillWidth: true
     implicitHeight: vaultBox.implicitHeight + 12
-    color: Kirigami.Theme.neutralBackgroundColor
+    color: Look.notice(Kirigami.Theme.neutralTextColor)
     border.color: Kirigami.Theme.neutralTextColor
     border.width: 1
     radius: 3

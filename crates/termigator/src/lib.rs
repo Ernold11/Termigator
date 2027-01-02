@@ -18,6 +18,7 @@ mod gate_start;
 mod import_qobj;
 mod inject;
 mod job_windows;
+mod look;
 mod panes_qobj;
 mod platform;
 mod preferences_qobj;
@@ -273,10 +274,6 @@ pub fn run() -> ExitCode {
     if cfg!(windows) || std::env::var_os("TERMIGATOR_ALT_MENU").is_some_and(|v| !v.is_empty()) {
         shell_qobj::qobject::install_alt_tap_menu();
     }
-    shell_qobj::qobject::apply_fixed_look(
-        &QString::from(preferences_qobj::configured_ui_theme(&startup.cfg).as_str()),
-        &QString::from(preferences_qobj::configured_accent(&startup.cfg).as_str()),
-    );
     // Same rule as KDE applications: an explicit user choice of style wins.
     if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
         let available: Vec<String> = preferences_qobj::qobject::available_quick_styles()
@@ -286,12 +283,14 @@ pub fn run() -> ExitCode {
         let style = preferences_qobj::startup_style(&startup.cfg, &available);
         QQuickStyle::set_style(&QString::from(style.as_str()));
     }
+    // After the style: our own brings its themes, the others Breeze's colours.
+    look::apply(&look::choice(&startup.cfg));
     trace("style chosen");
     // The terminal types (`Termigator.Terminal`) and the router that delivers the bridge's pty
     // events to the tabs. Konsole's colour scheme directories are scanned by `termigator-core`.
     // Read before the config is handed over (the alpha choice below).
     let see_through = termigator_core::terminal_background::configured(
-        termigator_core::config::model::section(&startup.cfg, "launch"),
+        &look::launch(&startup.cfg),
         &termigator_core::konsole::XdgDirs::from_env(),
     )
     .opacity
@@ -347,6 +346,10 @@ pub fn run() -> ExitCode {
     termigator_core::remote::as_user::stop_all();
     // The QML objects own the control socket and its lock: gone before the new process asks.
     drop(engine);
+    // The windows are gone and their relay jobs cancelled: let those remove their folders.
+    if !termigator_core::remote::relay::wait_closed(std::time::Duration::from_secs(5)) {
+        eprintln!("termigator: a cancelled copy between hosts did not finish cleaning up");
+    }
     // Close the Supervisor: every still-open attempt becomes `AttemptUnresolved` and the
     // event channel closes (the gate pump thread ends after the queue has emptied). Nothing
     // here waits for, kills or reaps a process.
@@ -425,3 +428,11 @@ mod tests {
         );
     }
 }
+
+/// Locking the vault forgets the passwords lent to ssh in the whole process: a test that locks it
+/// takes this for writing, one that reads such a password back takes it for reading.
+#[cfg(test)]
+static VAULT_STAYS_OPEN: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(all(test, target_os = "linux"))]
+mod qobject_tests;

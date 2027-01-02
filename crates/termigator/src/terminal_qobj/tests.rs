@@ -100,6 +100,7 @@ fn every_effect() -> Vec<Effect> {
         Effect::UpdateTitle("t".into()),
         Effect::SetTooltip("t".into()),
         Effect::SetIcon(TabIcon::Disconnected),
+        Effect::SetConnecting(true),
         Effect::SetLogMarker(true),
         Effect::ShowStoppedOverlay { text: "x".into() },
         Effect::HideStoppedOverlay,
@@ -129,6 +130,7 @@ fn every_effect() -> Vec<Effect> {
             | Effect::UpdateTitle(_)
             | Effect::SetTooltip(_)
             | Effect::SetIcon(_)
+            | Effect::SetConnecting(_)
             | Effect::SetLogMarker(_)
             | Effect::ShowStoppedOverlay { .. }
             | Effect::HideStoppedOverlay

@@ -44,6 +44,15 @@ Item {
         Probe.key(shell, key, modifiers || Qt.NoModifier, text || "");
     }
 
+    // Windows mixes `\\` and `/` in paths.
+    function slashes(path) {
+        return path.replace(/\\/g, "/");
+    }
+
+    function cwd() {
+        return slashes(local.currentDir());
+    }
+
     function names() {
         const out = [];
         for (let r = 0; r < local.model; ++r)
@@ -91,7 +100,7 @@ Item {
             if (!shell.newLocalShell)
                 return false;
             const shot = String(shell.controller.smokeTestShot);
-            dir = shot.slice(0, Math.max(shot.lastIndexOf("/"), shot.lastIndexOf("\\"))) + "/keys";
+            dir = slashes(shot.slice(0, Math.max(shot.lastIndexOf("/"), shot.lastIndexOf("\\"))) + "/keys");
             shell.newLocalShell("");
         },
         () => {
@@ -130,7 +139,7 @@ Item {
             press(Qt.Key_Return);
         },
         () => {
-            if (!local.currentDir().endsWith("/keys/sub") || local.model !== 2)
+            if (!cwd().endsWith("/keys/sub") || local.model !== 2)
                 return false;
             expect(local.list.activeFocus, "the list lost the focus in the folder");
             // Enter on ".." goes up as the user's move: following the shell's folder pauses, so
@@ -140,13 +149,13 @@ Item {
             press(Qt.Key_Return);
         },
         () => {
-            if (local.currentDir() !== dir)
+            if (cwd() !== dir)
                 return false;
             expect(panel.files.followPaused, "Enter on .. did not pause following");
             local.goTo(dir + "/sub");
         },
         () => {
-            if (!local.currentDir().endsWith("/keys/sub") || local.model !== 2)
+            if (!cwd().endsWith("/keys/sub") || local.model !== 2)
                 return false;
             // A double click on ".." goes up too.
             const item = local.list.itemAtIndex(0);
@@ -156,20 +165,20 @@ Item {
             Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, 0);
         },
         () => {
-            if (local.currentDir() !== dir)
+            if (cwd() !== dir)
                 return false;
             // Into sub again, then Backspace goes up.
             focusOn("sub");
             press(Qt.Key_Return);
         },
         () => {
-            if (!local.currentDir().endsWith("/keys/sub"))
+            if (!cwd().endsWith("/keys/sub"))
                 return false;
             press(Qt.Key_Backspace);
         },
         // Back in the folder with three entries (sub, a.txt, b.txt): the list takes the keyboard.
         () => {
-            if (local.currentDir() !== dir || local.model !== 4 || rowOf("a.txt") < 0)
+            if (cwd() !== dir || local.model !== 4 || rowOf("a.txt") < 0)
                 return false;
             shell.requestActivate();
             local.list.forceActiveFocus();
@@ -227,7 +236,7 @@ Item {
             expect(problems.length === 0, problems.join("; ") + "; focus " + local.list.activeFocus + ", selection " + JSON.stringify(local.selection));
         },
         () => {
-            if (local.currentDir() !== dir || rowOf("a.txt") < 0)
+            if (cwd() !== dir || rowOf("a.txt") < 0)
                 return false;
             // F2: the rename prompt with the name.
             focusOn("a.txt");
@@ -285,6 +294,47 @@ Item {
             for (const k of [[Qt.Key_Delete, 0], [Qt.Key_F2, 0], [Qt.Key_N, Qt.ControlModifier], [Qt.Key_Backspace, 0], [Qt.Key_F5, 0]])
                 press(k[0], k[1]);
             expect(snapshot() === before, "keys acted in the path field:\n" + before + "\n" + snapshot());
+        },
+        () => {
+            if (!shell.active || !focusOn("c.txt"))
+                return false;
+            press(Qt.Key_F10, Qt.ShiftModifier);
+            const menu = local.contextMenu;
+            for (let i = 0; i < menu.count; ++i) {
+                const item = menu.itemAt(i);
+                if (item.text === "Copy path") {
+                    item.click();
+                    menu.close();
+                    return;
+                }
+            }
+            fail("no Copy path in the local menu");
+        },
+        () => {
+            if (local.contextMenu.visible || !shell.active)
+                return false;
+            const field = local.pathField;
+            field.forceActiveFocus();
+            field.selectAll();
+            press(Qt.Key_V, Qt.ControlModifier, "");
+            expect(field.text.replace(/\\/g, "/") === (dir + "/c.txt").replace(/\\/g, "/"), "copied local path: " + field.text);
+            field.text = dir;
+            const refresh = find("toolRefresh", panel.toolbar);
+            if (!expect(refresh.visible && refresh.enabled, "Refresh unavailable"))
+                return;
+            refresh.click();
+            expect(local.core.busy, "Refresh did not start a listing");
+        },
+        () => {
+            if (local.core.busy)
+                return false;
+            expect(names() === "..,newdir,sub,c.txt", "refresh changed the listing: " + names());
+            // A click below all rows clears the selection and focuses the list.
+            local.selection = [rowOf("c.txt")];
+            local.pathField.forceActiveFocus();
+            const p = local.list.mapToItem(null, 30, local.list.height - 4);
+            Probe.click(shell, p.x, p.y, Qt.LeftButton, 1, Qt.NoModifier);
+            expect(local.selection.length === 0 && local.list.activeFocus, "empty-space click did not clear the selection and focus the list");
             console.info("termigator files keys smoke: done");
             Qt.exit(0);
         }

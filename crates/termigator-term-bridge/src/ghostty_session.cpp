@@ -1,5 +1,7 @@
 #include "termigator-term-bridge/src/ghostty_session.h"
+#include "termigator-term-bridge/src/probe.h"
 
+#include <QtCore/QDeadlineTimer>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -60,6 +62,7 @@ struct FeedPool {
     // instead of waiting for the GUI thread, which may be blocked closing that very pty
     // (ConPTY's ClosePseudoConsole waits for its output pipe to be drained).
     QAtomicInteger<bool> cancelled{false};
+    QAtomicInteger<bool> readerWaiting{false};
 };
 
 // Gives a slot back when the posted delivery is destroyed: run, dropped as stale, or deleted
@@ -100,6 +103,28 @@ std::shared_ptr<FeedPool> feedPool(quint64 id, quint64 epoch)
 }
 
 } // namespace
+
+bool Probe::closeWhileFeedFull(quint64 id, const QJSValue &close) const
+{
+    const auto *session = GhosttySession::find(id);
+    if (!session)
+        return false;
+    const auto pool = feedPool(id, session->attachEpoch());
+    if (!pool)
+        return false;
+
+    // Keep the GUI queue unprocessed so only cancellation can release the blocked reader.
+    QDeadlineTimer deadline(1000);
+    while (!pool->readerWaiting.loadAcquire() && !deadline.hasExpired())
+        QThread::msleep(5);
+    const bool waiting = pool->readerWaiting.loadAcquire();
+    const auto closed = close.call();
+    deadline.setRemainingTime(1000);
+    while (pool->readerWaiting.loadAcquire() && !deadline.hasExpired())
+        QThread::msleep(5);
+    return waiting && !closed.isError() && !pool->readerWaiting.loadAcquire()
+        && pool->cancelled.loadRelaxed();
+}
 
 GhosttySession::GhosttySession(QObject *parent)
     : QObject(parent)
@@ -713,8 +738,15 @@ void postFeedPtyGhostty(std::uint64_t id, std::uint64_t epoch, rust::Slice<const
         std::shared_ptr<FeedPool> pool = feedPool(id, epoch);
         if (!pool)
             return;
-        while (!pool->free.tryAcquire(1, FEED_WAIT_MS)) {
-            if (pool->cancelled.loadRelaxed())
+        if (!pool->free.tryAcquire()) {
+            pool->readerWaiting.storeRelease(true);
+            bool acquired = false;
+            while (!(acquired = pool->free.tryAcquire(1, FEED_WAIT_MS))) {
+                if (pool->cancelled.loadRelaxed())
+                    break;
+            }
+            pool->readerWaiting.storeRelease(false);
+            if (!acquired)
                 return;
         }
         slot = std::make_shared<FeedSlotRelease>(std::move(pool));

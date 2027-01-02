@@ -17,7 +17,7 @@ ColumnLayout {
     required property string side
     // The shared queue's key (CommanderSession.registerQueue names it).
     required property string transfersId
-    // The Commander's own drag format: {side, dir, names} for a drop on the other column.
+    // The Commander's own drag format: {side, entries} for a drop on the other column.
     readonly property string commanderMime: "application/x-termigator-commander-entries"
     // The FilesHost (warn, shell persistence); null when the side is used alone.
     property var host: null
@@ -101,6 +101,28 @@ ColumnLayout {
 
     function rowInfo(row) {
         return JSON.parse(core.rowInfo(row));
+    }
+
+    readonly property string invalidName: qsTr("This file name is not valid UTF-8.")
+
+    function canUseName(info) {
+        if (!info.lossyName && !core.cwdLossy())
+            return true;
+        inform(invalidName);
+        return false;
+    }
+
+    function operationItems(rows) {
+        const items = [];
+        for (const row of rows) {
+            const info = rowInfo(row);
+            if (info.kind !== "entry")
+                continue;
+            if (!canUseName(info))
+                return [];
+            items.push({name: info.name, isDir: info.isDir, lossyName: info.lossyName});
+        }
+        return items;
     }
 
     // Space on a folder: ask for its recursive size in the background (filled into the Size
@@ -274,6 +296,8 @@ ColumnLayout {
             if (i.kind === "up") {
                 goUp();
             } else if (i.kind === "entry") {
+                if (!canUseName(i))
+                    return;
                 if (i.isDir) {
                     goTo(i.path);
                 } else if (helper.isExecutableName(i.name)) {
@@ -357,12 +381,11 @@ ColumnLayout {
             if (r < 0 || r >= model)
                 continue;
             const i = rowInfo(r);
-            if (i.kind === "entry")
-                out.push({
-                    "row": r,
-                    "name": i.name,
-                    "path": i.path
-                });
+            if (i.kind === "entry") {
+                if (!canUseName(i))
+                    return [];
+                out.push({row: r, path: i.path});
+            }
         }
         return out;
     }
@@ -374,15 +397,12 @@ ColumnLayout {
         if (entries.length === 0)
             return {};
         const out = {};
+        const payload = core.dragPayload(JSON.stringify(entries.map(e => e.row)));
         if (localTarget)
             out["text/uri-list"] = entries.map(e => helper.fileUrl(e.path)).join("\r\n");
         else if (core.hasTarget && core.cwd !== "")
-            out[fileSide.remoteMime] = core.dragPayload(JSON.stringify(entries.map(e => e.row)));
-        out[commanderMime] = JSON.stringify({
-            "side": sideItem.side,
-            "dir": core.cwd,
-            "names": entries.map(e => e.name)
-        });
+            out[fileSide.remoteMime] = payload;
+        out[commanderMime] = JSON.stringify({side: sideItem.side, entries: payload});
         return out;
     }
 
@@ -398,16 +418,11 @@ ColumnLayout {
         const from = p.side === "left" ? commanderView.leftSide : (p.side === "right" ? commanderView.rightSide : null);
         if (!from || from === sideItem)
             return null;
-        if (String(p.dir || "") !== String(from.files.cwd || ""))
+        if (typeof p.entries !== "string")
             return null;
-        const names = Array.isArray(p.names) ? p.names : [];
-        const rows = [];
-        for (let r = 0; r < from.model; ++r) {
-            const i = from.rowInfo(r);
-            if (i.kind !== "entry" || !names.includes(i.name) || rows.includes(r))
-                continue;
-            rows.push(r);
-        }
+        const {rows} = JSON.parse(from.files.dropRows(p.entries));
+        if (!rows)
+            return null;
         return rows.length > 0 ? {
             "from": from,
             "rows": rows
@@ -440,7 +455,10 @@ ColumnLayout {
         const i = row >= 0 ? rowInfo(row) : {
             "kind": "none"
         };
-        const dir = i.kind === "entry" && i.isDir ? i.path : core.cwd;
+        const intoFolder = i.kind === "entry" && i.isDir;
+        if (!canUseName(intoFolder ? i : {}))
+            return false;
+        const dir = intoFolder ? i.path : core.cwd;
         commanderView.dropOperation(src.from, src.rows, false, dir);
         return true;
     }
@@ -457,10 +475,6 @@ ColumnLayout {
     // A change asked for while the folder is being read waits for it: the core refuses a command when busy.
     // FileActions keeps the queue; the side keeps the same name (and runs its own idle step after it).
     readonly property var pendingWork: fileSide.actions.pendingWork
-
-    function whenIdle(work) {
-        return fileSide.actions.whenIdle(work);
-    }
 
     function runPendingPath() {
         if (core.busy || pendingPath === "")
@@ -516,14 +530,16 @@ ColumnLayout {
     }
 
     function copyAs(row) {
-        return fileSide.actions.copyAs(row);
+        const i = rowInfo(row);
+        if (i.kind === "entry" && canUseName(i))
+            fileSide.actions.copyAs(row);
     }
 
     function runCopyAs(row, text) {
         if (!commanderView)
             return;
         const i = rowInfo(row);
-        if (i.kind !== "entry")
+        if (i.kind !== "entry" || !canUseName(i))
             return;
         const name = String(text === undefined || text === null ? "" : text).trim();
         if (name === "") {
@@ -540,7 +556,7 @@ ColumnLayout {
         }
         for (let r = 0; r < model; ++r) {
             const other = rowInfo(r);
-            if (other.kind === "entry" && other.name === name) {
+            if (other.kind === "entry" && !other.lossyName && other.name === name) {
                 inform(qsTr("\"%1\" already exists.").arg(name));
                 return;
             }
@@ -549,7 +565,8 @@ ColumnLayout {
         try {
             route = JSON.parse(helper.commanderCopyAs(JSON.stringify(commanderView.sideJson(sideItem)), JSON.stringify({
                 "name": i.name,
-                "isDir": !!i.isDir
+                "isDir": !!i.isDir,
+                "lossyName": i.lossyName
             }), name));
         } catch (e) {
             inform(String(e));
@@ -559,16 +576,27 @@ ColumnLayout {
             inform(route && route.error ? route.error : qsTr("Cannot copy under a new name."));
             return;
         }
-        if (route.route === "computer")
+        if (route.route === "computer") {
             commanderView.session.transfers.copyOnComputerAs(route.source, route.folder, route.name, sideItem.side);
-        else if (route.route === "host")
-            core.copyOnHostAs(route.source, route.target);
+        } else if (route.route === "host") {
+            if (core.hasAsUserShell()) {
+                if (core.busy)
+                    inform(qsTr("Busy — try again in a moment."));
+                else
+                    core.copyOnHostAs(route.source, route.target);
+            } else {
+                const error = commanderView.session.transfers.copyOnHostAs(route.source, route.target, sideItem.side);
+                if (error !== "")
+                    inform(error);
+            }
+        }
     }
 
     // F4: edit a file. On a host the working copy saves back through `editEntry` / `pollEdits`;
     // on this computer the default application opens it.
     function editRow(row) {
-        return fileSide.actions.editRow(row);
+        if (!localTarget || canUseName(rowInfo(row)))
+            return fileSide.actions.editRow(row);
     }
 
     function editCurrent() {
@@ -580,7 +608,8 @@ ColumnLayout {
     // the file is downloaded into a private temporary copy and opened, never uploaded back.
     // A folder under the cursor enters it like Enter.
     function viewRow(row) {
-        return fileSide.actions.viewRow(row);
+        if (!localTarget || canUseName(rowInfo(row)))
+            return fileSide.actions.viewRow(row);
     }
 
     function viewCurrent() {
@@ -691,7 +720,8 @@ ColumnLayout {
     // "Open terminal here": a local shell starting in this side's folder, or an SSH tab to
     // the side's host with the same entry and a quoted `cd` typed after login.
     function openTerminalHere() {
-        return fileSide.actions.openTerminalHere();
+        if (canUseName({}))
+            return fileSide.actions.openTerminalHere();
     }
 
     function copyPath(row) {
@@ -727,7 +757,10 @@ ColumnLayout {
                 "files.permissions": () => permissions(rows),
                 "files.delete": () => deleteRows(rows),
                 "files.copy_path": () => copyPath(row),
-                "files.show_in_manager": () => Qt.openUrlExternally(pathToUrl(i.isDir ? i.path : helper.parentDir(i.path))),
+                "files.show_in_manager": () => {
+                    if (canUseName(i))
+                        Qt.openUrlExternally(pathToUrl(i.isDir ? i.path : helper.parentDir(i.path)));
+                },
                 "files.open_terminal": () => openTerminalHere(),
                 "files.mkdir": () => mkdir(),
                 "files.refresh": () => core.refresh()
@@ -828,23 +861,6 @@ ColumnLayout {
                 cwd: sideItem.files.cwd
                 placeholder: sideItem.localTarget ? qsTr("Local folder…") : qsTr("Remote path…")
                 middleMaximumWidth: Math.max(80, sideItem.width / 3) + 6
-                leading: Component {
-                    QQC2.ToolButton {
-                        objectName: sideItem.side + "SidePanelStart"
-                        readonly property var panelShell: sideItem.host ? sideItem.host.shell : null
-                        readonly property bool panelShown: panelShell ? panelShell.sidebarVisible : true
-                        readonly property bool panelRight: panelShell ? panelShell.sidebarRight : false
-                        // On the column next to the side panel, at its outer edge.
-                        visible: panelShell !== null && !panelRight && sideItem.side === "left"
-                        icon.name: "sidebar-" + (panelShown ? "collapse" : "expand") + (panelRight ? "-right" : "-left")
-                        text: panelShown ? qsTr("Hide side panel") : qsTr("Show side panel")
-                        display: QQC2.AbstractButton.IconOnly
-                        QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.text: text + " (Ctrl+Shift+B)"
-                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        onClicked: panelShell.sidebarVisible = !panelShell.sidebarVisible
-                    }
-                }
                 middle: Component {
                     RowLayout {
                         spacing: 2
@@ -858,7 +874,11 @@ ColumnLayout {
                             QQC2.ToolTip.visible: hovered
                             QQC2.ToolTip.text: qsTr("Choose where this side browses")
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                            onClicked: sideItem.placePicker.start()
+                            // The picker gives the keyboard back to what had it: the list, not this button.
+                            onClicked: {
+                                sideItem.list.forceActiveFocus();
+                                sideItem.placePicker.start();
+                            }
                         }
                         EnvMark {
                             objectName: sideItem.side + "PlaceColor"
@@ -895,21 +915,6 @@ ColumnLayout {
                                     sideItem.showHidden = checked;
                                 checked = Qt.binding(() => sideItem.showHidden);
                             }
-                        }
-                        QQC2.ToolButton {
-                            objectName: sideItem.side + "SidePanelEnd"
-                            readonly property var panelShell: sideItem.host ? sideItem.host.shell : null
-                            readonly property bool panelShown: panelShell ? panelShell.sidebarVisible : true
-                            readonly property bool panelRight: panelShell ? panelShell.sidebarRight : false
-                            // On the column next to the side panel, at its outer edge.
-                            visible: panelShell !== null && panelRight && sideItem.side === "right"
-                            icon.name: "sidebar-" + (panelShown ? "collapse" : "expand") + (panelRight ? "-right" : "-left")
-                            text: panelShown ? qsTr("Hide side panel") : qsTr("Show side panel")
-                            display: QQC2.AbstractButton.IconOnly
-                            QQC2.ToolTip.visible: hovered
-                            QQC2.ToolTip.text: text + " (Ctrl+Shift+B)"
-                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                            onClicked: panelShell.sidebarVisible = !panelShell.sidebarVisible
                         }
                     }
                 }

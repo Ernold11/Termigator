@@ -2,9 +2,9 @@
 //! refusal texts exactly as the UI showed them, tab navigation and both menus (attached and
 //! detached, with and without a connection, embedded or not).
 
+use termigator_core::config::doc::{Value, load};
 use termigator_core::panes::actions::{
-    self, CLOSE_TAB_QUESTION, CLOSE_WINDOW_QUESTION, MenuItem, RECONNECT_QUESTION, TabMenuInput,
-    menu_json, tab_menu,
+    self, MenuItem, RunningTab, TabMenuInput, menu_json, tab_menu,
 };
 use termigator_core::proto::local_shell::LocalShell;
 
@@ -35,50 +35,113 @@ fn ids(items: &[MenuItem]) -> Vec<&str> {
 
 #[test]
 fn close_tab_asks_about_a_live_session_only() {
+    let c = Value::Null;
+    let close = |live, confirm| actions::close_tab_question(&c, live, confirm, "web-1", "");
     assert_eq!(
-        actions::close_tab_question(true, true),
-        Some(CLOSE_TAB_QUESTION)
-    );
-    assert_eq!(
-        actions::close_tab_question(true, true),
+        close(true, true).as_deref(),
         Some("This session is still running. Close the tab?")
     );
-    assert_eq!(actions::close_tab_question(false, true), None);
-    assert_eq!(actions::close_tab_question(true, false), None);
+    assert_eq!(close(false, true), None);
+    assert_eq!(close(true, false), None);
 }
 
 #[test]
 fn close_pane_and_window_count_the_running_sessions() {
+    let c = Value::Null;
     assert_eq!(
-        actions::close_pane_question(2, true).as_deref(),
+        actions::close_pane_question(&c, 2, true, &[]).as_deref(),
         Some("2 session(s) in this pane are still running. Close the pane?")
     );
-    assert_eq!(actions::close_pane_question(0, true), None);
-    assert_eq!(actions::close_pane_question(2, false), None);
+    assert_eq!(actions::close_pane_question(&c, 0, true, &[]), None);
+    assert_eq!(actions::close_pane_question(&c, 2, false, &[]), None);
     assert_eq!(
-        actions::close_window_question(1, true).as_deref(),
+        actions::close_window_question(&c, 1, true, &[]).as_deref(),
         Some("1 session(s) in this window are still running. Close them?")
     );
-    assert_eq!(
-        actions::close_window_question(1, true),
-        Some(format!("1{CLOSE_WINDOW_QUESTION}"))
-    );
-    assert_eq!(actions::close_window_question(0, true), None);
-    assert_eq!(actions::close_window_question(3, false), None);
+    assert_eq!(actions::close_window_question(&c, 0, true, &[]), None);
+    assert_eq!(actions::close_window_question(&c, 3, false, &[]), None);
 }
 
 #[test]
 fn reconnect_asks_while_a_session_runs() {
+    let c = Value::Null;
+    let reconnect = |live, confirm| actions::reconnect_question(&c, live, confirm, "web-1", "");
     assert_eq!(
-        actions::reconnect_question(true, true),
-        Some(RECONNECT_QUESTION)
-    );
-    assert_eq!(
-        actions::reconnect_question(true, true),
+        reconnect(true, true).as_deref(),
         Some("This session is still running. Reconnect anyway (the running session ends)?")
     );
-    assert_eq!(actions::reconnect_question(false, true), None);
-    assert_eq!(actions::reconnect_question(true, false), None);
+    assert_eq!(reconnect(false, true), None);
+    assert_eq!(reconnect(true, false), None);
+}
+
+#[test]
+fn a_protected_label_names_the_running_tab_even_without_general_questions() {
+    let c = Value::Null;
+    let close = |cfg: &Value, live, label: &str| {
+        actions::close_tab_question(cfg, live, false, "web-1", label)
+    };
+    let reconnect = |live| actions::reconnect_question(&c, live, false, "web-1", "production");
+    assert_eq!(
+        close(&c, true, "PRODUCTION").as_deref(),
+        Some("“web-1” is labelled Production and its session is still running. Close the tab?")
+    );
+    assert_eq!(
+        reconnect(true).as_deref(),
+        Some(
+            "“web-1” is labelled Production and its session is still running. Reconnect anyway (the running session ends)?"
+        )
+    );
+    assert_eq!(close(&c, false, "production"), None);
+    assert_eq!(reconnect(false), None);
+    assert_eq!(close(&c, true, "development"), None);
+    for yaml in [
+        "environments: []",
+        "environments: [{id: production, ask_close: false}]",
+    ] {
+        assert_eq!(close(&load(yaml).unwrap(), true, "production"), None);
+    }
+}
+
+#[test]
+fn pane_and_detached_window_group_the_protected_sessions_and_limit_each_line() {
+    let c = load(
+        "environments: [
+        {id: production, name: Production},
+        {id: lab, name: Lab, ask_close: true},
+        {id: staging, name: Staging}
+    ]",
+    )
+    .unwrap();
+    let names: Vec<_> = (1..=7).map(|i| format!("web-{i}")).collect();
+    let mut running: Vec<_> = names
+        .iter()
+        .map(|title| RunningTab {
+            title,
+            environment: "production",
+            embedded: true,
+        })
+        .collect();
+    for (title, environment, embedded) in [
+        ("db-1", "lab", false),
+        ("ordinary", "staging", true),
+        ("removed", "deleted", true),
+    ] {
+        running.push(RunningTab {
+            title,
+            environment,
+            embedded,
+        });
+    }
+    let labels =
+        "\nLabelled Production: web-1, web-2, web-3, web-4, web-5 and 2 more\nLabelled Lab: db-1";
+    assert_eq!(
+        actions::close_pane_question(&c, 9, false, &running).unwrap(),
+        format!("10 session(s) in this pane are still running. Close the pane?{labels}")
+    );
+    assert_eq!(
+        actions::close_window_question(&c, 9, false, &running).unwrap(),
+        format!("10 session(s) in this window are still running. Close them?{labels}")
+    );
 }
 
 #[test]

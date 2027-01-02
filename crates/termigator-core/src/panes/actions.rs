@@ -3,8 +3,13 @@
 //! included (the app has no translations, precedent `CLOSING_TEXT`); QML only shows what these
 //! return and wires each menu item's `id` to its action.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
 use serde_json::{Value as J, json};
 
+use crate::config::{doc::Value, environments};
 use crate::proto::local_shell::LocalShell;
 
 /// A live session asks before its tab closes (window.confirm_close_tab).
@@ -24,25 +29,135 @@ pub const RECONNECT_REFUSAL: &str = "Reconnect is only available for embedded te
 
 const SHELL_ICON: &str = "utilities-terminal";
 
-/// Closing a tab with a live session asks, when `window.confirm_close_tab` says so.
-pub fn close_tab_question(live: bool, confirm_close_tab: bool) -> Option<&'static str> {
-    (live && confirm_close_tab).then_some(CLOSE_TAB_QUESTION)
+/// A running tab with a label. Non-terminal sessions (e.g. embedded RDP) are not in the
+/// ordinary live-terminal count but can still be protected by their label.
+pub struct RunningTab<'a> {
+    pub title: &'a str,
+    pub environment: &'a str,
+    pub embedded: bool,
 }
 
-/// Closing a pane asks about its `live_count` running sessions (window.confirm_close_tab).
-pub fn close_pane_question(live_count: usize, confirm_close_tab: bool) -> Option<String> {
-    (live_count > 0 && confirm_close_tab).then(|| format!("{live_count}{CLOSE_PANE_QUESTION}"))
+fn session_question(
+    cfg: &Value,
+    live: bool,
+    confirm: bool,
+    title: &str,
+    environment: &str,
+    question: &'static str,
+) -> Option<Cow<'static, str>> {
+    if !live {
+        return None;
+    }
+    if let Some(label) = (!environment.is_empty())
+        .then(|| environments::find(cfg, environment))
+        .flatten()
+        .filter(|e| e.ask_close)
+    {
+        let action = question
+            .strip_prefix("This session is still running. ")
+            .unwrap_or(question);
+        return Some(Cow::Owned(format!(
+            "“{title}” is labelled {} and its session is still running. {action}",
+            label.name
+        )));
+    }
+    confirm.then_some(Cow::Borrowed(question))
 }
 
-/// Closing a detached window asks about its `live_count` running sessions
-/// (window.confirm_close).
-pub fn close_window_question(live_count: usize, confirm_close: bool) -> Option<String> {
-    (live_count > 0 && confirm_close).then(|| format!("{live_count}{CLOSE_WINDOW_QUESTION}"))
+/// Closing a tab with a live session asks when either the label or the general setting says so.
+pub fn close_tab_question(
+    cfg: &Value,
+    live: bool,
+    confirm: bool,
+    title: &str,
+    environment: &str,
+) -> Option<Cow<'static, str>> {
+    session_question(cfg, live, confirm, title, environment, CLOSE_TAB_QUESTION)
 }
 
-/// Reconnecting a live tab asks, when `window.confirm_close_tab` says so.
-pub fn reconnect_question(live: bool, confirm_close_tab: bool) -> Option<&'static str> {
-    (live && confirm_close_tab).then_some(RECONNECT_QUESTION)
+/// Reconnecting a live tab follows the same policy as closing it.
+pub fn reconnect_question(
+    cfg: &Value,
+    live: bool,
+    confirm: bool,
+    title: &str,
+    environment: &str,
+) -> Option<Cow<'static, str>> {
+    session_question(cfg, live, confirm, title, environment, RECONNECT_QUESTION)
+}
+
+/// One line per protected label (each prefixed by a newline), plus the number of protected
+/// sessions not in the ordinary live-terminal count.
+pub(crate) fn labelled_sessions(cfg: &Value, running: &[RunningTab<'_>]) -> (String, usize) {
+    if running.is_empty() {
+        return (String::new(), 0);
+    }
+    let labels = environments::list(cfg);
+    let mut groups = BTreeMap::<usize, (Vec<&str>, usize)>::new();
+    let mut other_sessions = 0;
+    for tab in running {
+        let Some((index, label)) = labels.iter().enumerate().find(|(_, label)| {
+            label.id.eq_ignore_ascii_case(tab.environment)
+                || label.name.eq_ignore_ascii_case(tab.environment)
+        }) else {
+            continue;
+        };
+        if !label.ask_close {
+            continue;
+        }
+        let (names, more) = groups.entry(index).or_default();
+        if names.len() < 5 {
+            names.push(tab.title);
+        } else {
+            *more += 1;
+        }
+        other_sessions += usize::from(!tab.embedded);
+    }
+    let mut details = String::new();
+    for (index, (names, more)) in groups {
+        let _ = write!(
+            details,
+            "\nLabelled {}: {}",
+            labels[index].name,
+            names.join(", ")
+        );
+        if more > 0 {
+            let _ = write!(details, " and {more} more");
+        }
+    }
+    (details, other_sessions)
+}
+
+fn close_group_question(
+    cfg: &Value,
+    live_count: usize,
+    confirm: bool,
+    running: &[RunningTab<'_>],
+    question: &str,
+) -> Option<String> {
+    let (labels, other_sessions) = labelled_sessions(cfg, running);
+    ((live_count > 0 && confirm) || !labels.is_empty())
+        .then(|| format!("{}{question}{labels}", live_count + other_sessions))
+}
+
+/// Closing a pane asks about its running sessions.
+pub fn close_pane_question(
+    cfg: &Value,
+    live_count: usize,
+    confirm: bool,
+    running: &[RunningTab<'_>],
+) -> Option<String> {
+    close_group_question(cfg, live_count, confirm, running, CLOSE_PANE_QUESTION)
+}
+
+/// Closing a detached window asks about its running sessions.
+pub fn close_window_question(
+    cfg: &Value,
+    live_count: usize,
+    confirm: bool,
+    running: &[RunningTab<'_>],
+) -> Option<String> {
+    close_group_question(cfg, live_count, confirm, running, CLOSE_WINDOW_QUESTION)
 }
 
 /// Why a tab cannot be duplicated, checked in this order: embedded first, then the command.

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // The find bar under a terminal (QTermWidget's search bar: toggleShowSearchBar). Typing finds as
 // you type, Enter / Shift+Enter go to the next / previous match, Esc closes it. The terminal's
@@ -90,7 +91,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.maximumWidth: Kirigami.Units.gridUnit * 24
             placeholderText: qsTr("Search the terminal output")
-            placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+            placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
             Accessible.name: qsTr("Find in the terminal")
             color: bar.notFound ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             onTextChanged: bar.search(true, true)

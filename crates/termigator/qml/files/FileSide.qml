@@ -29,7 +29,6 @@ ColumnLayout {
     required property string cwd
     required property string placeholder
     property string bookmarksTip: qsTr("Bookmarked folders")
-    property Component leading
     property Component middle
     property Component trailing
     property real middleMaximumWidth: Infinity
@@ -103,7 +102,6 @@ ColumnLayout {
         cwd: root.cwd
         placeholder: root.placeholder
         bookmarksTip: root.bookmarksTip
-        leading: root.leading
         middle: root.middle
         trailing: root.trailing
         middleMaximumWidth: root.middleMaximumWidth

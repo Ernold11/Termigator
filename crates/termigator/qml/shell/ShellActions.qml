@@ -95,7 +95,7 @@ Item {
             if (a.menu !== path || (skip && skip[a.id]))
                 continue;
             if (a.sep && menu.count > 0)
-                menu.addItem(separatorComponent.createObject(null));
+                menu.addItem(separatorComponent.createObject(menu.contentItem));
             if (a.submenu) {
                 const subPath = path + "/" + plain(a.text);
                 const sub = buildMenu(subPath, parent, found, skip);
@@ -125,7 +125,7 @@ Item {
         const skip = Object.assign({}, shown || {});
         for (const id of hamburgerTop) {
             if (id === "-") {
-                top.addItem(separatorComponent.createObject(null));
+                top.addItem(separatorComponent.createObject(top.contentItem));
             } else {
                 top.addAction(actions[id]);
                 skip[id] = true;
@@ -139,10 +139,10 @@ Item {
             into.addMenu(sub);
             into.itemAt(into.count - 1).enabled = Qt.binding(() => sub.count > 0);
         };
-        top.addItem(separatorComponent.createObject(null));
+        top.addItem(separatorComponent.createObject(top.contentItem));
         for (const path of hamburgerMenus)
             addSub(top, path);
-        top.addItem(separatorComponent.createObject(null));
+        top.addItem(separatorComponent.createObject(top.contentItem));
         const more = menuComponent.createObject(top);
         more.title = qsTr("More");
         more.icon.name = "overflow-menu";

@@ -52,6 +52,9 @@ PrefWindow {
             "value": "#b875dc"
         }
     ]
+    // The themes of the Termigator style while it runs, else empty; the chosen one.
+    readonly property var themes: prefs.runningStyle() === "Termigator.Style" ? JSON.parse(prefs.themes()) : []
+    readonly property var theme: themes.find(t => t.id === draft.theme) ?? null
     property bool answered: false
     readonly property alias updatesBox: updatesCheck
     readonly property int margin: Kirigami.Units.largeSpacing * 2
@@ -238,9 +241,26 @@ PrefWindow {
                     rowSpacing: Kirigami.Units.largeSpacing
 
                     QQC2.Label {
+                        visible: themeBox.visible
+                        text: qsTr("Theme:")
+                    }
+                    PrefCombo {
+                        id: themeBox
+
+                        key: "theme"
+                        visible: dlg.themes.length > 0
+                        model: dlg.themes.map(t => ({
+                                    "text": t.name,
+                                    "value": t.id
+                                }))
+                        Accessible.name: qsTr("Theme")
+                    }
+                    QQC2.Label {
                         text: qsTr("Colors:")
                     }
                     RowLayout {
+                        enabled: dlg.theme === null || dlg.theme.light !== null // else always dark
+
                         Choice {
                             key: "ui_theme"
                             value: "auto"
@@ -264,11 +284,21 @@ PrefWindow {
                         Choice {
                             key: "accent_color"
                             value: ""
+                            readonly property bool themes: dlg.theme !== null && dlg.theme.dark.accent !== ""
+
+                            checked: dlg.draft.accent_color === "" || !themes && dlg.draft.accent_color === "desktop"
+                            text: themes ? qsTr("Theme's") : qsTr("Desktop's")
+                            Accessible.name: themes ? qsTr("The theme's accent color") : qsTr("The desktop's accent color")
+                        }
+                        Choice {
+                            key: "accent_color"
+                            value: "desktop"
+                            visible: dlg.theme !== null && dlg.theme.dark.accent !== ""
                             text: qsTr("Desktop's")
                             Accessible.name: qsTr("The desktop's accent color")
                         }
                         Repeater {
-                            model: dlg.startAccent === "" || dlg.accents.some(a => a.value === dlg.startAccent) ? dlg.accents : dlg.accents.concat([
+                            model: !dlg.startAccent.startsWith("#") || dlg.accents.some(a => a.value === dlg.startAccent) ? dlg.accents : dlg.accents.concat([
                                 {
                                     "name": dlg.startAccent,
                                     "value": dlg.startAccent
@@ -337,19 +367,22 @@ PrefWindow {
                     }
                 }
                 SetupPreview {
+                    readonly property var half: dlg.theme === null ? null : dark ? dlg.theme.dark : dlg.theme.light
+
                     Layout.alignment: Qt.AlignVCenter
                     // Automatic: as the window is now, the desktop's own choice is not known here.
-                    dark: dlg.draft.ui_theme === "dark" || (dlg.draft.ui_theme !== "light" && Kirigami.Theme.backgroundColor.hslLightness < 0.5)
-                    accent: dlg.draft.accent_color || Kirigami.Theme.highlightColor
+                    dark: (dlg.theme !== null && dlg.theme.light === null) || dlg.draft.ui_theme === "dark" || (dlg.draft.ui_theme !== "light" && Kirigami.Theme.backgroundColor.hslLightness < 0.5)
+                    accent: dlg.draft.accent_color === "desktop" ? Kirigami.Theme.highlightColor : dlg.draft.accent_color || half?.accent || Kirigami.Theme.highlightColor
+                    own: half
                     panelRight: dlg.draft.sidebar_side === "right"
                 }
             }
             QQC2.Label {
                 Layout.fillWidth: true
-                // KDE's two styles follow the palette live.
-                readonly property bool otherStyle: !["org.kde.desktop", "org.kde.breeze"].includes(prefs.runningStyle())
+                // KDE's two styles and ours follow the palette live.
+                readonly property bool otherStyle: !["org.kde.desktop", "org.kde.breeze", "Termigator.Style"].includes(prefs.runningStyle())
                 // Its line stays reserved where it can show, so the window keeps its height.
-                visible: otherStyle || Qt.platform.os !== "windows"
+                visible: dlg.themes.length === 0 && (otherStyle || Qt.platform.os !== "windows")
                 opacity: dlg.draft.ui_theme !== dlg.startTheme && (otherStyle || dlg.draft.ui_theme === "auto") ? 1 : 0
                 Accessible.ignored: opacity === 0
                 wrapMode: Text.Wrap

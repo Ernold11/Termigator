@@ -22,6 +22,15 @@ pub fn is_executable(p: &Path) -> bool {
     p.is_file()
 }
 
+/// Windows has no mode bits: a new file takes its folder's access rules.
+pub fn new_permissions(_executable: bool) -> Option<std::fs::Permissions> {
+    None
+}
+
+pub fn new_file_options(_executable: bool) -> std::fs::OpenOptions {
+    std::fs::OpenOptions::new()
+}
+
 /// First `dir\name` on `PATH` that exists, trying the `PATHEXT` extensions (`.EXE` ...).
 pub(super) fn search_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -88,23 +97,96 @@ pub fn set_private_dir(p: &Path) -> io::Result<()> {
     restrict_to_user(p, "(OI)(CI)F")
 }
 
+/// How long a system tool (`whoami`, `icacls`, `taskkill`, `ssh-keygen`) may take. They answer in
+/// milliseconds; one that hangs must not stop the app with it.
+const TOOL_LIMIT: Duration = Duration::from_secs(5);
+
+/// Waits for `child` at most `limit`, then kills it (`TimedOut`).
+fn wait_within(child: &mut Child, limit: Duration) -> io::Result<ExitStatus> {
+    let until = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(other
+                    .err()
+                    .unwrap_or_else(|| io::Error::from(io::ErrorKind::TimedOut)));
+            }
+        }
+    }
+}
+
+/// `Command::output` with a limit and no console window. It waits for the end of the output, not in
+/// a loop of naps: `whoami` and `icacls` run at every start, and those naps cost it 0.1 s.
+fn tool_output(cmd: &mut Command, limit: Duration) -> io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let until = Instant::now() + limit;
+    let mut child = cmd
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().map(read_all);
+    let stderr = child.stderr.take().map(read_all);
+    let left = || until.saturating_duration_since(Instant::now());
+    let text = |pipe: Option<Receiver<Vec<u8>>>| pipe.and_then(|p| p.recv_timeout(left()).ok());
+    let (Some(stdout), Some(stderr)) = (text(stdout), text(stderr)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let tool = cmd.get_program().to_string_lossy();
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{tool}: timed out"),
+        ));
+    };
+    // Both ends are closed: the tool is exiting, so this wait is short.
+    let status = child.wait()?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Everything `pipe` gives until its end, read on a thread of its own.
+fn read_all(mut pipe: impl io::Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // No thread: the sender is dropped, and `tool_output` kills the tool and reports a time-out.
+    let _ = std::thread::Builder::new()
+        .name("tool-output".to_owned())
+        .spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.read_to_end(&mut text);
+            let _ = tx.send(text);
+        });
+    rx
+}
+
 /// The current user's SID (`S-1-5-21-…`), from `whoami /user`; a SID, not a name, so localized or
 /// renamed accounts cannot confuse `icacls`.
 fn user_sid() -> io::Result<&'static str> {
-    use std::os::windows::process::CommandExt;
-    static SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    SID.get_or_init(|| {
-        let out = Command::new("whoami")
-            .args(["/user", "/fo", "csv", "/nh"])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let sid = text.trim().rsplit(',').next()?.trim_matches('"').to_owned();
-        sid.starts_with("S-1-").then_some(sid)
-    })
-    .as_deref()
-    .ok_or_else(|| io::Error::other("cannot read the user's SID (whoami /user)"))
+    static SID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(sid) = SID.get() {
+        return Ok(sid);
+    }
+    // A failure is not remembered: the next call may succeed.
+    let out = tool_output(
+        Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]),
+        TOOL_LIMIT,
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim()
+        .rsplit(',')
+        .next()
+        .map(|sid| sid.trim_matches('"'))
+        .filter(|sid| sid.starts_with("S-1-"))
+        .map(|sid| SID.get_or_init(|| sid.to_owned()).as_str())
+        .ok_or_else(|| io::Error::other("cannot read the user's SID (whoami /user)"))
 }
 
 /// Well-known groups an explicit entry may name: SYSTEM, Administrators, Users, Authenticated Users,
@@ -121,7 +203,6 @@ const BROAD_SIDS: [&str; 6] = [
 // shortcut: one icacls run per call (~50 ms); the callers set up a handful of paths at start, not
 // per write. Upgrade to SetNamedSecurityInfoW in a crate that may use `unsafe` if that changes.
 fn restrict_to_user(p: &Path, rights: &str) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
     let sid = user_sid()?;
     // `/inheritance:r` drops only inherited entries; an object created where nothing is inherited
     // (an elevated process, some temp dirs) carries explicit ones from the token's default DACL.
@@ -134,11 +215,7 @@ fn restrict_to_user(p: &Path, rights: &str) -> io::Result<()> {
         format!("*{sid}:{rights}"),
         "/q".to_owned(),
     ]);
-    let out = Command::new("icacls")
-        .arg(p)
-        .args(&args)
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()?;
+    let out = tool_output(Command::new("icacls").arg(p).args(&args), TOOL_LIMIT)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -177,7 +254,6 @@ pub fn key_too_open(p: &Path) -> bool {
 
 fn keygen_says_too_open(p: &Path) -> bool {
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{Duration, Instant};
     static N: AtomicU32 = AtomicU32::new(0);
     let Some(keygen) = super::find_in_path("ssh-keygen") else {
         return false;
@@ -199,20 +275,9 @@ fn keygen_says_too_open(p: &Path) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(err);
     background_process(&mut cmd);
-    let finished = cmd.spawn().is_ok_and(|mut child| {
-        let until = Instant::now() + Duration::from_secs(5);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break true,
-                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break false;
-                }
-            }
-        }
-    });
+    let finished = cmd
+        .spawn()
+        .is_ok_and(|mut child| wait_within(&mut child, TOOL_LIMIT).is_ok());
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     let _ = std::fs::remove_file(&log);
     finished && (text.contains("UNPROTECTED PRIVATE KEY FILE") || text.contains("bad permissions"))
@@ -290,6 +355,8 @@ pub fn try_lock_exclusive(_f: &File) -> io::Result<bool> {
 // --- processes (Job Objects) ---
 
 use std::process::{Child, Command, ExitStatus};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 pub fn new_process_group(cmd: &mut Command) -> &mut Command {
     use std::os::windows::process::CommandExt;
@@ -306,14 +373,12 @@ pub fn background_process(cmd: &mut Command) -> &mut Command {
 
 // shortcut: `taskkill /T` walks the process tree once, no Job Object yet; fine for ssh/scp.
 fn taskkill(pid: u32, force: bool) {
-    use std::os::windows::process::CommandExt;
     let mut c = Command::new("taskkill");
     c.args(["/T", "/PID", &pid.to_string()]);
     if force {
         c.arg("/F");
     }
-    // CREATE_NO_WINDOW: no console flash from the GUI app.
-    let _ = c.creation_flags(0x0800_0000).output();
+    let _ = tool_output(&mut c, TOOL_LIMIT);
 }
 
 pub fn group_terminate(pid: u32) {
@@ -461,6 +526,44 @@ pub fn registry_keys(hkcu_path: &str) -> Vec<super::RegKeyValues> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_that_hangs_is_killed_at_the_limit() {
+        let started = Instant::now();
+        let mut ping = Command::new("ping");
+        ping.args(["-n", "60", "127.0.0.1"]);
+        let err = tool_output(&mut ping, Duration::from_millis(300)).expect_err("no limit");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.to_string().starts_with("ping: "), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_tool_that_prints_more_than_a_pipe_holds_is_not_blocked() {
+        let mut long = Command::new("cmd");
+        long.args([
+            "/c",
+            "for /l %i in (1,1,4000) do @echo 0123456789012345678901234567890123456789",
+        ]);
+        let out = tool_output(&mut long, TOOL_LIMIT).expect("blocked until the limit");
+        assert!(out.stdout.len() > 100_000, "{}", out.stdout.len());
+    }
+
+    #[test]
+    fn a_tool_that_ends_gives_its_status_and_output() {
+        let mut echo = Command::new("cmd");
+        echo.args(["/c", "echo out& echo err>&2& exit 3"]);
+        let out = tool_output(&mut echo, TOOL_LIMIT).expect("cmd");
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "out");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "err");
+        assert!(user_sid().expect("sid").starts_with("S-1-"));
+    }
 }
 
 #[cfg(test)]

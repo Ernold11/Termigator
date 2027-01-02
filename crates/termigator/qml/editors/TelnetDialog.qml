@@ -1,14 +1,21 @@
+pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// Add / Edit Telnet connection. No password field on
-// purpose: Telnet is clear text, the device prompts in the tab.
-EditorDialog {
+// Telnet is clear text; the device prompts for a password in the tab.
+GroupedDialog {
     id: dlg
 
-    // EditorBackend.prepare("telnet", …)
-    required property var ctx
+    kind: "telnet"
+    page: contentPage
+    connectionForm: connection
+    initialFocus: label
+    loadForm: load
+    collectForm: collect
+    sizeName: "TelnetConnectionDialog"
+    minWidth: 440
 
     function load() {
         const f = ctx.form;
@@ -19,7 +26,6 @@ EditorDialog {
         group.items = ["", ...ctx.groups];
         group.setText(f.group);
         terminal.setValue(f.terminal);
-        label.forceActiveFocus();
     }
 
     function collect() {
@@ -33,56 +39,71 @@ EditorDialog {
         };
     }
 
-    title: ctx.title
-    sizeName: "TelnetConnectionDialog"
-    testable: true
-    minWidth: 440
-    Component.onCompleted: load()
+    GroupedDialog.Page {
+        id: contentPage
 
-    Kirigami.FormLayout {
-        Layout.fillWidth: true
-
-        EdField {
-            id: label
-
-            Kirigami.FormData.label: qsTr("Name:")
-            placeholderText: qsTr("e.g. Core switch")
+        GroupedDialog.Heading {
+            title: qsTr("Connection")
+            Layout.topMargin: 0
         }
-        EdField {
-            id: host
+        GroupedDialog.Form {
+            id: connection
 
-            Kirigami.FormData.label: qsTr("Host:")
-            placeholderText: qsTr("e.g. 192.168.1.1")
+            EdField {
+                id: label
+
+                Kirigami.FormData.label: qsTr("Name:")
+                placeholderText: qsTr("e.g. Core switch")
+            }
+            RowLayout {
+                Kirigami.FormData.label: qsTr("Host:")
+                Kirigami.FormData.buddyFor: host
+                Layout.fillWidth: true
+
+                EdField {
+                    id: host
+
+                    placeholderText: qsTr("e.g. 192.168.1.1")
+                }
+                QQC2.Label { text: qsTr("Port:") }
+                GroupedDialog.PagePort {
+                    id: port
+
+                    value: 23
+                }
+            }
+            EdField {
+                id: user
+
+                Kirigami.FormData.label: qsTr("User:")
+                placeholderText: qsTr("optional — most devices ask anyway")
+            }
+            TerminalCombo {
+                id: terminal
+
+                Kirigami.FormData.label: qsTr("Terminal:")
+                wheelEnabled: false
+                GroupedDialog.PageWheel {}
+            }
         }
-        PortSpin {
-            id: port
 
-            Kirigami.FormData.label: qsTr("Port:")
-            value: 23
+        GroupedDialog.Heading {
+            title: qsTr("Organize")
         }
-        EdField {
-            id: user
+        GroupedDialog.Form {
+            EdCombo {
+                id: group
 
-            Kirigami.FormData.label: qsTr("User:")
-            placeholderText: qsTr("optional — most devices ask anyway")
+                Kirigami.FormData.label: qsTr("Folder:")
+                tip: qsTr("Folder/group for the connection list. Leave empty for top level.")
+                wheelEnabled: false
+                GroupedDialog.PageWheel {}
+            }
         }
-        EdCombo {
-            id: group
 
-            Kirigami.FormData.label: qsTr("Folder:")
-            tip: qsTr("Folder/group for the connection list. Leave empty for top level.")
+        GroupedDialog.FieldWarning {
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            text: qsTr("Telnet is not encrypted — use it only on trusted networks.")
         }
-        TerminalCombo {
-            id: terminal
-
-            Kirigami.FormData.label: qsTr("Terminal:")
-        }
-    }
-
-    Kirigami.InlineMessage {
-        Layout.fillWidth: true
-        visible: true
-        type: Kirigami.MessageType.Warning
-        text: qsTr("Telnet is not encrypted — use it only on trusted networks.")
     }
 }

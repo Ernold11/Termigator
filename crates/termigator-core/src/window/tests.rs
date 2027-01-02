@@ -69,29 +69,50 @@ fn window_values_read_like_golden() {
 #[test]
 fn close_question_lists_what_runs() {
     let c = cfg("{}");
-    assert_eq!(close_question(&c, 0, 0, 0), None);
+    assert_eq!(close_question(&c, 0, 0, 0, &[]), None);
     assert_eq!(
-        close_question(&c, 2, 1, 3).as_deref(),
+        close_question(&c, 2, 1, 3, &[]).as_deref(),
         Some(
             "2 embedded session(s) are still running\n1 file transfer(s) are still in \
                  progress\n3 tunnel(s) will be stopped.\nClose the window and end them?"
         )
     );
     assert_eq!(
-        close_question(&c, 0, 0, 1).as_deref(),
+        close_question(&c, 0, 0, 1, &[]).as_deref(),
         Some("1 tunnel(s) will be stopped.\nClose the window and end them?")
     );
     let quiet = cfg("window: {confirm_close: false}\n");
-    assert_eq!(close_question(&quiet, 5, 0, 0), None);
+    assert_eq!(close_question(&quiet, 5, 0, 0, &[]), None);
 }
 
 #[test]
 fn close_choice_details_tell_what_exit_ends() {
-    assert_eq!(close_choice_details(0, 0, 0), "");
+    let c = cfg("{}");
+    assert_eq!(close_choice_details(&c, 0, 0, 0, &[]), "");
     assert_eq!(
-        close_choice_details(1, 0, 2),
+        close_choice_details(&c, 1, 0, 2, &[]),
         "1 embedded session(s) are still running\n2 tunnel(s) will be stopped.\nExit ends them; \
          in the tray they keep running."
+    );
+}
+
+#[test]
+fn protected_sessions_are_named_on_exit_and_in_the_tray_choice() {
+    let c = cfg("window: {confirm_close: false}");
+    let tabs = [crate::panes::actions::RunningTab {
+        title: "web-1",
+        environment: "production",
+        embedded: true,
+    }];
+    assert_eq!(
+        close_question(&c, 1, 0, 0, &tabs).as_deref(),
+        Some(
+            "1 embedded session(s) are still running.\nClose the window and end them?\nLabelled Production: web-1"
+        )
+    );
+    assert_eq!(
+        close_choice_details(&c, 1, 0, 0, &tabs),
+        "1 embedded session(s) are still running.\nExit ends them; in the tray they keep running.\nLabelled Production: web-1"
     );
 }
 
@@ -169,6 +190,42 @@ fn setup_is_first_until_answered_and_only_offered_to_older_configs() {
 }
 
 #[test]
+fn a_new_install_gets_the_termigator_style_and_an_older_config_keeps_its_own() {
+    let dir = std::env::temp_dir().join(format!("termigator-look-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths::resolve(
+        Layout::ACTIVE,
+        &|k: &str| (k == "TERMIGATOR_CONFIG_DIR").then(|| dir.clone().into_os_string()),
+        Path::new("/nonexistent-root"),
+    );
+    let start = || {
+        let mut cfg = save::load(&paths).expect("load");
+        begin_setup(&mut cfg, &paths);
+        cfg
+    };
+    let style = |c: &Value| section(c, "window").get("quick_style").map(value_str);
+    let mut first = start();
+    assert_eq!(style(&first).as_deref(), Some(OWN_STYLE));
+    // Kept by a save; nothing to offer.
+    set_in(&mut first, &["window", SETUP_DONE_KEY], Value::Bool(true));
+    save::save(&paths, &first, false).expect("save");
+    assert_eq!(style(&start()).as_deref(), Some(OWN_STYLE));
+    assert!(!offer_look(&start()));
+    // An older config, with or without a style of its own.
+    for text in ["window: {width: 1000}\n", "window: {quick_style: Fusion}\n"] {
+        std::fs::write(&paths.config_path, text).expect("old config");
+        let mut old = start();
+        assert_ne!(style(&old).as_deref(), Some(OWN_STYLE), "{text}");
+        assert!(!offer_look(&old), "two banners at once");
+        set_in(&mut old, &["window", SETUP_DONE_KEY], Value::Bool(true));
+        assert!(offer_look(&old));
+        set_in(&mut old, &["window", LOOK_OFFERED_KEY], Value::Bool(true));
+        assert!(!offer_look(&old), "offered twice");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_stray_config_in_the_source_tree_is_never_read_or_migrated() {
     let base = std::env::temp_dir().join(format!("termigator-legacy-{}", std::process::id()));
     let (root, cfg) = (base.join("root"), base.join("cfg"));
@@ -223,6 +280,28 @@ fn action_json_carries_the_whole_table() {
         .expect("row");
     assert_eq!(search["icon"], "search");
     assert_eq!(search["keys"][0], "Ctrl+Shift+H");
+}
+
+#[test]
+fn shortcuts_json_lists_the_alt_letters_of_each_window() {
+    let mut b = actions::Bindings::new();
+    b.insert(
+        "view.next_tab".into(),
+        ["Alt+b", "Alt+Shift+ł", "Ctrl+Alt+D", "Alt+F5", "Alt+Up"]
+            .map(String::from)
+            .into(),
+    );
+    b.insert("detached.attach".into(), vec!["Alt+A".into()]);
+    let v = shortcuts_json_value(&b);
+    let alt = v["altLetters"].as_object().expect("map");
+    assert_eq!(alt.len(), 11, "{alt:?}"); // Alt+1..9 and the two below
+    assert_eq!(alt["Alt+9"], "tabs.goto_last");
+    assert_eq!(alt["Alt+B"], "view.next_tab");
+    assert_eq!(alt["Shift+Alt+Ł"], "view.next_tab");
+    assert_eq!(
+        v["detachedAltLetters"],
+        serde_json::json!({"Alt+A": "detached.attach"})
+    );
 }
 
 #[test]

@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 
 // The Files panel: a
 // remote file browser — toolbar, path bar, the listing (FileSide.qml), an optional local pane
@@ -26,6 +27,7 @@ FocusScope {
     property bool statusInFooter: false
     // A local shell is in front: only this machine's folder, no host (FilesSidePanel.qml).
     property bool localMode: false
+    property bool containerMode: false
     // The terminal of this host is visible beside the panel (the side dock): its footer
     // already shows the resource metrics, so the file footers stay hidden.
     property bool hasVisibleTerminal: false
@@ -95,10 +97,6 @@ FocusScope {
     function resolveClashes(question, go) { return filesDialogs.resolveClashes(question, go); }
 
     function fileMenu(c) { return filesDialogs.fileMenu(c); }
-
-    function rowsJson(rows) {
-        return remoteSide.actions.rowsJson(rows);
-    }
 
     function twoPaneDir() {
         return twoPane && local ? local.currentDir() : "";
@@ -326,60 +324,104 @@ FocusScope {
         anchors.margins: 8
         spacing: 6
 
-        // Layout: an icon toolbar on top, the path bar below it, then the listing.
         // A local shell gets the same bar, without what needs a server (remoteOnly).
-        Row {
+        // A grid of one row: the styled look puts the buttons in another order (Layout.column).
+        GridLayout {
             id: toolbarFlow
 
             objectName: "filesToolbar"
             Layout.fillWidth: true
-            spacing: 2
+            // Styled: icons only, 270 px holds them all with no gaps between.
+            property int spacing: Look.styled ? 0 : 2
+            columnSpacing: spacing
+            rowSpacing: 0
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 0
 
-            // The icons that do not fit hide behind the » button (its menu runs the same action).
-            // One icon's width is measured once and kept: a hidden Files tab reports no width.
-            property real toolWidth: 0
             property var tools: []
-            readonly property var activeTools: tools.filter(t => !(t.remoteOnly && filesRoot.localMode) && !(t.asUserOnly && (filesRoot.asUser === null || filesRoot.localMode)))
-            readonly property real firstWidth: children.length > 0 ? children[0].implicitWidth : 0
+            readonly property var selectedRows: filesRoot.localMode
+                ? (filesRoot.local ? filesRoot.local.selection.filter(r => filesRoot.local.rowInfo(r).kind === "entry") : [])
+                : remoteSide.fileList.entryRows()
+            readonly property var activeTools: tools.filter(t => !(t.remoteOnly && filesRoot.localMode)
+                && !(filesRoot.containerMode && (t === syncTool || t === followTool || t === asUserTool))
+                && !(t.asUserOnly && (filesRoot.asUser === null || filesRoot.localMode)))
+            readonly property var primaryTools: activeTools.filter(t => !Look.styled || !t.inMore)
+            readonly property bool separated: Look.styled && !filesRoot.localMode
+            // Rename goes by the current row, as renameSelected does.
+            readonly property bool renamable: {
+                if (filesRoot.localMode) {
+                    const l = filesRoot.local;
+                    return !!l && l.currentRow >= 0 && l.currentRow < l.model && l.rowInfo(l.currentRow).kind === "entry";
+                }
+                const list = remoteSide.fileList;
+                return list.currentRow >= 0 && list.currentRow < list.list.count && list.info(list.currentRow).kind === "entry";
+            }
             readonly property int shown: {
-                const n = activeTools.length;
-                if (toolWidth <= 0 || width >= n * toolWidth + (n - 1) * spacing)
-                    return n;
-                return Math.max(0, Math.floor((width - moreButton.implicitWidth) / (toolWidth + spacing)));
+                // The separator goes with the first tool after it.
+                const widths = primaryTools.map(t => t.implicitWidth + (separated && t === mkdirTool ? toolSeparator.width + spacing : 0));
+                const total = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, widths.length - 1) * spacing;
+                if (primaryTools.length === activeTools.length && total + spacing <= width)
+                    return widths.length;
+                let remaining = width - moreButton.implicitWidth - spacing; // the stretch takes a gap
+                let count = 0;
+                for (const w of widths) {
+                    remaining -= w + spacing;
+                    if (remaining < 0)
+                        break;
+                    ++count;
+                }
+                return count;
             }
 
-            onFirstWidthChanged: toolWidth = Math.max(toolWidth, firstWidth)
-            function relayout() {
-                tools.forEach(t => {
-                    const i = activeTools.indexOf(t);
-                    t.visible = i >= 0 && i < shown;
-                });
-            }
-
-            onShownChanged: relayout()
-            onActiveToolsChanged: relayout()
+            // Styled: every button keeps its place, in this order. The native order is the declared one.
             Component.onCompleted: {
-                tools = Array.from(children).filter(c => c !== moreButton);
-                relayout();
+                let items = Array.from(children);
+                if (Look.styled) {
+                    items = [uploadButton, downloadTool, toolSeparator, mkdirTool, renameTool, deleteTool, toolStretch, refreshTool, syncTool, followTool, hiddenButton, twoPaneTool, asUserTool, moreButton];
+                    items.forEach((item, i) => {
+                        item.Layout.row = 0;
+                        item.Layout.column = i;
+                    });
+                }
+                tools = items.filter(c => c instanceof QQC2.ToolButton && c !== moreButton);
+            }
+
+            HoverHandler {
+                id: toolHover
             }
 
             component Tool: QQC2.ToolButton {
+                id: tool
+
                 property string tip
+                // Styled: the tooltip and the name, when shorter than the native one.
+                property string shortTip
+                readonly property string hint: Look.styled && shortTip !== "" ? shortTip : tip
                 // Hidden for a local shell's files.
                 property bool remoteOnly: false
                 // Only for a connection with an experimental switch command.
                 property bool asUserOnly: false
+                property int selectionMinimum: 0
+                property bool inMore: false
+                readonly property int primaryIndex: toolbarFlow.primaryTools.indexOf(tool)
 
+                visible: primaryIndex >= 0 && primaryIndex < toolbarFlow.shown
+                enabled: !Look.styled || selectionMinimum <= toolbarFlow.selectedRows.length
                 display: QQC2.AbstractButton.IconOnly
-                Accessible.name: tip
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: tip
+                Accessible.name: hint
+                // A disabled button is never `hovered`.
+                QQC2.ToolTip.visible: hovered || !enabled && toolHover.hovered && contains(mapFromItem(toolbarFlow, toolHover.point.position))
+                QQC2.ToolTip.text: hint
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
 
             Tool {
+                id: downloadTool
+
                 objectName: "toolDownload"
+                shortTip: qsTr("Download")
                 remoteOnly: true
+                selectionMinimum: 1
                 icon.name: "download"
                 tip: qsTr("Download the selected files / folders")
                 onClicked: filesRoot.downloadSelected()
@@ -390,38 +432,60 @@ FocusScope {
                 objectName: "toolUpload"
                 remoteOnly: true
                 icon.name: "cloud-upload"
+                shortTip: qsTr("Upload files (hold: a folder)")
                 tip: qsTr("Upload files into the current folder (press and hold: upload a folder)")
                 onClicked: filesRoot.uploadFiles()
                 // Click = upload files; press-and-hold opens the menu.
-                onPressAndHold: uploadMenu.popup(uploadButton, 0, uploadButton.height)
+                onPressAndHold: filesRoot.uploadMenu.popup(uploadButton, 0, uploadButton.height)
             }
             Tool {
+                id: refreshTool
+
                 objectName: "toolRefresh"
                 icon.name: "view-refresh"
+                shortTip: qsTr("Refresh (F5)")
                 tip: qsTr("Refresh current folder")
                 onClicked: filesRoot.localMode ? filesRoot.local.refresh() : filesRoot.files.refresh()
             }
             Tool {
+                id: mkdirTool
+
                 objectName: "toolMkdir"
                 icon.name: "folder-new"
+                shortTip: qsTr("New folder (Ctrl+N)")
                 tip: filesRoot.localMode ? qsTr("Create a new folder") : qsTr("Create a new remote folder")
                 onClicked: filesRoot.mkdir()
             }
             Tool {
+                id: renameTool
+
                 objectName: "toolRename"
                 icon.name: "edit-rename"
+                shortTip: qsTr("Rename (F2)")
+                enabled: !Look.styled || toolbarFlow.renamable
                 tip: qsTr("Rename selected")
                 onClicked: filesRoot.renameSelected()
             }
             Tool {
+                id: deleteTool
+
                 objectName: "toolDelete"
                 icon.name: "edit-delete"
+                shortTip: qsTr("Delete (Del)")
+                Binding on icon.color {
+                    when: Look.styled
+                    value: Kirigami.Theme.negativeTextColor
+                }
+                selectionMinimum: 1
                 tip: qsTr("Delete selected")
                 onClicked: filesRoot.deleteSelected()
             }
             Tool {
+                id: syncTool
+
                 objectName: "toolSync"
                 remoteOnly: true
+                inMore: true
                 icon.name: "document-swap"
                 tip: qsTr("Synchronize a local folder with this one (preview first, never deletes)")
                 onClicked: filesRoot.synchronize("")
@@ -431,6 +495,7 @@ FocusScope {
 
                 objectName: "toolFollow"
                 icon.name: "folder-sync"
+                inMore: true
                 checkable: true
                 checked: filesRoot.files.followOn
                 onToggled: {
@@ -441,13 +506,14 @@ FocusScope {
                     if (filesRoot.localMode && checked)
                         filesRoot.localFollowRequested();
                 }
-                tip: filesRoot.files.followPaused ? filesRoot.followPausedTip : qsTr("Follow terminal folder — go where the session cd's to (bash, zsh, fish, sh: set up at login,\nsee Preferences → Terminal; by hand: terminal right-click → Enable folder tracking in this shell)")
+                tip: filesRoot.files.followPaused ? filesRoot.followPausedTip : qsTr("Follow terminal folder — go where the session cd's to (bash, zsh, fish, sh: set up at login,\nsee Settings → Terminal; by hand: terminal right-click → Enable folder tracking in this shell)")
             }
             Tool {
                 id: hiddenButton
 
                 objectName: "toolHidden"
                 icon.name: "view-hidden"
+                inMore: true
                 checkable: true
                 checked: true
                 tip: qsTr("Show hidden files (dotfiles)")
@@ -458,18 +524,29 @@ FocusScope {
 
                 objectName: "toolTwoPane"
                 remoteOnly: true
+                inMore: true
                 icon.name: "view-split-left-right"
                 checkable: true
                 tip: qsTr("Show a local folder beside the remote one — drag between them")
                 onCheckedChanged: filesRoot.setTwoPane(checked)
             }
             Tool {
+                id: asUserTool
+
                 objectName: "toolAsUser"
                 asUserOnly: true
+                inMore: true
                 icon.name: "system-switch-user"
                 checked: filesRoot.asUser !== null && filesRoot.asUser.state !== "off" && filesRoot.asUser.state !== "failed"
                 tip: filesRoot.asUser === null ? "" : checked ? qsTr("Stop browsing as another user") : qsTr("Browse as another user (experimental): %1").arg(filesRoot.asUser.command)
                 onClicked: checked ? filesRoot.files.stopAsUser() : filesRoot.files.startAsUser()
+            }
+            QQC2.ToolSeparator {
+                id: toolSeparator
+
+                visible: toolbarFlow.separated && mkdirTool.visible
+                Layout.preferredHeight: moreButton.implicitHeight
+                padding: 0
             }
             Tool {
                 id: moreButton
@@ -478,11 +555,26 @@ FocusScope {
                 visible: toolbarFlow.shown < toolbarFlow.activeTools.length
                 icon.name: "overflow-menu"
                 tip: qsTr("More")
-                onClicked: moreMenu.popup(moreButton, 0, moreButton.height)
+                checked: Look.styled && styledMenu.visible
+                onClicked: {
+                    if (!Look.styled)
+                        moreMenu.popup(moreButton, 0, moreButton.height);
+                    else
+                        styledMenu.open();
+                }
+            }
+
+            // Takes the rest of the row: styled, it sits before Refresh and the menu.
+            Item {
+                id: toolStretch
+
+                Layout.fillWidth: true
+                Layout.preferredHeight: moreButton.implicitHeight
             }
 
             QQC2.Menu {
                 id: moreMenu
+                objectName: "filesOverflowMenu"
 
                 Instantiator {
                     model: toolbarFlow.tools
@@ -497,6 +589,28 @@ FocusScope {
                     }
                     onObjectAdded: (i, o) => moreMenu.insertItem(i, o)
                     onObjectRemoved: (i, o) => moreMenu.removeItem(o)
+                }
+            }
+
+            // A switch of the menu that mirrors its tool's state.
+            component Switch: QQC2.MenuItem {
+                id: item
+
+                required property var tool
+                property bool applies: true
+
+                visible: applies
+                icon.name: tool.icon.name
+                checkable: true
+                checked: tool.checked
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.text: tool.tip
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                onTriggered: {
+                    tool.toggle();
+                    tool.toggled(); // toggle() alone does not: Follow acts on it
+                    // The click overwrote the binding, and the tool may have refused.
+                    checked = Qt.binding(() => item.tool.checked);
                 }
             }
         }
@@ -629,6 +743,81 @@ FocusScope {
             buttonName: "filesPasswordButton"
             visible: filesRoot.files.authRequired
             askPassword: () => filesRoot.askPassword()
+        }
+    }
+
+    QQC2.Menu {
+        id: styledMenu
+
+        objectName: "filesMenu"
+        parent: moreButton
+        x: moreButton.width - width
+        y: moreButton.height
+
+        // The tools a very narrow panel has no room for.
+        Instantiator {
+            model: Look.styled ? toolbarFlow.tools.filter(t => !t.inMore) : []
+
+            QQC2.MenuItem {
+                required property var modelData
+
+                visible: modelData.primaryIndex >= toolbarFlow.shown
+                enabled: modelData.enabled
+                icon.name: modelData.icon.name
+                text: modelData.hint
+                onTriggered: modelData.clicked()
+            }
+            onObjectAdded: (i, o) => styledMenu.insertItem(i, o)
+            onObjectRemoved: (i, o) => styledMenu.removeItem(o)
+        }
+
+        QQC2.MenuItem {
+            objectName: "menuUploadFolder"
+            visible: !filesRoot.localMode
+            icon.name: "folder-upload"
+            text: qsTr("Upload folder…")
+            onTriggered: filesRoot.uploadFolder()
+        }
+        QQC2.MenuItem {
+            visible: !filesRoot.localMode && !filesRoot.containerMode
+            icon.name: syncTool.icon.name
+            text: qsTr("Synchronize…")
+            onTriggered: syncTool.clicked()
+        }
+        QQC2.MenuSeparator {
+            visible: !filesRoot.localMode
+        }
+        Switch {
+            objectName: "menuHidden"
+            tool: hiddenButton
+            text: qsTr("Hidden files")
+        }
+        Switch {
+            objectName: "menuFollow"
+            tool: followTool
+            applies: !filesRoot.containerMode
+            text: qsTr("Follow terminal folder")
+        }
+        Switch {
+            objectName: "menuTwoPane"
+            tool: twoPaneTool
+            applies: !filesRoot.localMode
+            text: qsTr("Local folder beside")
+        }
+        QQC2.MenuItem {
+            objectName: "menuAsUser"
+            visible: toolbarFlow.activeTools.includes(asUserTool)
+            checkable: true
+            checked: asUserTool.checked
+            icon.name: asUserTool.icon.name
+            text: qsTr("Browse as another user")
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.text: asUserTool.tip
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            onTriggered: {
+                asUserTool.clicked();
+                checked = Qt.binding(() => asUserTool.checked);
+            }
         }
     }
 

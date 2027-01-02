@@ -8,6 +8,17 @@
 # $$ is the `sh` the login shell starts under: the Files panel walks the processes below it to see
 # who runs the terminal after `sudo su` (`remote::terminal_user`). A private OSC, ignored on screen.
 [ -t 1 ] && printf '\033]1337;TermigatorPid=%s\007' "$$"
+# The system's own name, for the host's icon (`text::distro::os_release_distro`). In a subshell: the
+# file is a list of assignments. Proxmox VE and Raspberry Pi OS call themselves debian there.
+[ -t 1 ] && (
+  ID='' ID_LIKE=''
+  for ern_f in /etc/os-release /usr/lib/os-release; do
+    [ -r "$ern_f" ] && . "$ern_f" && break
+  done
+  [ -d /etc/pve ] && ID=proxmox
+  [ -e /etc/rpi-issue ] && ID=raspbian
+  [ -n "$ID" ] && printf '\033]1337;TermigatorOs=%s\007' "$ID $ID_LIKE"
+) 2>/dev/null
 if [ -z "${ERN_NO_MOTD:-}" ] && [ -t 1 ] && [ ! -e "${HOME:-/}/.hushlogin" ]; then
   ern_prev=""
   for ern_f in /run/motd.dynamic /etc/motd; do
@@ -72,11 +83,13 @@ if [ -n "$ern_sh" ] && [ -x "$ern_sh" ]; then
       ;;
     sh|dash|ash|ksh|mksh)
       # Their prompt is re-expanded each time: ENV (read after the profile) prefixes PS1 with the report.
+      # It goes to the terminal, not into the prompt: the shell would count it as visible text and wrap
+      # lines that much too early.
       ERN_ENVF=$(mktemp "${TMPDIR:-/tmp}/termigator.XXXXXX" 2>/dev/null)
       if [ -n "$ERN_ENVF" ]; then
         {
           printf '%s\n' '[ -n "$ERN_ENV" ] && [ -r "$ERN_ENV" ] && . "$ERN_ENV"'
-          printf '%s\n' 'PS1='"'"'$(printf "\033]7;file://%s%s\007" "$(hostname)" "$PWD")'"'"'"$PS1"'
+          printf '%s\n' 'PS1='"'"'$({ printf "\033]7;file://%s%s\007" "$(hostname)" "$PWD" >/dev/tty; } 2>/dev/null)'"'"'"$PS1"'
           printf '%s\n' 'rm -f "$ERN_ENVF"; unset ERN_ENVF ERN_ENV'
         } > "$ERN_ENVF"
         ERN_ENV="${ENV:-}"

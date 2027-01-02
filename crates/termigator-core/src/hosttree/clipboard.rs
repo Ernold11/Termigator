@@ -218,7 +218,7 @@ pub struct Pasted {
 }
 
 /// `base`, else `base (copy)`, `base (copy 2)`, … — the first that `taken` does not refuse.
-fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(super) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_owned();
     }
@@ -253,7 +253,7 @@ fn parent_of(path: &str) -> &str {
 }
 
 /// Labels shown in folder `group` (either list).
-fn labels_in(cfg: &Value, group: &str) -> Vec<String> {
+pub(super) fn labels_in(cfg: &Value, group: &str) -> Vec<String> {
     ["connections", "favorites"]
         .iter()
         .flat_map(|k| list(cfg, k))
@@ -276,6 +276,8 @@ pub fn paste(
     let dest = normalize_group_path(dest);
     let groups = all_group_names(cfg);
     let mut entries = Vec::new();
+    // Where the cut folders checked so far will land: two of one name must not merge.
+    let mut landing = Vec::new();
     for item in &clip.items {
         match item {
             ClipItem::Folder(f) => {
@@ -288,13 +290,17 @@ pub fn paste(
                     ));
                 }
                 let target = join(&dest, leaf(f));
-                if clip.cut && target != *f && groups.contains(&target) {
+                if clip.cut
+                    && target != *f
+                    && (groups.contains(&target) || landing.contains(&target))
+                {
                     return Err(format!(
                         "A folder “{}” already exists in {}.",
                         leaf(f),
                         place(&dest)
                     ));
                 }
+                landing.push(target);
             }
             ClipItem::Entry { value, .. } if clip.cut => match locate(cfg, item) {
                 Some(e) => entries.push(e),

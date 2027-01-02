@@ -6,14 +6,14 @@ import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import Termigator
 
-// "Test connection" from an editor: DNS, ping, TCP
-// port and server greeting of the entry as it stands in the form, probed off the GUI thread. No
+// "Test connection" from the host list, a tab or an editor: DNS, ping, TCP
+// port and server greeting of the entry (in an editor: as it stands in the form), probed off the GUI thread. No
 // login is attempted. Start it with open(); the answer comes back through backend.testFinished.
 Window {
     id: dlg
 
     required property var backend
-    // The entry as JSON (EditorBackend.build) and the name shown in the title.
+    // The entry as JSON and the name shown in the title.
     required property string conn
     required property string heading
     property string token: ""
@@ -142,6 +142,7 @@ Window {
                     Layout.fillWidth: true
 
                     Kirigami.Icon {
+                        objectName: "stepMark"
                         source: dlg.mark(step.modelData.ok)
                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                         Layout.preferredHeight: Kirigami.Units.iconSizes.small

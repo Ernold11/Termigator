@@ -429,6 +429,58 @@ fn a_source_that_changes_meanwhile_is_kept() {
     );
 }
 
+#[test]
+fn a_file_that_shrinks_while_copied_is_not_published() {
+    let d = Dir::new("shrinks");
+    let path = d.at("src/big");
+    fs::write(&path, vec![b'x'; 9 * 1024 * 1024]).expect("big");
+    let mut cut = false;
+    for operation in [Operation::Copy, Operation::Move] {
+        let result = go_far(
+            &d.job(operation, &["src/big"]),
+            &|| false,
+            &mut |done, _| {
+                if done > 0 && !cut {
+                    cut = true;
+                    File::options()
+                        .write(true)
+                        .open(&path)
+                        .and_then(|f| f.set_len(5 * 1024 * 1024))
+                        .expect("cut");
+                }
+            },
+        );
+        assert!(message(result).contains("became shorter"));
+        assert_eq!(fs::read_dir(d.at("dst")).expect("dst").count(), 0);
+        assert!(path.exists());
+        fs::write(&path, vec![b'x'; 9 * 1024 * 1024]).expect("big");
+        cut = false;
+    }
+}
+
+#[test]
+fn the_queue_job_says_how_it_ended() {
+    let d = Dir::new("queue");
+    let run = |job: &Job, cancelled: bool| transfer(job, &|| cancelled, &mut |_| {});
+    let job = d.job(Operation::Copy, &["src/a.txt"]);
+    assert_eq!(run(&job, true), Err("cancelled".to_owned()));
+    assert!(!d.at("dst/a.txt").exists());
+    assert_eq!(run(&job, false), Ok(()));
+    let text = run(&d.job(Operation::Copy, &["src/gone"]), false).expect_err("no source");
+    assert!(text.contains("gone"), "{text}");
+}
+
+/// Skipped and renamed names: the question is about the name the file gets.
+#[test]
+fn clashes_are_asked_about_the_new_name() {
+    let d = Dir::new("clash-rename");
+    d.write("dst/new", "old");
+    let mut job = d.job(Operation::Copy, &["src/a.txt"]);
+    assert!(clashes(&job).is_empty());
+    job.rename = Some("new".into());
+    assert_eq!(clashes(&job), ["new"]);
+}
+
 #[cfg(unix)]
 mod unix {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -437,6 +489,30 @@ mod unix {
 
     fn mode(p: &Path) -> u32 {
         p.symlink_metadata().expect("meta").permissions().mode() & 0o7777
+    }
+
+    /// The copy is complete but the original cannot go: it stays, and the job says so.
+    #[test]
+    fn a_move_from_a_read_only_folder_keeps_the_original_and_says_so() {
+        let d = Dir::new("read-only");
+        let folder = d.at("src/d/deep");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).expect("chmod");
+        // Root writes anywhere.
+        if File::create(folder.join("probe")).is_ok() {
+            return;
+        }
+        let text = transfer_far(&d.job(Operation::Move, &["src/d/deep/x"]));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(text.contains("copied, but not deleted"), "{text}");
+        assert_eq!(d.read("dst/x"), "x");
+        assert_eq!(d.read("src/d/deep/x"), "x");
+    }
+
+    fn transfer_far(job: &Job) -> String {
+        go_far(job, &|| false, &mut |_, _| {})
+            .expect("move")
+            .notes
+            .join("\n")
     }
 
     #[test]

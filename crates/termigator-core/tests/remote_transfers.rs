@@ -48,6 +48,20 @@ fn parse_matches_golden() {
 }
 
 #[test]
+fn split_keeps_only_the_newest_complete_characters_of_a_long_tail() {
+    let (_, mut tail) = split_updates("", &"€".repeat(3000));
+    for _ in 0..4 {
+        let (lines, rest) = split_updates(&tail, "😀");
+        assert!(lines.is_empty());
+        tail = rest;
+    }
+    assert!(tail.len() <= 4096, "unbounded tail: {} bytes", tail.len());
+    assert!(tail.len() > 4092 && tail.ends_with("😀😀😀😀"));
+    let (lines, rest) = split_updates(&tail, "\rnext\n");
+    assert_eq!(lines, [tail, "next".to_owned()]);
+    assert!(rest.is_empty());
+}
+#[test]
 fn split_matches_golden() {
     let cases = common::golden("transfers_split");
     assert!(cases.len() >= 40);
@@ -501,7 +515,11 @@ fn interrupted_resumed_and_retried() {
     let again = resumed(&old);
     assert!(!again.upload, "a resume is a download again");
     assert_eq!(again.label, b"x (resume)".to_vec());
-    assert!(again.argv.is_empty(), "the worker builds the sftp command");
+    assert_eq!(
+        retried(&again).argv,
+        old.argv,
+        "Retry runs the original command"
+    );
     assert_eq!(again.env, old.env, "the same environment");
     assert_eq!(again.local, old.local);
     assert_eq!(again.remote, old.remote);
@@ -599,6 +617,21 @@ fn only_a_download_to_a_new_place_is_resumable() {
     }
     let new = start(dir.clone(), b"/r/new.bin");
     assert!(resumable(&new));
+    assert_eq!(resumed(&new).local, dir.join("new.bin"));
+    let unix = termigator_core::config::doc::Value::Null;
+    let windows = termigator_core::remote::listing::marked_windows(&unix);
+    for (conn, recursive) in [(&unix, true), (&windows, false)] {
+        let mut disabled = new.clone();
+        disabled.limit_scp_resume(conn, recursive);
+        assert!(
+            !resumable(&disabled),
+            "Folders and Windows downloads only offer Retry"
+        );
+        let mut queue = TransferQueue::default();
+        let id = queue.add(retried(&disabled));
+        let running = queue.take_to_start(id).expect("retry starts");
+        assert!(!resumable(&running));
+    }
     std::fs::write(dir.join("new.bin"), "part").expect("part");
     let mut q = TransferQueue::default();
     let id = q.add(resumed(&new));
@@ -608,7 +641,57 @@ fn only_a_download_to_a_new_place_is_resumable() {
         resumable(q.interrupted(id).expect("cancelled")),
         "again after a second interruption"
     );
+    let failed = || Event::Failed {
+        message: "x".into(),
+    };
+    let run = |job: TransferJob, events: &[Event]| {
+        let mut q = TransferQueue::default();
+        let id = q.add(job);
+        q.take_to_start(id).expect("queued");
+        for ev in events {
+            q.apply(id, ev);
+        }
+        q.interrupted(id).expect("failed").clone()
+    };
+    assert!(
+        resumable(&run(resumed(&new), &[Event::PartKept, failed()])),
+        "the connection was lost again"
+    );
+    let refused = run(resumed(&new), &[failed()]);
+    assert!(!resumable(&refused), "the part does not fit: only Retry");
+    assert!(
+        resumable(&run(retried(&refused), &[failed()])),
+        "the download that started over can be resumed"
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two saves of one file from an editor are both wanted, but never at the same time: the older one
+/// could end last and leave its text on the server. Other jobs do not wait for them.
+#[test]
+fn saves_of_one_file_go_one_after_another() {
+    let conn = termigator_core::config::doc::load("{host: h, user: u}").expect("yaml");
+    let to = |path: &[u8]| {
+        let mut j = job();
+        j.writes = vec![host_target(&conn, path)];
+        j
+    };
+    let mut q = TransferQueue::new(2);
+    let older = q.add(to(b"/d/x"));
+    let newer = q.add(to(b"/d/x"));
+    let newest = q.add(to(b"/d/x"));
+    let other = q.add(to(b"/d/y"));
+    assert_eq!(q.startable(), [older, other]);
+    q.take_to_start(older).expect("queued");
+    assert_eq!(q.startable(), [other], "the first save still runs");
+    q.take_to_start(other).expect("queued");
+    q.apply(other, &Event::Done);
+    assert!(q.startable().is_empty());
+    q.apply(older, &Event::Done);
+    assert_eq!(q.startable(), [newer]);
+    q.take_to_start(newer).expect("queued");
+    q.apply(newer, &Event::Done);
+    assert_eq!(q.startable(), [newest]);
 }
 
 /// Two unfinished transfers never write to one place: the second is refused before it starts,
@@ -673,6 +756,80 @@ fn counts_and_the_close_question() {
     );
 }
 
+#[test]
+fn same_host_jobs_keep_the_operation_and_reserve_every_target_until_exit() {
+    use termigator_core::config::doc::{self, Value};
+    use termigator_core::proto::ssh::Env;
+    use termigator_core::remote::listing::RemoteOps;
+    use termigator_core::remote::transfers::{HostOperation, TAKEN_TEXT};
+    let conn = doc::load("{host: box, user: test}").expect("connection");
+    let ops = RemoteOps {
+        conn: &conn,
+        launch: &Value::Null,
+        env: &Env::system(),
+    };
+    let make = |op, sources: &[&[u8]], target: &[u8]| {
+        TransferJob::on_host(
+            &ops,
+            op,
+            sources.iter().map(|s| s.to_vec()).collect(),
+            target.to_vec(),
+            Vec::new(),
+        )
+        .expect("job")
+    };
+    let mut q = TransferQueue::new(1);
+    let id = q.add(make(
+        HostOperation::Move,
+        &[b"/src/a", b"/src/b"],
+        b"/target/",
+    ));
+    let running = q.take_to_start(id).expect("start");
+    assert!(!resumable(&running));
+    let json: J = serde_json::from_str(&job_json(&running, "", "right")).expect("json");
+    assert_eq!(json["onHost"], "move");
+    assert_eq!(json["onHostKey"], "test@box:22");
+    assert_eq!(json["label"], "→ 2 items");
+    assert_eq!(json["tooltip"], "/src  →  /target/");
+    assert_eq!(json["owner"], "right");
+    assert_eq!(json["resumable"], false);
+    assert_eq!(json["stateText"], "running");
+
+    let different = q.add(make(HostOperation::Copy, &[b"/src/x"], b"/target"));
+    assert!(!q.refuse_taken(different));
+    assert!(q.startable().is_empty());
+    assert_eq!(q.cancel(&[id], |_| false), [(id, CancelStep::Stop)]);
+    let copy_as = make(HostOperation::CopyAs, &[b"/src/x"], b"/target/b");
+    let duplicate = q.add(copy_as);
+    assert!(q.refuse_taken(duplicate));
+    assert_eq!(q.get(duplicate).expect("failed").error, TAKEN_TEXT);
+    assert!(q.startable().is_empty());
+    assert_eq!(
+        q.apply(
+            id,
+            &Event::Note {
+                message: "The host may still be finishing.".to_owned()
+            }
+        ),
+        Applied::Updated
+    );
+    q.apply(id, &Event::Cancelled);
+    assert_eq!(q.startable(), [different]);
+
+    for (old, operation, label) in [
+        (id, HostOperation::Move, "move"),
+        (different, HostOperation::Copy, "copy"),
+        (duplicate, HostOperation::CopyAs, "copy"),
+    ] {
+        let old = q.get(old).expect("old job");
+        let again = retried(old);
+        assert_eq!(again.writes, old.writes);
+        assert_eq!(again.on_host.as_ref().expect("again").operation, operation);
+        let json: J = serde_json::from_str(&job_json(&again, "", "")).expect("json");
+        assert_eq!(json["onHost"], label);
+    }
+}
+
 /// A job on this computer runs through the same queue: progress, the end, Retry.
 #[test]
 fn a_job_on_this_computer_goes_through_the_queue() {
@@ -720,4 +877,19 @@ fn a_job_on_this_computer_goes_through_the_queue() {
     let again = retried(q.get(id).expect("job")).on_computer.expect("local");
     assert_eq!(again.sources, [dir.join("b.txt")]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Retry checks the links on the host again.
+#[test]
+fn a_retried_upload_keeps_its_link_check() {
+    let mut upload = job();
+    upload.links = Some(vec![b"list".to_vec()]);
+    assert_eq!(retried(&upload).links, upload.links);
+    let mut relayed = job();
+    relayed.relay = Some(Box::new(RelayPlan {
+        upload: upload.clone(),
+        dir: "/tmp/x".into(),
+    }));
+    let again = retried(&relayed).relay.expect("still a relay");
+    assert_eq!(again.upload.links, upload.links);
 }

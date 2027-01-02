@@ -197,6 +197,43 @@ fn empty_master_and_corrupt_params() {
     assert!(!is_configured(&Value::Null));
 }
 
+/// A damaged `vault` section is an error that names the problem, never another key.
+#[test]
+fn damaged_kdf_parameters_are_refused_by_name() {
+    let params = |yaml: &str| termigator_core::config::doc::load(yaml).expect("yaml");
+    let salt = "salt: c2FsdHNhbHRzYWx0c2FsdA==";
+    // Numbers written as text or as floats are the same numbers.
+    let want = derive_key("m", &params(&format!("{{{salt}, n: 16, r: 1, p: 1}}"))).expect("key");
+    let same = params(&format!("{{{salt}, n: '16', r: 1.0, p: ' 1 '}}"));
+    assert_eq!(derive_key("m", &same).expect("key"), want);
+    for (yaml, why) in [
+        ("{n: 16}".to_owned(), "'salt'"),
+        ("{salt: 5}".to_owned(), "salt is not text"),
+        ("{salt: '!!!'}".to_owned(), "Invalid"),
+        (
+            format!("{{{salt}, n: sixteen}}"),
+            "invalid literal for int()",
+        ),
+        (
+            format!("{{{salt}, n: [16]}}"),
+            "must be a string or a number",
+        ),
+        (format!("{{{salt}, n: 15}}"), "power of 2"),
+        (format!("{{{salt}, n: 8388608}}"), "power of 2"),
+        (format!("{{{salt}, n: 16, r: 0}}"), "invalid r"),
+        (format!("{{{salt}, n: 16, p: -1}}"), "invalid p"),
+    ] {
+        let message = derive_key("m", &params(&yaml))
+            .expect_err(&yaml)
+            .to_string();
+        assert!(
+            message.starts_with("Corrupt vault parameters in config.yaml: ")
+                && message.contains(why),
+            "{yaml}: {message}"
+        );
+    }
+}
+
 #[test]
 fn seal_all_and_idempotent() {
     let k = small_key("m");
@@ -388,4 +425,36 @@ fn legacy_v1_tokens_still_open_and_migrate() {
         Ok(0)
     );
     assert_eq!(pw(&conn), Some(migrated.as_str()));
+}
+
+/// YAML may hand a password over as a number or a boolean: sealing must keep its spelling, and
+/// one value that is no password stops the whole operation before anything changes.
+#[test]
+fn passwords_written_as_scalars_survive_sealing() {
+    let k = small_key("m");
+    let entry = |password: Value| {
+        Value::Map(vec![
+            (Value::Str("host".into()), Value::Str("h".into())),
+            (Value::Str("password".into()), password),
+        ])
+    };
+    let mut cs = vec![
+        entry(Value::Bool(true)),
+        entry(Value::Float(1.5)),
+        entry(Value::Float(f64::NAN)),
+        entry(Value::Timestamp("2026-01-02".into())),
+    ];
+    assert_eq!(seal_connections(&mut cs, &k).expect("seal"), 4);
+    assert_eq!(unseal_connections(&mut cs, &k).expect("unseal"), 4);
+    let got: Vec<_> = cs.iter().filter_map(pw).collect();
+    assert_eq!(got, ["True", "1.5", "nan", "2026-01-02"]);
+
+    let mut cs = vec![
+        entry(Value::Str("keep".into())),
+        entry(Value::Seq(vec![Value::Str("x".into())])),
+    ];
+    let before = cs.clone();
+    let error = seal_connections(&mut cs, &k).expect_err("a list is no password");
+    assert_eq!(error.to_string(), "Unsupported password value.");
+    assert_eq!(format!("{cs:?}"), format!("{before:?}"));
 }

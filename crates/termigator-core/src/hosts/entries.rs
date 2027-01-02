@@ -208,11 +208,15 @@ fn vnc_command(c: &Value, lo: &Value, resolve: bool) -> Result<String, String> {
 }
 
 /// The FreeRDP line with trust on first use for a piped password, in the installed client's syntax
-/// (`proto::rdp::with_cert_tofu`).
+/// (`proto::rdp::with_cert_tofu`), and without MIT's sample realm (`proto::rdp::without_sample_realm`).
 fn rdp_command(c: &Value, lo: &Value, env: &Env) -> Result<String, String> {
     let cmd = rdp::build_rdp_command(c, lo, env)?;
     let major = rdp::freerdp_major(&rdp::resolve_rdp_client(lo, env));
-    Ok(rdp::with_cert_tofu(&cmd, major))
+    let realm = rdp::system_default_realm();
+    Ok(rdp::without_sample_realm(
+        &rdp::with_cert_tofu(&cmd, major),
+        realm.as_deref(),
+    ))
 }
 
 /// RDP / VNC through an SSH entry.
@@ -284,7 +288,7 @@ pub(super) fn bulk_apply(
 }
 
 /// "Add to Hosts…" for a tab's connection: `kind` (the editor), `entry` (the connection without
-/// secrets), and the saved connection it duplicates (by label or by target) as `existing` (its
+/// secrets), and the saved connection with the same target and route as `existing` (its
 /// index, else -1), `existingLabel`, `merged` (that entry with the tab's values layered on) and
 /// `mergedKind` (its editor).
 pub fn tab_save_plan(cfg: &Value, tab: &Value) -> serde_json::Value {
@@ -457,29 +461,4 @@ pub fn probe_timeout(cfg: &Value) -> Duration {
     };
     secs.and_then(|s| Duration::try_from_secs_f64(s).ok())
         .unwrap_or(DEFAULT_TIMEOUT)
-}
-
-/// The Test connection dialog's data.
-pub fn report_json(r: &ProbeReport) -> String {
-    let steps: Vec<_> = r
-        .steps
-        .iter()
-        .map(|s| {
-            // The dialog draws `ok` as a theme icon: ✔ ✘ ⚠ glyphs depend on the font.
-            json!({
-                "check": s.name,
-                "ok": s.ok,
-                "detail": s.detail,
-                "time": s.ms.map(|ms| format!("{ms:.0} ms")).unwrap_or_default(),
-            })
-        })
-        .collect();
-    json!({
-        "ok": r.ok,
-        "warn": r.doubtful(),
-        "headline": r.summary,
-        "note": r.via_note,
-        "steps": steps,
-    })
-    .to_string()
 }

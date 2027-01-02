@@ -287,6 +287,10 @@ fn spec_alternatives_are_present() {
     );
     assert_eq!(keys("view.split_left"), Some(vec![]));
     assert_eq!(keys("view.split_up"), Some(vec![]));
+    assert_eq!(keys("view.focus_pane_left"), Some(vec!["Alt+Shift+Left"]));
+    assert_eq!(keys("view.focus_pane_right"), Some(vec!["Alt+Shift+Right"]));
+    assert_eq!(keys("view.focus_pane_up"), Some(vec!["Alt+Shift+Up"]));
+    assert_eq!(keys("view.focus_pane_down"), Some(vec!["Alt+Shift+Down"]));
     assert_eq!(keys("view.move_tab_left"), Some(vec!["Ctrl+Shift+Left"]));
     assert_eq!(keys("view.move_tab_right"), Some(vec!["Ctrl+Shift+Right"]));
     assert_eq!(keys("view.move_tab_up"), Some(vec!["Ctrl+Shift+Up"]));
@@ -483,6 +487,24 @@ fn mouse_gestures_are_normalised_like_the_input_filter() {
 }
 
 #[test]
+fn pane_focus_defaults_yield_to_existing_main_window_bindings() {
+    for key in ["Alt+Shift+Left", "Shift+Alt+Left"] {
+        let config = cfg(&format!(
+            "shortcuts:\n  view.next_tab: {key}\n  detached.attach: Alt+Shift+Right\n  edit.copy: Shift+Alt+Up\n"
+        ));
+        let b = bindings(&config);
+        let shortcuts = termigator_core::window::shortcuts_json_value(&b);
+        let keys = &shortcuts["keys"];
+        assert_eq!(keys["view.next_tab"], json!([key]));
+        assert_eq!(keys["view.focus_pane_left"], json!([]));
+        assert_eq!(keys["view.focus_pane_up"], json!([]));
+        assert_eq!(keys["view.focus_pane_right"], json!(["Alt+Shift+Right"]));
+        assert_eq!(keys["view.focus_pane_down"], json!(["Alt+Shift+Down"]));
+        assert!(binding_conflicts(&b).is_empty());
+    }
+}
+
+#[test]
 fn user_bindings_conflict_like_the_table() {
     assert_eq!(binding_conflicts(&Bindings::new()), vec![]);
     let mut b = Bindings::new();
@@ -504,4 +526,13 @@ fn user_bindings_conflict_like_the_table() {
             ("view.prev_tab", "files.refresh"),
         ]
     );
+}
+
+#[test]
+fn a_doubled_ampersand_is_text_and_ctrl_space_is_the_terminals() {
+    assert_eq!(strip_mnemonics("Save && &close"), "Save & close");
+    for k in ["Ctrl+Space", "Ctrl+@", "Ctrl+_"] {
+        assert!(terminal_claims(k), "{k}");
+    }
+    assert!(!terminal_claims("Ctrl+Alt+Space"));
 }

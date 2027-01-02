@@ -2,7 +2,8 @@
 //! user-supplied switch command opened (`sudo su - func`), for accounts nobody logs in to.
 //!
 //! SFTP and the panel's own ssh commands cannot change user after login, and sudo's credential
-//! cache is per terminal. So one `ssh -tt <host> '<switch command>'` stays open: sudo may ask for
+//! cache is per terminal. So one `ssh -tt <host> '<switch command>'` stays open. A line sent just
+//! before the command says the login is over ([`announced`]); only then may sudo ask for
 //! a password ([`Step::Password`]; the text is the server's own prompt, nothing else is sent while
 //! it is open), then the new user's shell becomes a non-interactive `sh` with echo off (no prompt,
 //! no line editor, no `ENV` file). Each request is a script (and optional stdin) sent in base64
@@ -44,17 +45,32 @@ use crate::{
 pub const FIELD: &str = "files_switch_command";
 /// Silence that ends a burst of output (motd, prompt) before it is judged.
 const QUIET: Duration = Duration::from_millis(1200);
-/// How long the first output may take before the shell is taken as silent.
-const FIRST_OUTPUT: Duration = Duration::from_secs(8);
+/// How long the login may take; nothing is typed before it is over.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the switch command may take to say something before the shell is taken as silent: a
+/// wrong guess costs a password attempt, a silent shell only the wait.
+const FIRST_OUTPUT: Duration = Duration::from_secs(30);
 /// How long sudo may take to answer a password (`pam_faildelay` and slow PAM stacks).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 /// A request with no output for this long has hung: the shell is given up.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// The reply when a request did not arrive whole. No `'` in it: the shell quotes it.
+const NO_SPACE: &str = "Not done: there may be no space in the temporary folder on the server.";
 /// Base64 characters per line: canonical mode cuts lines at 4096 bytes.
 const LINE: usize = 3000;
 /// Largest stdin / stdout of one request (whole files go through memory).
 pub const MAX_DATA: usize = 512 << 20;
+
+/// What [`announced`] makes the server say once the login is over.
+const STARTED: &str = "TG-STARTED";
+
+/// `switch` as the server runs it: a line that says the login is over, then the command. Until
+/// that line nothing is typed, as it would be taken for the answer to a question still to come.
+/// The quotes keep the word itself out of the command line, which `ssh -v` prints.
+pub fn announced(switch: &[u8]) -> Vec<u8> {
+    [b"echo TG-''STARTED; ", switch].concat()
+}
 
 /// Where starting the shell stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,13 +203,45 @@ impl Shell {
         })
     }
 
-    /// After [`Shell::spawn`]: waits for the switch command's first words and either reports a
-    /// question or, when the new shell is there (or silent), sets it up.
+    /// After [`Shell::spawn`]: waits for the login to be over ([`announced`]), then for the switch
+    /// command's first words, and either reports a question or, when the new shell is there (or
+    /// silent), sets it up.
     pub fn settle(&self) -> Step {
+        if let Err(text) = self.logged_in() {
+            return Step::Failed(text);
+        }
         match self.quiet_after(0, FIRST_OUTPUT) {
             Err(text) => Step::Failed(text),
             Ok(None) => self.setup(), // nothing said: a silent shell
             Ok(Some(text)) => prompt_in(&text).map_or_else(|| self.setup(), Step::Password),
+        }
+    }
+
+    /// Waits for the line of [`announced`] and drops everything up to it (a banner, ssh's warnings).
+    fn logged_in(&self) -> Result<(), String> {
+        let deadline = Instant::now() + LOGIN_TIMEOUT;
+        let mut b = lock(&self.io.buf);
+        loop {
+            if let Some(i) = find(&b.data, STARTED.as_bytes()) {
+                b.data.drain(..i + STARTED.len());
+                return Ok(());
+            }
+            if b.ended == 2 {
+                return Err(ended_text(&b.data));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(format!(
+                    "The login did not finish. Last output: {}",
+                    last_lines(&plain(&b.data), 2)
+                ));
+            }
+            b = self
+                .io
+                .cv
+                .wait_timeout(b, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -264,8 +312,12 @@ impl Shell {
              find \"$D\" -maxdepth 1 -name 'termigator-files.*' -user \"$(id -u)\" -mmin +60 -empty -exec rmdir {{}} + 2>/dev/null; \
              find \"$D\" -maxdepth 1 -name 'termigator-files.*' -user \"$(id -u)\" -mmin +1440 -exec rm -rf {{}} + 2>/dev/null; \
              T=$(mktemp -d \"$D/termigator-files.XXXXXX\") || exit 1; trap 'rm -rf \"$T\"' EXIT; trap 'exit 1' HUP TERM INT\n\
-             __tg() {{ if [ -f \"$T/i\" ]; then base64 -d <\"$T/i\" >\"$T/d\"; else : >\"$T/d\"; fi; \
-             base64 -d <\"$T/s\" >\"$T/c\"; (cd 2>/dev/null; sh \"$T/c\") <\"$T/d\" >\"$T/o\" 2>\"$T/e\"; r=$?; \
+             __tg() {{ if [ -f \"$T/i\" ]; then base64 -d <\"$T/i\" >\"$T/d\"; else true >\"$T/d\"; fi && \
+             base64 -d <\"$T/s\" >\"$T/c\" && [ -z \"$F\" ] && [ \"$(wc -c <\"$T/c\")\" -eq \"$2\" ] && \
+             [ \"$(wc -c <\"$T/d\")\" -eq \"$3\" ] || {{ rm -f \"$T/s\" \"$T/i\" \"$T/d\" \"$T/c\"; \
+             printf '%s_%s_O\\n%s_%s_E\\n' \"$K\" \"$1\" \"$K\" \"$1\"; \
+             printf %s '{NO_SPACE}' | base64; printf '%s_%s_R_1\\n' \"$K\" \"$1\"; return; }}; \
+             (cd 2>/dev/null; sh \"$T/c\") <\"$T/d\" >\"$T/o\" 2>\"$T/e\"; r=$?; \
              rm -f \"$T/s\" \"$T/i\" \"$T/d\" \"$T/c\"; printf '%s_%s_O\\n' \"$K\" \"$1\"; base64 <\"$T/o\"; \
              printf '%s_%s_E\\n' \"$K\" \"$1\"; base64 <\"$T/e\"; rm -f \"$T/o\" \"$T/e\"; \
              printf '%s_%s_R_%s\\n' \"$K\" \"$1\" \"$r\"; }}\n\
@@ -352,7 +404,8 @@ impl Shell {
         }
         let n = self.next.fetch_add(1, Ordering::SeqCst);
         // Recreated if another session's cleanup took it while this one sat idle.
-        let mut out = b"mkdir -p \"$T\"; rm -f \"$T/s\" \"$T/i\"\n".to_vec();
+        // F: an append failed. The sizes sent with `__tg` catch a short write that did not say so.
+        let mut out = b"F=; mkdir -p \"$T\"; rm -f \"$T/s\" \"$T/i\"\n".to_vec();
         push_lines(&mut out, "s", script);
         self.write(&out)?;
         if let Some(data) = stdin {
@@ -365,13 +418,14 @@ impl Shell {
                 }
                 let mut line = b"printf %s '".to_vec();
                 line.extend_from_slice(chunk);
-                line.extend_from_slice(b"' >>\"$T/i\"\n");
+                line.extend_from_slice(b"' >>\"$T/i\" || F=1\n");
                 self.write(&line)?;
                 sent += (chunk.len() as u64) * 3 / 4;
                 progress(sent.min(data.len() as u64));
             }
         }
-        self.write(format!("__tg {n}\n").as_bytes())?;
+        let sizes = (script.len(), stdin.map_or(0, <[u8]>::len));
+        self.write(format!("__tg {n} {} {}\n", sizes.0, sizes.1).as_bytes())?;
         // An upload's progress is its stdin; a download's is the stdout coming back.
         let mut quiet = |_| {};
         self.wait_reply(
@@ -679,9 +733,10 @@ fn pump<R: Read + Send + 'static>(
 
 /// Terminal output → plain text, across chunks: CSI, OSC and other escape sequences are
 /// dropped, a cursor move to a position (`H`, `f`) becomes a line end (ConPTY draws line breaks
-/// that way at times), and cursor position queries (`ESC[6n`) are counted for an answer.
+/// that way at times), a move to the right (`C`) becomes spaces (it skips blanks that way), and
+/// cursor position queries (`ESC[6n`) are counted for an answer.
 #[derive(Default)]
-struct Vt {
+pub(crate) struct Vt {
     state: VtState,
     csi: Vec<u8>,
 }
@@ -697,7 +752,7 @@ enum VtState {
 }
 
 impl Vt {
-    fn feed(&mut self, data: &[u8]) -> (Vec<u8>, usize) {
+    pub(crate) fn feed(&mut self, data: &[u8]) -> (Vec<u8>, usize) {
         let mut out = Vec::with_capacity(data.len());
         let mut queries = 0;
         for &c in data {
@@ -717,6 +772,10 @@ impl Vt {
                     match (c, self.csi.as_slice()) {
                         (b'n', b"6") => queries += 1,
                         (b'H' | b'f', _) => out.push(b'\n'),
+                        (b'C', n) => {
+                            let n = std::str::from_utf8(n).ok().and_then(|n| n.parse().ok());
+                            out.resize(out.len() + n.unwrap_or(1usize).clamp(1, 1000), b' ');
+                        }
                         _ => {}
                     }
                     VtState::Text
@@ -740,7 +799,7 @@ fn push_lines(out: &mut Vec<u8>, file: &str, data: &[u8]) {
     for chunk in encoded.as_bytes().chunks(LINE) {
         out.extend_from_slice(b"printf %s '");
         out.extend_from_slice(chunk);
-        out.extend_from_slice(format!("' >>\"$T/{file}\"\n").as_bytes());
+        out.extend_from_slice(format!("' >>\"$T/{file}\" || F=1\n").as_bytes());
     }
 }
 
@@ -933,6 +992,9 @@ fn script_prefix_stripped(text: &str) -> &str {
 
 /// The switch command of `conn`, when the experimental mode is set for it.
 pub fn switch_command(conn: &Value) -> Option<String> {
+    if conn.get(super::containers::CONTAINER_KEY).is_some() {
+        return None;
+    }
     conn.get(FIELD)
         .map(value_str)
         .map(|s| s.trim().to_owned())
@@ -1114,6 +1176,27 @@ mod tests {
         assert_eq!((qa, qb, qc), (0, 0, 1));
         let text = [a, b, c].concat();
         assert_eq!(text, b"[sudo] password:\nTG_1_O\r\nok");
+    }
+
+    /// The scp meter as a console host that repaints the line may draw it.
+    #[test]
+    fn vt_leaves_a_meter_that_parses() {
+        use crate::remote::transfers::{parse_progress, split_updates};
+        let raw = b"\x1b[?25l\rfile2\x1b[9X\x1b[9C13% 4096KB   3.7MB/s   00:07 ETA\x1b[?25h\
+                    \x1b[?25l\x1b[2;1Hfile2\x1b[9C 28% 8672KB   3.7MB/s   00:05 ETA\x1b[K\x1b[?25h\r";
+        let parse = |text: &[u8]| {
+            let (lines, _) = split_updates("", &String::from_utf8_lossy(text));
+            let meters = lines.iter().filter_map(|l| parse_progress(l));
+            meters.map(|p| p.percent).collect::<Vec<_>>()
+        };
+        assert_eq!(parse(raw), Vec::<u8>::new(), "the sequences hide the meter");
+        assert_eq!(parse(&Vt::default().feed(raw).0), [13, 28]);
+        // Seen on Windows: Git's scp under the console host of Windows Terminal 1.18.
+        let seen = b"f  0%    0     0.0KB/s   --:-- ETA\x1b[?25l\x1b[Hf 17% 3570KB   3.4MB/s   00:04 ETA\x1b[?25h\
+                     \x1b[?25l\x1b[Hf 32% 6630KB   3.3MB/s   00:04 ETA\x1b[?25h\
+                     \x1b[?25l\x1b[Hf100%   20MB   2.9MB/s   00:07    \r\n\x1b[?25h";
+        assert_eq!(parse(seen), [100], "0.12.2 showed only the end");
+        assert_eq!(parse(&Vt::default().feed(seen).0), [0, 17, 32, 100]);
     }
 
     #[test]

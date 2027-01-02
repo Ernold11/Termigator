@@ -317,6 +317,49 @@ fn the_inline_mode_matches_the_direct_sink() {
     );
 }
 
+#[test]
+fn recording_stop_flushes_output_and_resize_but_excludes_later_output() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, mut worker) in [
+        (
+            "threaded",
+            SinkWorker::spawn(SessionSink::new(), collector().0),
+        ),
+        (
+            "inline",
+            SinkWorker::spawn_inline(SessionSink::new(), collector().0),
+        ),
+    ] {
+        let path = dir.path().join(format!("{name}.cast"));
+        worker.output(b"before".to_vec(), Instant::now());
+        worker.start_recording(&path, SIZE, "test", &[]).unwrap();
+        assert_eq!(worker.recording_path().as_deref(), Some(path.as_path()));
+        worker.output(b"recorded".to_vec(), Instant::now());
+        worker.resized(Size {
+            cols: 120,
+            rows: 35,
+        });
+        worker.stop_recording();
+        assert_eq!(worker.recording_path(), None);
+        worker.output(b"after".to_vec(), Instant::now());
+        worker.close();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let events: Vec<serde_json::Value> = text
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2, "{name}: {text}");
+        assert_eq!(events[0][1], "o");
+        assert_eq!(events[0][2], "recorded");
+        assert_eq!(events[1][1], "r");
+        assert_eq!(events[1][2], "120x35");
+        assert!(worker.start_recording(&path, SIZE, "closed", &[]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
 /// The path getters answer "stopped" as soon as a stop is sent, not when the worker gets to it
 /// (a `logPath` right after Stop in the UI).
 #[test]

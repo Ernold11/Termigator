@@ -330,27 +330,47 @@ pub fn save(paths: &Paths, cfg: &Value, vault_configured: bool) -> Result<(), Co
             None => Ok(()),
         };
     };
+    let sp = &paths.session_path;
+    let Some(cfg_text) = cfg_text else {
+        return write_atomic(sp, &session_text).map_err(io_err(sp));
+    };
     // Both files change (vault operation): if the second write fails, the first is rolled
     // back, or the passwords would be sealed under a key whose salt was never saved.
     // shortcut: a kill between the two writes is not recovered; the `.bak` stays beside the file.
-    let sp = &paths.session_path;
-    let before = cfg_text.as_ref().and_then(|_| fs::read_to_string(sp).ok());
+    let before = read_original(sp).map_err(io_err(sp))?;
     let bak = sp.with_extension("yaml.bak");
     if let Some(b) = &before {
-        write_atomic(&bak, b).map_err(io_err(&bak))?;
+        write_atomic_bytes(&bak, b).map_err(io_err(&bak))?;
     }
     write_atomic(sp, &session_text).map_err(io_err(sp))?;
-    if let Some(t) = cfg_text {
-        if let Err(e) = write_atomic(cfg_path, &t) {
-            if let Some(b) = &before {
-                let _ = write_atomic(sp, b);
-            }
-            let _ = fs::remove_file(&bak);
-            return Err(io_err(cfg_path)(e));
-        }
+    let written = write_atomic(cfg_path, &cfg_text).map_err(io_err(cfg_path));
+    // A rollback that failed too leaves the `.bak` as the only good copy.
+    if written.is_ok() || put_back(sp, before.as_deref()).is_ok() {
         let _ = fs::remove_file(&bak);
     }
-    Ok(())
+    written
+}
+
+/// What `path` holds before it is overwritten, for [`put_back`]: `None` only when there is no
+/// file; one that cannot be read is an error.
+pub(crate) fn read_original(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Undoes a write: the old bytes again, or no file if there was none.
+pub(crate) fn put_back(path: &Path, original: Option<&[u8]>) -> io::Result<()> {
+    if read_original(path)?.as_deref() == original {
+        return Ok(());
+    }
+    match original {
+        Some(b) => write_atomic_bytes(path, b),
+        // The target: a symlink the write went through stays.
+        None => fs::remove_file(resolve_symlinks(path)?),
+    }
 }
 
 /// Once at start: an installed layout's config directory becomes 0700 and its YAML files
@@ -389,6 +409,10 @@ fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
 /// the old file's mode copied, rename, fsync of the directory. The temp file is removed
 /// on any error.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    write_atomic_bytes(path, text.as_bytes())
+}
+
+fn write_atomic_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     let target = resolve_symlinks(path)?;
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_owned(),
@@ -412,7 +436,7 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         }
     };
     let result = (|| {
-        file.write_all(text.as_bytes())?;
+        file.write_all(data)?;
         file.sync_all()?;
         match fs::metadata(&target) {
             Ok(md) => platform::copy_permissions(&file, &md)?,
@@ -532,6 +556,50 @@ mod tests {
         assert!(save(&paths, &cfg, false).is_err());
         assert_eq!(fs::read_to_string(&session).unwrap(), "- {host: old}\n");
         assert!(!dir.join("session.yaml.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)] // needs a symlink
+    #[test]
+    fn failed_second_write_removes_a_session_file_that_was_new() {
+        let dir = std::env::temp_dir().join(format!("termigator-save-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("blocker"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("blocker/x"), dir.join("config.yaml")).unwrap();
+        let paths = Paths {
+            repo_root: dir.clone(),
+            config_dir: dir.clone(),
+            config_path: dir.join("config.yaml"),
+            session_path: dir.join("session.yaml"),
+            config_example_path: dir.join("none1"),
+            session_example_path: dir.join("none2"),
+        };
+        let cfg = doc::load("connections: [{host: new}]\nvault: {n: 2}\n").unwrap();
+        assert!(save(&paths, &cfg, false).is_err());
+        assert!(!paths.session_path.exists(), "a new session.yaml stayed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Guard: an unreadable (not UTF-8) session.yaml stops the save before anything is written.
+    #[test]
+    fn unreadable_session_file_stops_the_save() {
+        let dir = std::env::temp_dir().join(format!("termigator-save-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = Paths {
+            repo_root: dir.clone(),
+            config_dir: dir.clone(),
+            config_path: dir.join("config.yaml"),
+            session_path: dir.join("session.yaml"),
+            config_example_path: dir.join("none1"),
+            session_example_path: dir.join("none2"),
+        };
+        fs::write(&paths.session_path, b"\xff\n").unwrap();
+        let cfg = doc::load("connections: [{host: new}]\nvault: {n: 2}\n").unwrap();
+        assert!(save(&paths, &cfg, false).is_err());
+        assert_eq!(fs::read(&paths.session_path).unwrap(), b"\xff\n");
+        assert!(!paths.config_path.exists() && !dir.join("session.yaml.bak").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

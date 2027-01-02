@@ -10,7 +10,7 @@ use termigator_core::proto::rdp::{
     EmbeddedRdp, RDP_CLIENT_CANDIDATES, SessionGeometry, build_rdp_command, clipboard_rdp_command,
     embed_blocker, embedded_rdp, freerdp_major_from, rdp_file, rdp_password_env,
     resolution_setting_is_valid, resolve_rdp_client, session_geometry, with_cert_tofu,
-    with_default_geometry,
+    with_default_geometry, without_sample_realm,
 };
 use termigator_core::proto::ssh::Env;
 
@@ -553,4 +553,111 @@ fn an_rdp_file_that_follows_the_window_also_scales() {
     );
     let plain = rdp_file(&map(&[("host", s("h"))]), None, None).unwrap();
     assert!(!plain.contains("smart sizing"), "{plain}");
+}
+
+/// Arch installs MIT's sample krb5.conf as it is: a login without a domain must not ask the servers of
+/// MIT about its user. A login with a domain or a realm, and a machine with its own realm, keep Kerberos.
+#[test]
+fn a_login_without_a_domain_does_not_ask_the_sample_realm() {
+    let mit = Some("ATHENA.MIT.EDU");
+    let piped = "printf '%s\\n' \"$TERMIGATOR_RDP_PW\" | ";
+    for client in [
+        "xfreerdp3 /v:h /u:ann",
+        "xfreerdp3 /v:h /u:ann /d: /from-stdin",
+    ] {
+        for before in ["", piped] {
+            assert_eq!(
+                without_sample_realm(&format!("{before}{client}"), mit),
+                format!("{before}KRB5_CONFIG=/dev/null {client}")
+            );
+        }
+        for realm in [None, Some("CORP.LAN")] {
+            assert_eq!(without_sample_realm(client, realm), client);
+        }
+    }
+    for client in [
+        "xfreerdp3 /v:h /u:ann /d:CORP",
+        "xfreerdp3 /v:h /u:ann@corp.lan",
+        "xfreerdp3 /v:h '/u:CORP\\ann'",
+        "xfreerdp3 /v:h /u:ann /gateway:g:gw,u:ann,d:CORP",
+        "xfreerdp3 /v:h /u:ann /kerberos:kdc-url:https://kdc.corp.lan",
+    ] {
+        assert_eq!(without_sample_realm(client, mit), client);
+    }
+}
+
+/// The child of the next test: prints the command of an entry, direct and through an SSH gateway.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by an_entry_reads_the_realm_of_the_machine"]
+fn print_the_commands_of_an_entry() {
+    let cfg = termigator_core::config::doc::load(
+        "launch: {rdp_client: xfreerdp3}\nconnections:\n- {label: gw, host: gw.lan, user: ann}\n",
+    )
+    .expect("config");
+    for gateway in ["", "gw"] {
+        let entry = map(&[
+            ("protocol", s("rdp")),
+            ("host", s("win.lan")),
+            ("user", s("ann")),
+            ("password", s("pw")),
+            ("ssh_gateway", s(gateway)),
+        ]);
+        let cmd = termigator_core::hosts::build_conn_command(&cfg, &entry);
+        println!("{}", cmd.expect("command"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_reads_the_realm_of_the_machine() {
+    let conf = std::env::temp_dir().join(format!("termigator-krb5-{}.conf", std::process::id()));
+    for (realm, expected) in [("ATHENA.MIT.EDU", 2), ("CORP.LAN", 0)] {
+        let text = format!("[libdefaults]\n# default_realm = X\n\tdefault_realm = {realm}\n");
+        std::fs::write(&conf, text).expect("krb5.conf");
+        let out = std::process::Command::new(std::env::current_exe().expect("test program"))
+            .args(["--exact", "print_the_commands_of_an_entry"])
+            .args(["--ignored", "--nocapture"])
+            .env("KRB5_CONFIG", &conf)
+            .output()
+            .expect("child");
+        let out = String::from_utf8_lossy(&out.stdout);
+        let found = out.matches("| KRB5_CONFIG=/dev/null xfreerdp3 ").count();
+        assert_eq!(found, expected, "{realm}:\n{out}");
+        // FreeRDP 3 behind a gateway still checks the certificate against the real name.
+        assert_eq!(out.matches("/server-name:win.lan").count(), 1, "{out}");
+    }
+    let _ = std::fs::remove_file(&conf);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hanging_version_query_gives_up_and_blocks_nobody() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    use termigator_core::proto::rdp::freerdp_major;
+    let dir = std::env::temp_dir().join(format!("tg-freerdp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let stub = |name: &str, body: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("stub");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        p.to_string_lossy().into_owned()
+    };
+    let slow = stub("slow-freerdp", "exec sleep 20");
+    let fast = stub("fast-freerdp", "echo 'This is FreeRDP version 3.1.0'");
+    let start = Instant::now();
+    let hanging = std::thread::Builder::new()
+        .spawn(move || freerdp_major(&slow))
+        .expect("thread");
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = Instant::now();
+    assert_eq!(freerdp_major(&fast), Some(3));
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "held by the other"
+    );
+    assert_eq!(hanging.join().expect("thread"), None);
+    assert!(start.elapsed() < Duration::from_secs(8), "no time limit");
+    let _ = std::fs::remove_dir_all(&dir);
 }

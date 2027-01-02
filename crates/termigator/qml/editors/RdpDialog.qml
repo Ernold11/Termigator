@@ -1,20 +1,24 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// Add / Edit RDP connection: General, Display,
-// Redirection, Gateway, Advanced.
-EditorDialog {
+GroupedDialog {
     id: dlg
 
-    // EditorBackend.prepare("rdp", …)
-    required property var ctx
-    readonly property bool windows: Qt.platform.os === "windows"
-    // Windows opens RDP with mstsc, which takes no extra arguments; an entry with saved ones
-    // still shows the Advanced tab so they can be cleared.
+    // mstsc takes no extra arguments, but keep the row if there are saved ones to clear.
     property bool showAdvanced: true
-    property bool ready: false
+
+    kind: "rdp"
+    page: contentPage
+    connectionForm: connection
+    initialFocus: label
+    loadForm: load
+    collectForm: collect
+    foldGroups: [display, redirection, gateways, advanced]
+    sizeName: "RdpConnectionDialog"
+    minWidth: 480
 
     function load() {
         const f = ctx.form;
@@ -45,8 +49,6 @@ EditorDialog {
         extra.text = f.extra;
         picker.reload(ctx.credentials, f.credential);
         picker.remember();
-        ready = true;
-        label.forceActiveFocus();
     }
 
     function collect() {
@@ -79,12 +81,6 @@ EditorDialog {
         };
     }
 
-    title: ctx.title
-    sizeName: "RdpConnectionDialog"
-    testable: true
-    minWidth: 480
-    Component.onCompleted: load()
-
     CredentialSync {
         id: picker
 
@@ -94,60 +90,60 @@ EditorDialog {
         domain: domainEdit
     }
 
-    QQC2.TabBar {
-        id: tabs
+    GroupedDialog.Page {
+        id: contentPage
 
-        Layout.fillWidth: true
+        GroupedDialog.Heading {
+            title: qsTr("Connection")
+            Layout.topMargin: 0
+        }
+        GroupedDialog.Form {
+            id: connection
 
-        QQC2.TabButton {
-            text: qsTr("General")
-        }
-        QQC2.TabButton {
-            text: qsTr("Display")
-        }
-        QQC2.TabButton {
-            text: qsTr("Redirection")
-        }
-        QQC2.TabButton {
-            text: qsTr("Gateway")
-        }
-        QQC2.TabButton {
-            visible: dlg.showAdvanced
-            text: qsTr("Advanced")
-        }
-    }
-
-    TabPages {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        currentIndex: tabs.currentIndex
-
-        Kirigami.FormLayout {
             EdField {
                 id: label
 
                 Kirigami.FormData.label: qsTr("Name:")
                 placeholderText: dlg.ctx.isNew ? qsTr("e.g. Windows jump box") : ""
             }
-            EdField {
-                id: host
-
+            RowLayout {
                 Kirigami.FormData.label: qsTr("Host:")
-                placeholderText: dlg.ctx.isNew ? qsTr("e.g. 192.168.1.20") : ""
-            }
-            DataCombo {
-                id: credential
+                Kirigami.FormData.buddyFor: host
+                Layout.fillWidth: true
 
-                Kirigami.FormData.label: qsTr("Credential:")
-                tip: qsTr("Tools → Credentials… — one login shared by many entries.")
-                onCurrentIndexChanged: if (dlg.ready)
-                    picker.sync()
+                EdField {
+                    id: host
+
+                    placeholderText: dlg.ctx.isNew ? qsTr("e.g. 192.168.1.20") : ""
+                }
+                QQC2.Label { text: qsTr("Port:") }
+                GroupedDialog.PagePort {
+                    id: port
+
+                    value: 3389
+                }
             }
             EdField {
                 id: userEdit
 
                 Kirigami.FormData.label: qsTr("User:")
                 placeholderText: dlg.ctx.isNew ? qsTr("e.g. Administrator") : ""
+            }
+        }
+
+        GroupedDialog.Heading {
+            title: qsTr("Sign-in")
+        }
+        GroupedDialog.Form {
+            DataCombo {
+                id: credential
+
+                Kirigami.FormData.label: qsTr("Credential:")
+                tip: qsTr("Tools → Credentials… — one login shared by many entries.")
+                wheelEnabled: false
+                onCurrentIndexChanged: if (dlg.ready)
+                    picker.sync()
+                GroupedDialog.PageWheel {}
             }
             EdField {
                 id: passwordEdit
@@ -157,12 +153,9 @@ EditorDialog {
                 placeholderText: picker.shared ? qsTr("from credential “%1”").arg(picker.name) : dlg.ctx.form.passwordSealed ? qsTr("saved (encrypted) — leave empty to keep") : qsTr("optional")
                 tip: qsTr("Saved in session.yaml — in plain text unless a master password is set\n(Tools → Master password…), then encrypted.")
             }
-            // Say it where the password is typed, not only in a tooltip.
-            Kirigami.InlineMessage {
+            GroupedDialog.FieldWarning {
                 objectName: "plainPassword"
-                Layout.fillWidth: true
                 visible: passwordEdit.text !== "" && !dlg.vaultOn && !picker.shared
-                type: Kirigami.MessageType.Warning
                 text: qsTr("Saved as plain text. Set a master password (Tools → Master password…) to encrypt saved passwords.")
             }
             EdCheck {
@@ -177,133 +170,202 @@ EditorDialog {
                 Kirigami.FormData.label: qsTr("Domain:")
                 placeholderText: qsTr("optional")
             }
-            PortSpin {
-                id: port
+        }
 
-                Kirigami.FormData.label: qsTr("Port:")
-                value: 3389
-            }
-            GatewayField {
-                id: sshGateway
-
-                Kirigami.FormData.label: qsTr("SSH gateway:")
-            }
+        GroupedDialog.Heading {
+            title: qsTr("Organize")
+        }
+        GroupedDialog.Form {
             EdCombo {
                 id: group
 
                 Kirigami.FormData.label: qsTr("Folder:")
                 tip: qsTr("Folder/group for the connection list. Leave empty for top level.")
-            }
-            TerminalCombo {
-                id: terminal
-
-                Kirigami.FormData.label: qsTr("Terminal:")
+                wheelEnabled: false
+                GroupedDialog.PageWheel {}
             }
         }
 
-        Kirigami.FormLayout {
-            EdCombo {
-                id: resolution
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: 0
 
-                Kirigami.FormData.label: qsTr("Resolution:")
-                items: ["", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440"]
-                enabled: !fullscreen.checked
-                tip: qsTr("WIDTHxHEIGHT, e.g. 1920x1080. Leave empty to use the size set in Settings → Connections (by default the screen the window is on).")
+            FoldGroup {
+                id: display
+
+                title: qsTr("Display")
+                fields: dlg.windows ? ({resolution, fullscreen, multimon, inTab, dynamicRes}) : ({resolution, fullscreen, multimon, dynamicRes})
+                summaries: ({
+                    resolution: resolution.text,
+                    fullscreen: qsTr("Full screen"),
+                    multimon: qsTr("All monitors"),
+                    inTab: qsTr("Own window"),
+                    dynamicRes: qsTr("Fixed desktop size")
+                })
+
+                GroupedDialog.Form {
+                    EdCombo {
+                        id: resolution
+
+                        Kirigami.FormData.label: qsTr("Resolution:")
+                        items: ["", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440"]
+                        enabled: !fullscreen.checked
+                        tip: qsTr("WIDTHxHEIGHT, e.g. 1920x1080. Leave empty to use the size set in Settings → Connections (by default the screen the window is on).")
+                        wheelEnabled: false
+                        GroupedDialog.PageWheel {}
+                    }
+                    EdCheck {
+                        id: fullscreen
+
+                        text: qsTr("Full screen")
+                    }
+                    EdCheck {
+                        id: multimon
+
+                        text: qsTr("Use all monitors")
+                    }
+                    EdCheck {
+                        id: inTab
+
+                        // Elsewhere RDP always opens in the FreeRDP client's own window.
+                        visible: dlg.windows
+                        text: qsTr("Open in a tab")
+                        tip: qsTr("Off: the session opens in its own Remote Desktop Connection window (mstsc). Full screen, all monitors and shared drives always do.")
+                    }
+                    EdCheck {
+                        id: dynamicRes
+
+                        text: qsTr("Resize the desktop with the window")
+                        tip: qsTr("+dynamic-resolution — the remote desktop follows the window size (not in full screen).")
+                    }
+                }
             }
-            EdCheck {
-                id: fullscreen
 
-                text: qsTr("Full screen")
+            FoldGroup {
+                id: redirection
+
+                readonly property int folderCount: folders.text.split(/[\r\n]/).filter(line => line.trim() !== "").length
+                title: qsTr("Redirection")
+                fields: ({clipboard, sound, microphone, homeDrive, folders})
+                summaries: ({
+                    clipboard: qsTr("Clipboard off"),
+                    sound: qsTr("Sound"),
+                    microphone: qsTr("Microphone"),
+                    homeDrive: qsTr("Home folder"),
+                    folders: folderCount === 1 ? qsTr("1 shared folder") : qsTr("%1 shared folders").arg(folderCount)
+                })
+
+                GroupedDialog.Form {
+                    EdCheck {
+                        id: clipboard
+
+                        text: qsTr("Clipboard")
+                    }
+                    EdCheck {
+                        id: sound
+
+                        text: qsTr("Sound")
+                    }
+                    EdCheck {
+                        id: microphone
+
+                        text: qsTr("Microphone")
+                    }
+                    EdCheck {
+                        id: homeDrive
+
+                        text: qsTr("Home folder as a drive")
+                    }
+                    EdArea {
+                        id: folders
+
+                        Kirigami.FormData.label: qsTr("Shared folders:")
+                        lines: 4
+                        placeholderText: dlg.windows ? qsTr("One local folder per line, shared as a drive, e.g.\nC:\\Users\\me\\Downloads") : qsTr("One local folder per line, shared as a drive, e.g.\n~/Downloads")
+                    }
+                }
             }
-            EdCheck {
-                id: multimon
 
-                text: qsTr("Use all monitors")
+            FoldGroup {
+                id: gateways
+
+                title: qsTr("Gateway")
+                fields: ({sshGateway, gateway, gwUser, gwDomain})
+                summaries: ({sshGateway: qsTr("via %1").arg(sshGateway.currentValue), gateway: gateway.text, gwUser: qsTr("Gateway user"), gwDomain: qsTr("Gateway domain")})
+                problems: [gatewayWarning.text !== "" ? qsTr("SSH gateway not found") : "", gatewayUnsupported.text !== "" ? qsTr("SSH gateway not supported") : ""]
+
+                GroupedDialog.Form {
+                    GatewayField {
+                        id: sshGateway
+
+                        Kirigami.FormData.label: qsTr("SSH gateway:")
+                    }
+                    GroupedDialog.GatewayWarning {
+                        id: gatewayWarning
+
+                        gateway: sshGateway
+                    }
+                    GroupedDialog.FieldWarning {
+                        id: gatewayUnsupported
+
+                        text: dlg.windows && sshGateway.currentValue !== "" && !sshGateway.missing ? qsTr("RDP through an SSH gateway does not work on Windows yet. Clear this field to connect.") : ""
+                    }
+                    EdField {
+                        id: gateway
+
+                        Kirigami.FormData.label: qsTr("RD Gateway:")
+                        placeholderText: qsTr("gateway.example.com[:443] — empty = direct")
+                    }
+                    EdField {
+                        id: gwUser
+
+                        Kirigami.FormData.label: qsTr("Gateway user:")
+                        placeholderText: qsTr("(empty = same login as the desktop)")
+                    }
+                    EdField {
+                        id: gwDomain
+
+                        Kirigami.FormData.label: qsTr("Gateway domain:")
+                    }
+                }
             }
-            EdCheck {
-                id: inTab
 
-                // Windows only: elsewhere RDP always opens in the FreeRDP client's own window.
-                visible: dlg.windows
-                text: qsTr("Open in a tab")
-                tip: qsTr("Off: the session opens in its own Remote Desktop Connection window (mstsc). Full screen, all monitors and shared drives always do.")
+            FoldGroup {
+                id: advanced
+
+                title: qsTr("Advanced")
+                fields: ({terminal, extra})
+                summaries: ({terminal: terminal.currentText, extra: qsTr("Extra arguments")})
+                problems: [extraWarning.text !== "" ? qsTr("Extra arguments not supported") : ""]
+
+                GroupedDialog.Form {
+                    TerminalCombo {
+                        id: terminal
+
+                        Kirigami.FormData.label: qsTr("Terminal:")
+                        wheelEnabled: false
+                        GroupedDialog.PageWheel {}
+                    }
+                    EdField {
+                        id: extra
+
+                        Kirigami.FormData.label: qsTr("Extra arguments:")
+                        visible: dlg.showAdvanced
+                        // The certificate flag differs by version — FreeRDP 3: /cert:ignore, 2.x: /cert-ignore.
+                        placeholderText: dlg.windows ? "" : qsTr("e.g. +clipboard /sound /cert:ignore (FreeRDP 2: /cert-ignore)")
+                        tip: dlg.windows ? "" : qsTr("Extra xfreerdp arguments, space-separated.")
+                    }
+                    GroupedDialog.FieldWarning {
+                        id: extraWarning
+
+                        text: dlg.windows && extra.text.trim() !== "" ? qsTr("Windows opens RDP with mstsc, which takes no extra arguments. Clear this field to connect.") : ""
+                    }
+                }
             }
-            EdCheck {
-                id: dynamicRes
 
-                text: qsTr("Resize the desktop with the window")
-                tip: qsTr("+dynamic-resolution — the remote desktop follows the window size (not in full screen).")
-            }
-        }
-
-        Kirigami.FormLayout {
-            EdCheck {
-                id: clipboard
-
-                text: qsTr("Clipboard")
-            }
-            EdCheck {
-                id: sound
-
-                text: qsTr("Sound")
-            }
-            EdCheck {
-                id: microphone
-
-                text: qsTr("Microphone")
-            }
-            EdCheck {
-                id: homeDrive
-
-                text: qsTr("Home folder as a drive")
-            }
-            EdArea {
-                id: folders
-
-                Kirigami.FormData.label: qsTr("Shared folders:")
-                lines: 4
-                placeholderText: dlg.windows ? qsTr("One local folder per line, shared as a drive, e.g.\nC:\\Users\\me\\Downloads") : qsTr("One local folder per line, shared as a drive, e.g.\n~/Downloads")
-            }
-        }
-
-        Kirigami.FormLayout {
-            EdField {
-                id: gateway
-
-                Kirigami.FormData.label: qsTr("RD Gateway:")
-                placeholderText: qsTr("gateway.example.com[:443] — empty = direct")
-            }
-            EdField {
-                id: gwUser
-
-                Kirigami.FormData.label: qsTr("Gateway user:")
-                placeholderText: qsTr("(empty = same login as the desktop)")
-            }
-            EdField {
-                id: gwDomain
-
-                Kirigami.FormData.label: qsTr("Gateway domain:")
-            }
-        }
-
-        Kirigami.FormLayout {
-            visible: dlg.showAdvanced
-
-            EdField {
-                id: extra
-
-                Kirigami.FormData.label: qsTr("Extra arguments:")
-                // The certificate flag differs by version — FreeRDP 3: /cert:ignore, 2.x: /cert-ignore.
-                placeholderText: dlg.windows ? "" : qsTr("e.g. +clipboard /sound /cert:ignore (FreeRDP 2: /cert-ignore)")
-                tip: dlg.windows ? "" : qsTr("Extra xfreerdp arguments, space-separated.")
-            }
-            QQC2.Label {
-                visible: dlg.windows && dlg.showAdvanced
+            Kirigami.Separator {
                 Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font: Kirigami.Theme.smallFont
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
-                text: qsTr("Windows opens RDP with mstsc, which takes no extra arguments. Clear this field to connect.")
             }
         }
     }

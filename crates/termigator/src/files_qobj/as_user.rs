@@ -179,6 +179,12 @@ impl qobject::FilesCore {
         let Some(conn) = self.service.conn().cloned() else {
             return;
         };
+        if let Err(text) =
+            termigator_core::remote::containers::host_only(&conn, "Files as another user")
+        {
+            self.say(&text);
+            return;
+        }
         let Some(command) = as_user::switch_command(&conn) else {
             return;
         };

@@ -41,20 +41,20 @@ QStringList builtinColorSchemes()
 
 QStringList availableQuickStyles()
 {
-    QStringList styles;
+    QStringList styles{QStringLiteral("Termigator.Style")}; // our own, in the binary
     // Qt 6 has no QQuickStyle::availableStyles(): a style is a QtQuick/Controls/<Name> module of
     // a QML import path (Basic, Fusion, Material, ...); qqc2-desktop-style is org/kde/desktop.
     QQmlEngine engine;
     for (const QString &path : engine.importPathList()) {
         if (QFile::exists(path + QStringLiteral("/org/kde/desktop/qmldir"))
             && !styles.contains(QStringLiteral("org.kde.desktop"))) {
-            styles.prepend(QStringLiteral("org.kde.desktop"));
+            styles.insert(1, QStringLiteral("org.kde.desktop"));
         }
 #ifdef Q_OS_WIN
         // KDE's Qt Quick Breeze style, which the Windows installer ships.
         if (QFile::exists(path + QStringLiteral("/org/kde/breeze/qmldir"))
             && !styles.contains(QStringLiteral("org.kde.breeze"))) {
-            styles.prepend(QStringLiteral("org.kde.breeze"));
+            styles.insert(1, QStringLiteral("org.kde.breeze"));
         }
 #endif
         const QStringList dirs = QDir(path + QStringLiteral("/QtQuick/Controls"))

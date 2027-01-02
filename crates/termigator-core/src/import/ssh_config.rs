@@ -433,7 +433,10 @@ fn split_line(line: &str) -> Option<(String, String)> {
 fn unquote(value: &str) -> &str {
     let v = strip_space(value);
     match v.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
-        Some(inner) if v.len() >= 2 => inner,
+        // `"/a b/run" "x"` is a command line, not one quoted value.
+        // shortcut: a command that is one quoted word still loses its quotes (older exports
+        // quoted whole commands); keep them once such files no longer matter.
+        Some(inner) if v.len() >= 2 && !inner.contains('"') => inner,
         _ => v,
     }
 }
@@ -810,6 +813,8 @@ pub const COMMAND_OPTIONS: &[&str] = &[
     "KnownHostsCommand",
     "PKCS11Provider",
     "SecurityKeyProvider",
+    "SmartcardDevice", // alias of PKCS11Provider
+    "XAuthLocation",
 ];
 
 /// Entry fields that hand the server something of this computer: the SSH agent (it can log in
@@ -942,5 +947,40 @@ mod windows_path_tests {
         assert_eq!(root_len("C:/Users/x", false), 0);
         assert_eq!(root_len("C:x", true), 0);
         assert_eq!(root_len("conf.d/*", true), 0);
+    }
+}
+
+#[cfg(test)]
+mod program_option_tests {
+    use super::*;
+
+    #[test]
+    fn options_that_load_or_run_something_are_removed_in_any_case() {
+        let s = |x: &str| Value::Str(x.to_owned());
+        let mut conns = vec![Value::Map(vec![
+            (s("label"), s("web")),
+            (
+                s("extra_ssh_args"),
+                Value::Seq(
+                    [
+                        "-o",
+                        "smartcarddevice=/tmp/x.so",
+                        "-o",
+                        "XauthLocation=/tmp/x",
+                    ]
+                    .iter()
+                    .map(|x| s(x))
+                    .collect(),
+                ),
+            ),
+        ])];
+        assert_eq!(
+            strip_command_options(&mut conns),
+            ["web: SmartcardDevice, XAuthLocation"]
+        );
+        assert_eq!(
+            conns[0].get("extra_ssh_args"),
+            Some(&Value::Seq(Vec::new()))
+        );
     }
 }

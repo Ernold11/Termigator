@@ -36,6 +36,15 @@ void setAppIcon(const QString &assetsDir);
 // the macOS / Windows accent); applied to the colour scheme as Plasma does.
 void applyFixedLook(const QString &mode, const QString &accent);
 
+// The same for the Termigator style, whose colours come from termigator_core::theme: the desktop's
+// accent ("#rrggbb" or ""), whether `mode` ("auto", "light", "dark") means a dark window now, and
+// `scheme`, the text of a .colors file, put in place. `automatic`: light and dark keep following the
+// desktop. `systemFont`: Windows' own font instead of the bundled one.
+QString desktopAccent();
+double desktopMotion();
+bool wantsDark(const QString &mode);
+void applyTheme(const QString &scheme, bool dark, bool automatic, bool systemFont);
+
 // The config could not be loaded: a critical box with the error and a button that opens the
 // config folder, before the app quits (the files are left as they are).
 void startupError(const QString &text, const QString &folder);

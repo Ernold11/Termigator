@@ -55,6 +55,7 @@ class GhosttyTerminalItem : public QQuickPaintedItem
     // view gets the same setting).
     Q_PROPERTY(bool blurBehind READ blurBehind WRITE setBlurBehind NOTIFY blurBehindChanged)
     Q_PROPERTY(int lines READ lines NOTIFY linesChanged)
+    Q_PROPERTY(int columns READ columns NOTIFY columnsChanged)
     Q_PROPERTY(QStringList availableColorSchemes READ availableColorSchemes CONSTANT)
 
 public:
@@ -94,6 +95,7 @@ public:
     void setPasteOnMiddleClick(bool paste);
     QColor fillColor() const { return m_bg; }
     int lines() const { return m_rows; }
+    int columns() const { return m_cols; }
     QStringList availableColorSchemes() const;
 
     Q_INVOKABLE void feed(const QByteArray &data);
@@ -152,6 +154,7 @@ signals:
     void blurBehindChanged();
     void fillColorChanged();
     void linesChanged();
+    void columnsChanged();
     void searchResult(bool found);
     void multilinePasteRequested(const QString &text, bool appendReturn);
     void linkActivated(const QString &url);
@@ -247,6 +250,7 @@ private:
     int m_wheelDelta = 0;
     QTimer *m_blinkTimer = nullptr;
     QTimer *m_refreshTimer = nullptr;
+    QTimer *m_gridTimer = nullptr;
     QVector<int> m_dirtyRows;
     bool m_fullRedraw = true;
 };

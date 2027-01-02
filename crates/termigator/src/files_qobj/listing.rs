@@ -9,7 +9,7 @@ use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QStri
 use termigator_core::config::doc::Value;
 use termigator_core::credentials::apply_credential;
 use termigator_core::remote::files::RowContent;
-use termigator_core::remote::listing::machine_key;
+use termigator_core::remote::listing::login_key;
 use termigator_core::vault::Secret;
 use termigator_core::window::window_bool;
 
@@ -196,7 +196,7 @@ impl qobject::FilesCore {
         let queue = self.with_state(|app| app.transfer_queues.get(&queue).cloned());
         if let (Some(queue), Some(conn), false) = (queue, self.service.conn(), password.is_empty())
         {
-            let (machine, password) = (machine_key(conn), Secret::new(password.into_bytes()));
+            let (machine, password) = (login_key(conn), Secret::new(password.into_bytes()));
             let _ = queue.queue(move |q| q.password_typed(machine, password));
         }
         self.as_mut().apply(fx);
@@ -260,5 +260,9 @@ impl qobject::FilesCore {
 
     pub(super) fn row_info(&self, row: i32) -> QString {
         qs(&self.service.row_info(row))
+    }
+
+    pub(super) fn cwd_lossy(&self) -> bool {
+        std::str::from_utf8(self.service.cwd()).is_err()
     }
 }

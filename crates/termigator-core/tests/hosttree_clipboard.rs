@@ -317,3 +317,14 @@ fn the_clipboard_leaves_out_what_a_picked_folder_holds() {
     assert!(clip.holds_folder("prod") && !clip.holds_folder("prod/web"));
     assert!(clip.holds_entry(&c, conn(2)) && !clip.holds_entry(&c, conn(0)));
 }
+
+#[test]
+fn two_cut_folders_of_one_name_are_not_merged_silently() {
+    let mut c = cfg("groups: [a/web, b/web, lab]\n");
+    let before = c.clone();
+    let mut st = TreeState::default();
+    let clip = Clip::new(&c, &[], &["a/web".into(), "b/web".into()], true);
+    let err = paste(&mut c, &mut st, &clip, "lab").expect_err("same name twice");
+    assert!(err.contains("“web” already exists in “lab”"), "{err}");
+    assert_eq!(c, before);
+}

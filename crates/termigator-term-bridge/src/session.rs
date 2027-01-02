@@ -299,6 +299,10 @@ impl SessionEngine {
                 _ => None,
             }
         };
+        // A side button has no code here: without this it goes out as "button 3", a release.
+        if button.is_none() && action != MouseAction::Motion {
+            return Vec::new();
+        }
         let mods = qt_mods(modifiers);
         self.engine
             .encode_mouse(

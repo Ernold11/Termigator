@@ -13,11 +13,11 @@ use serde_json::Value as J;
 use termigator_core::config::doc::Value;
 use termigator_core::credentials::apply_credential;
 use termigator_core::proc::pty::SessionSpec as PtySpec;
-use termigator_core::proc::supervisor::AttemptId;
+use termigator_core::proc::supervisor::{AttemptId, SshClass};
 use termigator_core::proc::tab_start::{
     GateAnswer, StartStep, TabStart, after_gate, gate_argv, session_spec, tab_start, ungate,
 };
-use termigator_core::remote::listing::machine_key;
+use termigator_core::remote::listing::login_key;
 use termigator_core::session_state::{Effect, Event, Session};
 use termigator_core::text::session_log::auto_log_path_with_home;
 
@@ -191,7 +191,9 @@ impl qobject::TerminalCore {
                 };
                 let wait = effect_json(&Effect::ShowStoppedOverlay { text: overlay });
                 self.as_mut().rust_mut().get_mut().parked = Some(parked_start);
-                self.as_mut().emit_effects(vec![wait]);
+                // Only an ssh line is gated: its login starts with the wait.
+                let connecting = effect_json(&Effect::SetConnecting(true));
+                self.as_mut().emit_effects(vec![wait, connecting]);
                 QString::default()
             }
             StartStep::Launch(spec) => {
@@ -321,13 +323,23 @@ impl qobject::TerminalCore {
         // Re-read at launch time (as the old static was): a line this run already had to start
         // plainly runs without the bootstrap from the first effect, not only on the retry.
         let plain_seen = self.with_state(|app| needs_plain_shell(app, &inner));
-        let state_spec = session_spec(&req, conn.as_ref(), plain_inner, plain_seen);
+        let mut state_spec = session_spec(&req, conn.as_ref(), plain_inner, plain_seen);
+        self.as_mut().rust_mut().ssh_session =
+            classify_terminal(&spec.command, conn.as_ref()).0 == SshClass::Session;
+        state_spec.watch_login = self.ssh_session;
         self.as_mut().rust_mut().inner = inner;
         // As Files resolves the entry: the credential may bring the user name.
-        let machine = conn.as_ref().map(|c| {
-            self.with_state(|app| machine_key(&apply_credential(c, credentials(&app.cfg))))
+        let resolved = conn
+            .as_ref()
+            .map(|c| self.with_state(|app| apply_credential(c, credentials(&app.cfg))));
+        self.as_mut().rust_mut().footer_machine = resolved.as_ref().map(login_key);
+        self.as_mut().rust_mut().container_discovery = resolved.as_ref().and_then(|entry| {
+            if self.ssh_session && entry.get("remote_command").is_none() {
+                super::containers::Discovery::for_entry(entry, &lo)
+            } else {
+                None
+            }
         });
-        self.as_mut().rust_mut().footer_machine = machine;
         // Registered before attach: the bridge may deliver the first bytes right after
         // attach_pty(), and the registration already holds this core's delivery address.
         if let Err(e) = platform::attach(handle, &mut pty) {

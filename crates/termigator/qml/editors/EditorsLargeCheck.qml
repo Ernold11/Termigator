@@ -46,6 +46,7 @@ Item {
                     if (!gw || gw.names.length < 1881)
                         return check.fail(kind + " editor: gateway names " + (gw ? gw.names.length : "missing"));
                     if (!gw.popup.visible) {
+                        d.foldGroups.find(section => section.fields.sshGateway === gw).opened = true;
                         gw.text = ""; // every SSH entry, not the one typed
                         gw.showList(); // the rows are counted on the next tick
                         return;

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // The SSH entry to tunnel through, empty = direct. A field with suggestions rather than a combo
 // box: with a couple of thousand SSH entries a ComboBox measured every one of them when the
@@ -54,7 +55,7 @@ Kirigami.ActionTextField {
     objectName: "sshGateway"
     Layout.fillWidth: true
     placeholderText: qsTr("(direct — no SSH gateway)")
-    placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+    placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
     Accessible.name: qsTr("SSH gateway")
     QQC2.ToolTip.visible: hovered && !listPopup.visible && tip !== ""
     QQC2.ToolTip.text: tip
@@ -83,7 +84,7 @@ Kirigami.ActionTextField {
         },
         Kirigami.Action {
             icon.name: "dialog-warning"
-            visible: field.missing
+            visible: field.missing && !field.activeFocus
             text: qsTr("Not a saved SSH entry")
             tooltip: qsTr("“%1” is not a saved SSH entry").arg(field.currentValue)
         }

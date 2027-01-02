@@ -10,7 +10,7 @@ import Termigator
 //
 // What it sets on the shell: openConnection, quickConnectHandler, openInner, newLocalShell,
 // liveSessions, the window title, the handlers of the pane / tab actions (file.new_tab,
-// view.split_*, view.move_tab_*, view.close_pane, view.next_tab / prev_tab, tabs.goto_*,
+// view.split_*, view.focus_pane_*, view.move_tab_*, view.close_pane, view.next_tab / prev_tab, tabs.goto_*,
 // session.rename /
 // duplicate / reconnect / detach / close_tab), and `last_session` on shuttingDown()
 // (window.session_restore); restores it at start. Connection tabs keep their entry in
@@ -36,7 +36,7 @@ import Termigator
 //   unlockVault       the vault area sets: fn(retry, cancelled) asks for the master password,
 //                     then calls retry() once unlocked, else cancelled() (optional).
 //                     Unset: the "Cannot decrypt" warning.
-//   testConnection    the sidebar sets: fn(connJson) for the tab menu's "Test connection…".
+//   testConnection    ToolsHost sets: fn(connJson) for "Test connection…" of a tab and of the host list.
 //   disconnectNotice  the sidebar sets: fn(tab, label, livedSeconds), called for a connection
 //                     tab that
 //                     ended on its own while window.notify_on_disconnect is on.
@@ -52,11 +52,13 @@ FocusScope {
 
     readonly property alias controller: controller
     readonly property alias tabComponent: tabComponent
+    readonly property alias logWindowComponent: logWindowComponent
     readonly property alias rdpHost: rdpTabs
     readonly property alias terminalHost: terminals
     readonly property alias messageBox: messageBox
     readonly property alias questionBox: questionBox
     property var tabList: []
+    property var logWindows: [] // containers' logs in windows of their own; their tabs are not in tabList
     property var paneViews: ({})
     property var windows: ({})
     property var tabLoc: ({}) // tab id -> {pane, index} or {window, index}
@@ -64,9 +66,12 @@ FocusScope {
     // New tab asks where to connect instead of opening the local shell.
     property bool newTabPicker: readNewTabPicker()
     property int activePane: 0
+    // window.active_pane_line: the accent line over that pane.
+    property bool activeLine: readActiveLine()
     property int paneCount: 1
     property var activeTab: null
-    readonly property int liveCount: tabList.filter(t => t.embedded && t.live).length
+    property var activeView: null
+    readonly property int liveCount: tabList.filter(t => t.embedded && t.working).length
     property var rootSplit: null
     property string shapeKey: ""
     // True while rebuild() moves the panes: focus jumping between them then is not the user's
@@ -90,11 +95,19 @@ FocusScope {
         return cp.length <= 32 ? title : cp.slice(0, 31).join("") + "…";
     }
 
+    function logWindowOf(tab) {
+        return logWindows.find(w => w.tab === tab) ?? null;
+    }
+
     function viewOf(tab) {
         const l = tab ? tabLoc[tab.tabId] : undefined;
         if (!l)
             return null;
         return l.window !== undefined ? windows[l.window].view : paneViews[l.pane];
+    }
+
+    function readActiveLine(): bool {
+        return shell.controller.windowBool("active_pane_line", true);
     }
 
     function readNewTabPicker() {
@@ -186,6 +199,7 @@ FocusScope {
         activePane = layout.active;
         paneCount = layout.panes.length;
         activeTab = paneViews[activePane].currentTab;
+        activeView = activeTab ? paneViews[activePane].views[activeTab.tabId] : null;
         for (const w of fresh) {
             w.show();
             w.raise();
@@ -274,10 +288,10 @@ FocusScope {
         }
         // Sizes the view never reported (0) split the space evenly.
         const n = s.count;
-        s.itemAt(n - 1).fill = true;
         const known = json.sizes.length === n && json.sizes.every(x => x > 0);
         for (let i = 0; i < n; ++i)
-            s.itemAt(i).prefSize = known ? json.sizes[i] : Qt.binding(() => (s.orientation === Qt.Horizontal ? s.width : s.height) / n);
+            s.itemAt(i).fill = i === n - 1; // a pane that was last before still has it set
+        s.setShares(known ? json.sizes : Array(n).fill(1));
         return s;
     }
 
@@ -301,10 +315,13 @@ FocusScope {
 
     function makeTab(id, props) { return tabOps.makeTab(id, props); }
     function addTab(props, where, at) { return tabOps.addTab(props, where, at); }
+    function openLog(props) { return tabOps.openLog(props); }
+    function closeLog(w) { return tabOps.closeLog(w); }
+    function logToTab(w) { return tabOps.logToTab(w); }
+    function reveal(tab) { return tabOps.reveal(tab); }
     function select(view, index) { return tabOps.select(view, index); }
     function setActive(pane) { return tabOps.setActive(pane); }
     function closeTab(tab, keepPane, sure) { return tabOps.closeTab(tab, keepPane, sure); }
-    function finishClose(tab, keepPane) { return tabOps.finishClose(tab, keepPane); }
     function closePane(sure) { return tabOps.closePane(sure); }
     function split(dock) { return tabOps.split(dock); }
     function moveTabToward(dock) { return tabOps.moveTabToward(dock); }
@@ -382,6 +399,42 @@ FocusScope {
     function screenSize() { return paneOpen.screenSize(); }
     function paneSize() { return paneOpen.paneSize(); }
     function openConnection(entryJson) { return paneOpen.openConnection(entryJson); }
+    function connectSideBySide(entries) { paneOpen.connectSideBySide(entries); }
+
+    function copyText(text) { terminals.copyText(text); }
+
+    // The host's entry as a tab in `workload` (a container, its log or a guest) opens it, else null.
+    function workloadEntry(entry, workload) {
+        const command = controller.workloadCommand(workload.runtime || workload.kind,
+                                                  workload.id || String(workload.vmid), workload.node || "", workload.logs === true);
+        return command === "" ? null : Object.assign({}, entry, {
+            "remote_command": command,
+            "files_only": false,
+            "use_mosh": false,
+            "startup_commands": "",
+            "auto_reconnect": false,
+            "local_forwards": [],
+            "remote_forwards": []
+        });
+    }
+
+    // The open log of a container, in its window or a tab (a restored one goes by the name).
+    function logTab(entry, workload) {
+        const host = c => JSON.stringify(["label", "host", "port", "user", "proxy_jump"].map(k => c[k] ?? null).concat([].concat(c.extra_ssh_args ?? []).join(" ")));
+        return logWindows.map(w => w.tab).concat(tabList).find(t => t.workload?.logs && t.workload.runtime === workload.runtime
+            && [workload.id, workload.name].includes(t.workload.id) && host(t.conn) === host(entry));
+    }
+
+    function openWorkload(entryJson, workload) {
+        if (workload.logs !== true && workload.available === false)
+            return;
+        const entry = workloadEntry(JSON.parse(entryJson), workload);
+        const open = entry && workload.logs ? logTab(entry, workload) : null;
+        if (open)
+            return reveal(open.session?.finished ? restartTab(open) || open : open);
+        if (entry)
+            return paneOpen.openConnection(JSON.stringify(entry), workload);
+    }
     function quickConnect(text) { return paneOpen.quickConnect(text); }
     function newLocalShell(shellPath) { return paneOpen.newLocalShell(shellPath); }
     function newLocalShellAt(shellPath, cwd) { return paneOpen.newLocalShellAt(shellPath, cwd); }
@@ -389,11 +442,18 @@ FocusScope {
 
     // ---- menus (tab bar context menu, detached window tab menu)
 
-    function menuAction(id, tab, detached) { return paneMenus.menuAction(id, tab, detached); }
     function tabMenuEntries(tab, detached) { return paneMenus.tabMenuEntries(tab, detached); }
     function shellMenuEntries() { return paneMenus.shellMenuEntries(); }
 
     // ---- start and exit
+
+    function runningLabels(tabs) {
+        return JSON.stringify(tabs.filter(t => t.working && t.environment !== "").map(t => ({
+                    "title": t.title,
+                    "environment": t.environment,
+                    "embedded": t.embedded
+                })));
+    }
 
     function restore() {
         const list = controller.restore();
@@ -413,7 +473,9 @@ FocusScope {
                 "inner": r.inner
             };
             if (r.inner === undefined) {
-                const p = controller.reopenPlan(JSON.stringify(r.entry));
+                // Never the host itself in place of its container.
+                const entry = r.workload ? workloadEntry(r.entry, r.workload) : r.entry;
+                const p = entry ? controller.reopenPlan(JSON.stringify(entry)) : {};
                 if (p.locked && unlockVault && skip !== i) {
                     unlockVault(() => restoreFrom(list, i, -1), () => restoreFrom(list, i, i));
                     return;
@@ -421,7 +483,8 @@ FocusScope {
                 props = p.inner === undefined ? null : {
                     "title": r.title,
                     "inner": p.inner,
-                    "conn": r.entry,
+                    "conn": entry,
+                    "workload": r.workload || null,
                     "sshUser": p.sshUser !== undefined ? p.sshUser : null,
                     "extraEnv": Object.keys(p.env).length > 0 ? p.env : null
                 };
@@ -442,16 +505,19 @@ FocusScope {
                 records[t.tabId] = {
                     "title": t.title,
                     "conn": t.conn,
-                    "inner": t.inner
+                    "inner": t.inner,
+                    "workload": t.workload
                 };
         }
         controller.saveSnapshot(JSON.stringify(records));
-        for (const t of tabList) {
+        for (const t of tabList.concat(logWindows.map(w => w.tab))) {
             t.closingByUser = true;
             t.closing();
         }
         for (const id in windows)
             windows[id].hide();
+        for (const w of logWindows)
+            w.hide();
     }
 
     objectName: "panesArea"
@@ -504,6 +570,29 @@ FocusScope {
         readonly property bool isSplit: true
         property real prefSize: -1
         property bool fill: false
+        // Each child's part of the room: the window or the side panel changing size keeps them,
+        // dragging a handle sets them.
+        property var shares: []
+        readonly property real extent: orientation === Qt.Horizontal ? width : height
+
+        function setShares(sizes) {
+            const sum = sizes.reduce((a, b) => a + b, 0);
+            shares = sizes.map(x => x / sum);
+            spread();
+        }
+        function spread() {
+            const room = extent - 8 * (count - 1); // SplitGrip
+            if (resizing || shares.length !== count || room <= 0)
+                return;
+            for (let i = 0; i < count; ++i)
+                itemAt(i).prefSize = shares[i] * room;
+        }
+
+        onExtentChanged: spread()
+        onResizingChanged: {
+            if (!resizing)
+                setShares(Array.from({length: count}, (_, i) => orientation === Qt.Horizontal ? itemAt(i).width : itemAt(i).height));
+        }
 
         QQC2.SplitView.fillWidth: fill
         QQC2.SplitView.fillHeight: fill
@@ -533,6 +622,12 @@ FocusScope {
         id: windowComponent
 
         DetachedWindow {}
+    }
+
+    Component {
+        id: logWindowComponent
+
+        LogWindow {}
     }
 
     // Until the terminal is set: the tab's title and command.
@@ -570,9 +665,21 @@ FocusScope {
     ConnectionPicker {
         id: picker
 
+        property int tabBefore: 0
+
         controller: area.shell.controller
         connect: text => area.quickConnect(text)
         localShell: () => area.newLocalShell("")
+        openWorkload: target => area.openWorkload(JSON.stringify(target.conn), target.workload)
+        onAboutToShow: {
+            tabBefore = area.activeTab ? area.activeTab.tabId : 0;
+            workloads = area.shell.workloadTargets();
+        }
+        // Closing gives the keyboard back to the tab that had it, after the new tab took it (#22).
+        onClosed: {
+            if (area.activeTab && area.activeTab.tabId !== tabBefore)
+                area.viewOf(area.activeTab).focusCurrent();
+        }
     }
 
     MessageBox {
@@ -602,6 +709,7 @@ FocusScope {
 
         function onConfigChanged() {
             area.newTabPicker = area.readNewTabPicker();
+            area.activeLine = area.readActiveLine();
         }
     }
 
@@ -611,7 +719,7 @@ FocusScope {
         target: area.shell.vaultHost ?? null
 
         function onPasswordsLocked() {
-            for (const t of area.tabList) {
+            for (const t of area.tabList.concat(area.logWindows.map(w => w.tab))) {
                 if (t.conn) {
                     const old = t.conn; // a fresh object on every read
                     const conn = area.shell.vaultHost.withoutPlainPassword(old);
@@ -671,6 +779,11 @@ FocusScope {
         a.handle("view.split_right", () => area.split("right"));
         a.handle("view.split_up", () => area.split("top"));
         a.handle("view.split_down", () => area.split("bottom"));
+        for (const [direction, dock] of [["left", "left"], ["right", "right"], ["up", "top"], ["down", "bottom"]]) {
+            const id = "view.focus_pane_" + direction;
+            a.handle(id, () => tabOps.focusPaneToward(dock));
+            a.actions[id].enabled = Qt.binding(() => area.paneCount > 1);
+        }
         a.handle("view.move_tab_left", () => area.moveTabToward("left"));
         a.handle("view.move_tab_right", () => area.moveTabToward("right"));
         a.handle("view.move_tab_up", () => area.moveTabToward("top"));

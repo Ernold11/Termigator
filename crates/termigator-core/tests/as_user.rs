@@ -6,7 +6,7 @@
 use std::{collections::BTreeMap, ffi::OsString, fs, path::PathBuf};
 
 use termigator_core::{
-    remote::as_user::{Shell, Step},
+    remote::as_user::{Shell, Step, announced},
     vault::Secret,
 };
 
@@ -21,13 +21,25 @@ fn home(name: &str) -> PathBuf {
     d
 }
 
+/// `script` behind the line the server prints once the login is over, as `as_user_argv` sends it.
+fn after_login(script: &str) -> OsString {
+    String::from_utf8(announced(script.as_bytes()))
+        .unwrap()
+        .into()
+}
+
 fn shell(script: &str, home: &std::path::Path) -> Shell {
+    login(after_login(script), home)
+}
+
+/// `script` is everything the stand-in does, the login included.
+fn login(script: OsString, home: &std::path::Path) -> Shell {
     let env: BTreeMap<OsString, OsString> = [
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("HOME".into(), home.as_os_str().to_owned()),
     ]
     .into();
-    Shell::spawn(&["sh".into(), "-c".into(), script.into()], env, None).unwrap()
+    Shell::spawn(&["sh".into(), "-c".into(), script], env, None).unwrap()
 }
 
 fn run(sh: &Shell, script: &str, stdin: Option<&[u8]>) -> termigator_core::remote::as_user::Reply {
@@ -57,6 +69,57 @@ fn password_feedback_is_not_an_answer() {
     ));
     assert_eq!(run(&sh, "echo ok", None).stdout, b"ok\n");
     sh.stop();
+    let _ = fs::remove_dir_all(&h);
+}
+
+/// Nothing may be typed before the question, or it counts as a wrong password: not while a slow
+/// login follows the server's banner, and not while sudo itself is slow to ask.
+#[test]
+fn a_late_question_is_still_asked() {
+    let sudo = after_login(SUDO).into_string().unwrap();
+    let scripts = [
+        format!("echo 'Authorized users only.' >&2; sleep 3; {sudo}"),
+        format!("sleep 10; {sudo}"),
+        after_login(&format!("sleep 10; {SUDO}"))
+            .into_string()
+            .unwrap(),
+    ];
+    std::thread::scope(|s| {
+        for (i, script) in scripts.into_iter().enumerate() {
+            s.spawn(move || {
+                let h = home(&format!("late-{i}"));
+                let sh = login(script.clone().into(), &h);
+                assert_eq!(
+                    sh.settle(),
+                    Step::Password("motd\n[sudo] password for alice:".into()),
+                    "{script}"
+                );
+                assert!(matches!(
+                    sh.answer(&Secret::new(b"secret".to_vec())),
+                    Step::Ready(_)
+                ));
+                sh.stop();
+                let _ = fs::remove_dir_all(&h);
+            });
+        }
+    });
+}
+
+/// A login that fails says why, in the server's words only.
+#[test]
+fn an_end_before_or_after_the_login_shows_the_servers_words() {
+    let h = home("ended");
+    let refused = login("echo 'Permission denied.' >&2; exit 255".into(), &h);
+    let gone = shell("echo 'sudo: a terminal is required' >&2; exit 1", &h);
+    for (sh, words) in [
+        (refused, "Permission denied."),
+        (gone, "sudo: a terminal is required"),
+    ] {
+        assert_eq!(
+            sh.settle(),
+            Step::Failed(format!("The connection ended: {words}"))
+        );
+    }
     let _ = fs::remove_dir_all(&h);
 }
 
@@ -187,7 +250,7 @@ fn through_a_terminal() {
         &[
             "script".into(),
             "-qfec".into(),
-            inner.into(),
+            after_login(inner),
             "/dev/null".into(),
         ],
         env,
@@ -289,6 +352,33 @@ fn transfers_through_the_shell() {
     let _ = fs::remove_dir_all(&h);
 }
 
+/// Over the limit nothing is read or written: the file already there stays.
+#[test]
+fn a_file_too_large_is_refused_before_anything_is_written() {
+    use termigator_core::remote::as_user::transfer;
+    let h = home("large");
+    let sh = shell("printf 'func$ '; exec sh", &h);
+    assert!(matches!(sh.settle(), Step::Ready(_)));
+    // Sparse: 513 MiB without the disk space.
+    let big = h.join("big");
+    fs::File::create(&big)
+        .unwrap()
+        .set_len(513 * 1024 * 1024)
+        .unwrap();
+    let kept = h.join("kept");
+    fs::write(&kept, "mine").unwrap();
+    for (upload, local, remote) in [(true, &big, b"kept".as_slice()), (false, &kept, b"big")] {
+        let error = transfer(&sh, upload, false, local, remote, &|| false, &mut |_| {});
+        assert_eq!(
+            error,
+            Err("Too large for the experimental mode (512 MiB).".to_owned())
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "mine");
+    }
+    sh.stop();
+    let _ = fs::remove_dir_all(&h);
+}
+
 /// su / sudo may kill the shell before its exit trap runs: a new shell removes the user's old
 /// directories, and a session whose directory went away makes it again.
 #[test]
@@ -314,7 +404,11 @@ fn old_directories_are_cleaned_up() {
     ]
     .into();
     let sh = Shell::spawn(
-        &["sh".into(), "-c".into(), "printf 'func$ '; exec sh".into()],
+        &[
+            "sh".into(),
+            "-c".into(),
+            after_login("printf 'func$ '; exec sh"),
+        ],
         env,
         None,
     )
@@ -662,7 +756,7 @@ fn footer(
     while std::time::Instant::now() < end {
         let got = footer_shell::shell(key, || {
             let env = [("PATH".into(), "/usr/bin:/bin".into())].into();
-            let argv = ["sh".into(), "-c".into(), script.clone().into()];
+            let argv = ["sh".into(), "-c".into(), after_login(&script)];
             Some(Shell::spawn(&argv, env, None))
         });
         if got.is_some() {
@@ -757,6 +851,35 @@ fn a_footer_start_put_off_is_not_spent() {
     let _ = fs::remove_dir_all(&h);
 }
 
+/// A request that comes before the footer's first read waits for the connection it opens; one with
+/// no connection to come does not.
+#[test]
+fn an_early_request_waits_for_the_footer_to_connect() {
+    let _registry = registry_test_lock();
+    let h = home("footer-early");
+    let key = "u@footer-early:22";
+    let secs = std::time::Duration::from_secs;
+    let hold = footer_shell::hold(key.to_owned());
+    let early = std::thread::Builder::new()
+        .spawn(move || footer_shell::wait_for_shell(key, secs(10)).is_some())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(starts(&h), 0, "waiting starts nothing");
+    assert!(footer(key, &h, READY, 10).is_some());
+    assert!(early.join().unwrap());
+    drop(hold);
+
+    let _hold = footer_shell::hold(key.to_owned());
+    assert!(footer(key, &h, "exit 255", 2).is_none());
+    let start = std::time::Instant::now();
+    assert!(footer_shell::wait_for_shell(key, secs(10)).is_none());
+    assert!(
+        start.elapsed() < secs(2),
+        "a refused login is not waited for"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
 /// Two sessions on one machine share one connection; the last one to end closes it, also while it
 /// is still connecting, and so does the app's exit.
 #[test]
@@ -812,4 +935,63 @@ fn a_footer_turned_off_closes_its_connection() {
     assert_eq!(starts(&h), 1);
     assert!(footer(key, &h, script, 10).is_some(), "on again");
     let _ = fs::remove_dir_all(&h);
+}
+
+/// A server whose temporary folder takes no more than a few KiB per file (a full disk): the
+/// request arrives short, but what is left of it is still valid base64.
+const FULL_TMP: &str = "trap '' XFSZ; ulimit -f 8; printf 'func$ '; exec sh";
+
+fn assert_no_space(r: &termigator_core::remote::as_user::Reply) {
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(r.rc != 0 && err.contains("no space"), "rc {} {err}", r.rc);
+}
+
+#[test]
+fn an_upload_into_a_full_temporary_folder_leaves_the_target_alone() {
+    let h = home("full-upload");
+    let sh = shell(FULL_TMP, &h);
+    assert!(matches!(sh.settle(), Step::Ready(_)));
+    let target = h.join("target");
+    fs::write(&target, "old").unwrap();
+    let script = format!("cat > {}", target.display());
+    let r = run(&sh, &script, Some(&vec![b'x'; 100_000]));
+    assert_no_space(&r);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    // The shell lives on, and what fits still works.
+    assert_eq!(run(&sh, &script, Some(b"new")).rc, 0);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+}
+
+#[test]
+fn a_command_that_did_not_fit_is_not_reported_as_done() {
+    let h = home("full-script");
+    let sh = shell(FULL_TMP, &h);
+    assert!(matches!(sh.settle(), Step::Ready(_)));
+    let marker = h.join("ran");
+    let script = format!("touch {}\n{}", marker.display(), ":\n".repeat(20_000));
+    assert_no_space(&run(&sh, &script, None));
+    assert!(!marker.exists(), "a cut command ran");
+}
+
+/// A decoder that loses the end and says nothing: only the sizes show it.
+#[test]
+fn a_silently_short_request_is_not_run() {
+    let h = home("short");
+    let fake = h.join("base64");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = -d ]; then /usr/bin/base64 -d | head -c 5; else exec /usr/bin/base64 \"$@\"; fi\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let sh = shell(
+        &format!(
+            "PATH={}:$PATH; export PATH; printf 'func$ '; exec sh",
+            h.display()
+        ),
+        &h,
+    );
+    assert!(matches!(sh.settle(), Step::Ready(_)));
+    assert_no_space(&run(&sh, "echo a long enough command", None));
 }

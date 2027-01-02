@@ -354,18 +354,7 @@ impl qobject::FilesHelper {
         let result = (|| -> Result<serde_json::Value, String> {
             let side = commander_side("side", &side_text)?;
             let value = commander_json("commander_copy_as", "item", &item_text)?;
-            let name = value
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "Invalid item name.".to_owned())?;
-            let is_dir = value
-                .get("isDir")
-                .and_then(serde_json::Value::as_bool)
-                .ok_or_else(|| "Invalid item folder flag.".to_owned())?;
-            let item = commander::Item {
-                name: name.as_bytes().to_vec(),
-                is_dir,
-            };
+            let item = commander_item(&value)?;
             match commander::copy_as(&side, &item, new_name.as_bytes())? {
                 commander::CopyAs::Computer {
                     source,
@@ -460,23 +449,25 @@ fn commander_items(text: &str) -> Result<Vec<commander::Item>, String> {
     let items = value
         .as_array()
         .ok_or_else(|| "Invalid items.".to_owned())?;
-    items
-        .iter()
-        .map(|item| {
-            let name = item
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "Invalid item name.".to_owned())?;
-            let is_dir = item
-                .get("isDir")
-                .and_then(serde_json::Value::as_bool)
-                .ok_or_else(|| "Invalid item folder flag.".to_owned())?;
-            Ok(commander::Item {
-                name: name.as_bytes().to_vec(),
-                is_dir,
-            })
-        })
-        .collect()
+    items.iter().map(commander_item).collect()
+}
+
+fn commander_item(item: &serde_json::Value) -> Result<commander::Item, String> {
+    if item.get("lossyName").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Err("This file name is not valid UTF-8.".to_owned());
+    }
+    let name = item
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Invalid item name.".to_owned())?;
+    let is_dir = item
+        .get("isDir")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "Invalid item folder flag.".to_owned())?;
+    Ok(commander::Item {
+        name: name.as_bytes().to_vec(),
+        is_dir,
+    })
 }
 
 fn commander_route_json(route: commander::Route) -> Result<serde_json::Value, String> {
@@ -555,4 +546,85 @@ fn commander_steps_json(
         out.push(json!({ "source": source, "target": target, "isDir": step.is_dir }));
     }
     Ok(json!({ "route": route, "moving": moving, "steps": out }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commander_routes_keep_windows_host_paths_and_reject_invalid_items() {
+        let from = commander_side(
+            "source",
+            r#"{"place":"host","key":"win","dir":"C:\\source"}"#,
+        )
+        .expect("Windows source");
+        let to = commander_side(
+            "target",
+            r#"{"place":"host","key":"win","dir":"C:\\target"}"#,
+        )
+        .expect("Windows target");
+        let files = commander_items(r#"[{"name":"résumé.txt","isDir":false}]"#).expect("files");
+        let route = commander::route(&from, &to, commander::Op::Move, &files).expect("move route");
+        assert_eq!(
+            commander_route_json(route).expect("QML route"),
+            json!({"route":"host","moving":true,"sources":[r"C:\source/résumé.txt"],"target":r"C:\target"})
+        );
+        assert_eq!(commander_items("{}"), Err("Invalid items.".to_owned()));
+        assert_eq!(
+            commander_items("[{}]"),
+            Err("Invalid item name.".to_owned())
+        );
+        assert_eq!(
+            commander_items(r#"[{"name":"one","isDir":"no"}]"#),
+            Err("Invalid item folder flag.".to_owned())
+        );
+        for (text, error) in [
+            ("{", "Invalid target."),
+            ("{}", "Invalid target place."),
+            (r#"{"place":"other"}"#, "Unknown place: other"),
+            (r#"{"place":"computer"}"#, "Invalid target folder."),
+        ] {
+            assert_eq!(commander_side("target", text), Err(error.to_owned()));
+        }
+    }
+
+    #[test]
+    fn commander_refuses_lossy_names_but_accepts_the_replacement_character() {
+        let item = r#"{"name":"bad�.txt","isDir":false,"lossyName":true}"#;
+        assert_eq!(
+            commander_items(&format!("[{item}]")),
+            Err("This file name is not valid UTF-8.".to_owned()),
+        );
+        let literal = item.replace("true", "false");
+        assert_eq!(
+            commander_items(&format!("[{literal}]")).expect("literal file name")[0].name,
+            "bad�.txt".as_bytes(),
+        );
+    }
+
+    #[test]
+    fn commander_refuses_to_change_transfer_paths_lossily_for_qml() {
+        let invalid = vec![0xff];
+        for (source, target) in [
+            (invalid.clone(), b"/destination".to_vec()),
+            (b"/source".to_vec(), invalid),
+        ] {
+            let route = commander::Route::Download {
+                moving: false,
+                steps: vec![commander::Step {
+                    source: source.clone(),
+                    target: target.clone(),
+                    is_dir: false,
+                }],
+            };
+            assert_eq!(commander_route_json(route), Err(NON_UTF8_TEXT.to_owned()));
+            let route = commander::Route::OnHost {
+                moving: false,
+                sources: vec![source],
+                target,
+            };
+            assert_eq!(commander_route_json(route), Err(NON_UTF8_TEXT.to_owned()));
+        }
+    }
 }

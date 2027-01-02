@@ -388,3 +388,48 @@ fn tighten_modes_closes_the_config_dir() {
     write_atomic(&p.config_path, "a: 1\n").expect("write");
     assert_eq!(mode(&p.config_path), 0o644);
 }
+
+/// A file the user broke by hand is reported, never replaced by what the program holds.
+#[test]
+fn a_broken_yaml_file_is_not_overwritten() {
+    for broken in ["config.yaml", "session.yaml"] {
+        let (_, p) = case_dir(&format!("broken-{broken}"));
+        save(&p, &cfg_with_conns("window: {width: 1111}\n"), false).expect("save");
+        let path = p.config_dir.join(broken);
+        let text = "connections: [unclosed\n";
+        fs::write(&path, text).expect("break");
+        let new = merge_defaults(&yaml(
+            "window: {width: 2222}\nconnections: [{host: new, user: u}]\n",
+        ));
+        let error = save(&p, &new, false).expect_err("must refuse");
+        assert!(error.to_string().contains(broken), "{error}");
+        assert_eq!(read(&path), text);
+        assert!(dot_files(&p.config_dir).is_empty());
+    }
+}
+
+/// A vault operation writes both files: when the second write fails, the first goes back, or the
+/// passwords would be sealed under a salt that was never saved.
+#[test]
+fn a_failed_config_write_rolls_the_session_back() {
+    let (base, mut p) = case_dir("rollback");
+    p.config_path = base.join("locked").join("config.yaml");
+    fs::create_dir(base.join("locked")).expect("dir");
+    save(&p, &cfg_with_conns("window: {width: 1111}\n"), false).expect("save");
+    let before = (read(&p.config_path), read(&p.session_path));
+    let locked = base.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("chmod");
+    // Root writes anywhere.
+    if fs::write(locked.join("probe"), "").is_ok() {
+        return;
+    }
+    let new = merge_defaults(&yaml(
+        "window: {width: 2222}\nconnections: [{host: new, user: u}]\n",
+    ));
+    let result = save(&p, &new, false);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("chmod");
+    assert!(result.is_err());
+    assert_eq!((read(&p.config_path), read(&p.session_path)), before);
+    assert!(!p.config_dir.join("session.yaml.bak").exists());
+    assert!(dot_files(&p.config_dir).is_empty());
+}

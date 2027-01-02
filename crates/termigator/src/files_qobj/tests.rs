@@ -94,6 +94,7 @@ fn sync_plan_rows_and_messages_follow_golden() {
         rel: rel.as_bytes().to_vec(),
         reason: "why",
         size,
+        destination: None,
     };
     let (rows, level, text) = plan_json(&[], &[]);
     assert_eq!(

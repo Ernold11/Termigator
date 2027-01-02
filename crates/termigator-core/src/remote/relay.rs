@@ -5,6 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::platform;
@@ -18,6 +19,38 @@ pub fn relay_base() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("termigator")
         .join("relay")
+}
+
+/// Relay jobs that may still have a folder on disk.
+static OPEN: Mutex<usize> = Mutex::new(0);
+static CLOSED: Condvar = Condvar::new();
+
+/// Counts one relay job until it is dropped, after the job removed its folder.
+pub struct Open(());
+
+impl Open {
+    #[allow(clippy::new_without_default)] // taking one has an effect
+    pub fn new() -> Self {
+        *OPEN.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self(())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        *OPEN.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        CLOSED.notify_all();
+    }
+}
+
+/// Waits until every (cancelled) relay job has removed its folder: the process must not end
+/// before, or a private copy of the user's files stays on disk. False when `limit` ran out.
+pub fn wait_closed(limit: Duration) -> bool {
+    let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (open, _) = CLOSED
+        .wait_timeout_while(open, limit, |n| *n > 0)
+        .unwrap_or_else(PoisonError::into_inner);
+    *open == 0
 }
 
 /// A fresh, unique folder path under `base`: the process id, the time in nanoseconds and a
@@ -180,6 +213,22 @@ mod tests {
         std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o555)).expect("chmod");
         cleanup(&dir).expect("cleanup");
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn waiting_ends_when_the_last_job_is_done() {
+        assert!(wait_closed(Duration::ZERO));
+        let (a, b) = (Open::new(), Open::new());
+        assert!(!wait_closed(Duration::from_millis(10)));
+        drop(a);
+        assert!(!wait_closed(Duration::from_millis(10)));
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(b);
+            });
+            assert!(wait_closed(Duration::from_secs(10)));
+        });
     }
 
     #[test]

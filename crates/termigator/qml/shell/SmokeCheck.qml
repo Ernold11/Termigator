@@ -1,6 +1,8 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Window
+import Termigator.Look
 import Termigator.Terminal.Probe
 
 // Smoke-test mode only (TERMIGATOR_SMOKE_TEST, see shell_qobj.rs; driven by tests/smoke.rs): checks
@@ -50,6 +52,27 @@ Item {
         return null;
     }
 
+    function matching(item, predicate) {
+        if (item.visible && predicate(item))
+            return item;
+        for (const child of item.children) {
+            const found = matching(child, predicate);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function shortcutButton(standard) {
+        const box = matching(dialog.contentItem, i => "standardButton" in i);
+        return box.standardButton(standard);
+    }
+
+    function conflictAction(text) {
+        const warning = matching(dialog.contentItem, i => "actions" in i && Array.from(i.actions).some(a => a.text === text));
+        return Array.from(warning.actions).find(a => a.text === text);
+    }
+
     function clickItem(item) {
         const p = item.mapToItem(null, item.width / 2, item.height / 2);
         Probe.click(shell, p.x, p.y, Qt.LeftButton, 1, 0);
@@ -96,9 +119,9 @@ Item {
             const more = all.menuAt(all.count - 1);
             expect(rows(more) === "File›,Edit›,View›", "More " + rows(more));
             expect(all.menuAt(13).icon.name !== "" && more.menuAt(0).icon.name !== "", "submenu icons " + all.menuAt(13).icon.name);
-            // Nothing the toolbar or the top of ☰ already shows.
+            // Nothing the toolbar names or the top of ☰ already shows; most of the bar's icons have no names.
             const session = rows(all.menuAt(10));
-            expect(rows(more.menuAt(0)).indexOf("New tab") < 0 && session.indexOf("Rename tab") >= 0 && session.indexOf("MultiExec") < 0 && session.indexOf("Duplicate tab") < 0, "repeated entries " + session);
+            expect(rows(more.menuAt(0)).indexOf("New tab") < 0 && session.indexOf("Rename tab") >= 0 && session.indexOf("MultiExec") >= 0 && session.indexOf("Duplicate tab") < 0, "repeated entries " + session);
             all.close();
             waitTicks = 0;
         },
@@ -155,15 +178,25 @@ Item {
         // Ctrl+Shift+B and F11 as key presses.
         () => {
             shell.requestActivate();
-            // The status bar: compact (small text, little padding), and it goes with the side panel.
+            // The status bar stays compact even when it outlives the side panel.
             const summary = shell.footer.contentItem.children[0];
-            expect(shell.footer.visible && shell.footer.height <= Math.ceil(summary.implicitHeight) + 4, "status bar height " + shell.footer.height + " for text " + summary.implicitHeight);
+            expect(shell.footer.visible && shell.footer.height <= Math.ceil(summary.implicitHeight) + (Look.styled ? 12 : 4), "status bar height " + shell.footer.height + " for text " + summary.implicitHeight);
             press(Qt.Key_B, Qt.ControlModifier | Qt.ShiftModifier);
             expect(!shell.sidebarVisible && !actionOf("view.sidebar").checked, "sidebar hidden");
-            expect(!shell.footer.visible, "status bar shown without the side panel");
+            expect(shell.footer.visible && summary.text === shell.statusMessage, "shared status bar missing or showing side panel status");
+            shell.controller.setWindowBool("resource_footer", false);
+            shell.controller.persist();
+            expect(!shell.footer.visible, "status bar shown without the side panel or resource footer");
             press(Qt.Key_B, Qt.ControlModifier | Qt.ShiftModifier);
             expect(shell.sidebarVisible && actionOf("view.sidebar").checked, "sidebar back");
+            waitTicks = 0;
+        },
+        () => {
+            if (shell.reveal < 1 && waitTicks++ < 20)
+                return retry;
             expect(shell.footer.visible, "status bar back with the side panel");
+            shell.controller.setWindowBool("resource_footer", true);
+            shell.controller.persist();
             // Search hosts shows its field from behind the Files tab and from a hidden panel.
             shell.sideTabBar.currentIndex = 1;
             shell.sidebarVisible = false;
@@ -191,9 +224,15 @@ Item {
         // The toolbar's buttons trigger their actions (Files is in FilesSmoke); the arrow next to New opens its menu.
         () => {
             let hits = [];
-            for (const id of ["file.new_tab", "view.split_right", "view.split_down", "session.multiexec", "tools.tunnels"]) {
+            for (const id of ["file.new_tab", "view.split_right", "session.multiexec"]) {
                 shell.shellActions.handle(id, () => hits.push(id));
                 const btn = findByName("tb_" + id, shell.header);
+                // Termigator style: MultiExec waits for a remote session; its action does not.
+                if (id === "session.multiexec" && btn !== null && !btn.enabled) {
+                    expect(shell.controller.ownStyle() && shell.multiexecEligible === 0 && actionOf(id).enabled, "MultiExec button disabled");
+                    actionOf(id).handler = null;
+                    continue;
+                }
                 if (id === "file.new_tab")
                     clickItem(findByName("tbNew", shell.header));
                 else {
@@ -204,9 +243,29 @@ Item {
                 actionOf(id).handler = null;
                 hits = [];
             }
+            // ☰ leaves out what the bar shows: at the smallest width too, every button is inside it.
+            const wide = shell.width;
+            shell.width = shell.minimumWidth;
+            for (const name of ["tbNew", "tbNewMenu", "tb_view.split_right", "tbSplitMenu", "tb_tools.tunnels", "tb_session.multiexec", "tbMenu"]) {
+                const btn = findByName(name, shell.header);
+                const at = btn.mapToItem(shell.header, 0, 0).x;
+                expect((btn.visible || name === "tbMenu") && at >= 0 && at + btn.width <= shell.header.width + 0.5, name + " at " + at + " + " + btn.width + " of " + shell.header.width);
+            }
+            shell.width = wide;
             clickItem(findByName("tbNewMenu", shell.header));
             expect(shell.header.newMenu !== null && shell.header.newMenu.visible, "New arrow opens the menu");
             shell.header.newMenu.close();
+            // The arrow next to Split: right and down.
+            shell.shellActions.handle("view.split_right", () => hits.push("right"));
+            shell.shellActions.handle("view.split_down", () => hits.push("down"));
+            clickItem(findByName("tbSplitMenu", shell.header));
+            const split = shell.header.splitMenu;
+            expect(split.visible && split.count === 2, "Split arrow opens the menu");
+            split.itemAt(1).action.trigger();
+            split.close();
+            expect(hits.join() === "down", "split down " + hits);
+            actionOf("view.split_right").handler = null;
+            actionOf("view.split_down").handler = null;
         },
         // File → Open config folder hands the config directory to the opener.
         () => {
@@ -221,12 +280,14 @@ Item {
             dialog = shell.shortcutsWindow;
             expect(dialog !== null, "no shortcuts dialog");
             expect(dialog.shownCount === shell.shortcuts.rows.filter(r => r.keys.length > 0).length, "rows with keys");
-            dialog.showAll = true;
+            const all = matching(dialog.contentItem, i => "text" in i && i.text.startsWith("Show all actions"));
+            all.click();
             expect(dialog.shownCount === shell.shortcuts.rows.length, "all rows");
-            dialog.filter("quit");
+            const search = matching(dialog.contentItem, i => "placeholderText" in i && i.placeholderText === "Search shortcuts…");
+            search.text = "quit";
             expect(dialog.shownCount === 1, "search quit: " + dialog.shownCount);
-            dialog.filter("");
-            dialog.showAll = false;
+            search.clear();
+            all.click();
             dialog.requestActivate();
             dialog.list.forceActiveFocus();
         },
@@ -244,6 +305,18 @@ Item {
             expect(dialog.recordingFor === "file.new_tab", "Enter records");
             Probe.key(dialog, Qt.Key_Escape, 0, "\x1b");
             expect(dialog.recordingFor === "" && dialog.draft["file.new_tab"].join() === "Ctrl+Shift+T", "Esc cancels: " + dialog.draft["file.new_tab"]);
+        },
+        () => {
+            dialog.list.currentItem.click();
+            expect(dialog.selectedId === "file.new_tab" && dialog.list.activeFocus, "clicking a shortcut row did not focus it");
+            const add = matching(dialog.contentItem, i => i instanceof QQC2.Button && i.text === "Add…");
+            add.click();
+            expect(dialog.recordingFor === "file.new_tab", "Add did not start listening for a shortcut");
+            add.click();
+            expect(dialog.recordingFor === "" && dialog.draft["file.new_tab"].join() === "Ctrl+Shift+T", "cancelling Add changed the shortcut");
+            dialog.setKeys("file.new_tab", []);
+            matching(dialog.contentItem, i => i instanceof QQC2.Button && i.text === "Default").click();
+            expect(dialog.draft["file.new_tab"].join() === "Ctrl+Shift+T", "Default did not restore the selected action's key");
         },
         // Editing: record Alt+Tab and Mouse 4 for Next tab, refuse the shell's Ctrl+C and a bare
         // key, see and resolve a conflict (a fixed key cannot be taken over), save.
@@ -266,16 +339,17 @@ Item {
             dialog.selectedId = "session.duplicate";
             dialog.setKeys("session.duplicate", ["Ctrl+Shift+T"]);
             expect(dialog.conflicts.length === 1 && dialog.clashText().includes("New tab"), "conflict with New tab: " + dialog.clashText());
-            dialog.takeKeys();
+            expect(!shortcutButton(QQC2.DialogButtonBox.Ok).enabled, "OK permits conflicting shortcuts");
+            conflictAction("Reassign").trigger();
             expect(dialog.conflicts.length === 0 && !dialog.draft["file.new_tab"].includes("Ctrl+Shift+T"), "taken over");
             dialog.setKeys("session.duplicate", ["F5"]);
             expect(dialog.conflicts.length === 1 && dialog.clashText().includes("Files (fixed key)") && !dialog.canTakeKeys(), "Files' F5 is fixed: " + dialog.clashText());
             dialog.setKeys("session.duplicate", ["Ctrl+Alt+D", "F5"]);
-            dialog.keepExisting();
+            conflictAction("Keep Existing").trigger();
             expect(dialog.conflicts.length === 0 && dialog.draft["session.duplicate"].join() === "Ctrl+Alt+D", "kept existing: " + dialog.draft["session.duplicate"]);
             dialog.setKeys("file.new_tab", ["Ctrl+Shift+T"]);
             dialog.setKeys("session.duplicate", []);
-            dialog.accept();
+            shortcutButton(QQC2.DialogButtonBox.Ok).click();
             expect(shell.shortcutsWindow === null || !shell.shortcutsWindow.visible, "dialog closed after OK");
             shell.requestActivate();
         },
@@ -306,11 +380,52 @@ Item {
         () => {
             actionOf("settings.shortcuts").trigger();
             dialog = shell.shortcutsWindow;
-            dialog.restoreDefaults();
+            shortcutButton(QQC2.DialogButtonBox.RestoreDefaults).click();
             expect(!dialog.draft["view.next_tab"].includes("Alt+Tab"), "defaults back");
-            dialog.setKeys("view.prev_tab", ["F7"]);
-            dialog.accept();
-            expect(actionOf("view.prev_tab").shortcut === "F7" && shell.shortcuts.mouse["BackButton"] === undefined, "defaults live");
+            shortcutButton(QQC2.DialogButtonBox.Cancel).click();
+            expect(!dialog.visible && shell.shortcuts.keys["view.next_tab"].includes("Alt+Tab"), "Cancel applied the restored defaults");
+        },
+        () => {
+            actionOf("settings.shortcuts").trigger();
+            dialog = shell.shortcutsWindow;
+            expect(dialog.draft["view.next_tab"].includes("Alt+Tab"), "reopened dialog lost the saved binding");
+            shortcutButton(QQC2.DialogButtonBox.RestoreDefaults).click();
+            dialog.setKeys("view.prev_tab", ["Ctrl+Shift+F7"]);
+            shortcutButton(QQC2.DialogButtonBox.Ok).click();
+            expect(actionOf("view.prev_tab").shortcut === "Ctrl+Shift+F7" && shell.shortcuts.mouse["BackButton"] === undefined, "defaults live");
+        },
+        () => {
+            actionOf("settings.shortcuts").trigger();
+            dialog = shell.shortcutsWindow;
+            dialog.setKeys("view.prev_tab", []);
+            dialog.requestActivate();
+        },
+        () => {
+            if (!dialog.active)
+                return retry;
+            Probe.key(dialog, Qt.Key_Escape, Qt.NoModifier, "");
+            expect(!dialog.visible && actionOf("view.prev_tab").shortcut === "Ctrl+Shift+F7", "Escape saved the shortcuts draft");
+            dialog = shell.openTips();
+            dialog.requestActivate();
+        },
+        () => {
+            if (!dialog.active)
+                return retry;
+            const scroll = matching(dialog.contentItem, i => i instanceof QQC2.ScrollView);
+            scroll.forceActiveFocus();
+            Probe.key(dialog, Qt.Key_PageDown, Qt.NoModifier, "");
+            expect(scroll.contentItem.contentY > 0, "Page Down did not scroll the host tips");
+            Probe.key(dialog, Qt.Key_Escape, Qt.NoModifier, "");
+            expect(!dialog.visible, "Escape did not close the host tips");
+        },
+        // A step later: the closed window is destroyed only then.
+        () => {
+            dialog = shell.openTips();
+        },
+        () => {
+            const box = matching(dialog.contentItem, i => i instanceof QQC2.DialogButtonBox);
+            box.standardButton(QQC2.DialogButtonBox.Close).click();
+            expect(!dialog || !dialog.visible, "Close did not dismiss the host tips");
         },
         // Status messages replace the summary for a while.
         () => {

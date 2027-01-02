@@ -4,6 +4,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 
 // The list of one side of Files, the rows of a `FilesCore` (a host or this computer):
 // five columns (Permissions and Owner opt-in through the header's context menu), sorted like a
@@ -43,6 +44,9 @@ FocusScope {
     // the arrows and a plain click move only the cursor, Insert / Space toggle the row under it,
     // and ".." is never selected.
     property bool commanderKeys: false
+    readonly property color commanderAccent: commanderKeys
+        ? Look.readableAccent(Look.styled ? Look.accent : Kirigami.Theme.highlightColor, Look.styled ? Look.side : Kirigami.Theme.backgroundColor)
+        : "transparent"
     // Commander quick search: typing printable keys moves the cursor (not the selection) to the
     // first row whose name starts with the text, else contains it. `searchFailed` colours the
     // indicator the negative way and leaves the cursor where it was.
@@ -66,12 +70,19 @@ FocusScope {
     // grip fits the column to its widest cell (as in a spreadsheet). The header menu's "Reset
     // column widths" forgets them.
     readonly property var defaultWidths: ({
-            "size": 74,
-            "modified": 132,
+            "size": Look.styled ? Math.max(40, Math.min(64, Math.floor(width * 0.18))) : 74,
+            "modified": Look.styled ? Math.ceil(dateMetrics.advanceWidth) + columnPadding : 132,
             "permissions": 92,
             "owner": 112
         })
     property var widths: ({})
+    // A narrow list shows the day only, the time is in the row's tooltip; a width the user chose
+    // keeps the whole date. From `width`: what follows from the columns would loop.
+    readonly property bool shortDate: Look.styled && width < 340 && !(widths.modified >= 40)
+    readonly property int leftInset: Look.styled ? 10 : 4
+    readonly property int rightInset: Look.styled ? 12 : 4
+    readonly property int columnPadding: Look.styled ? 6 : 0
+    readonly property int rowHeight: Math.max(Look.styled ? 26 : 22, Math.ceil(metrics.height) + 4)
 
     // Name's own minimum: the default one, or what a grip drag / double click set.
     property int nameMinimumWidth: 80
@@ -85,14 +96,15 @@ FocusScope {
     // Both bars' need comes from what neither bar changes (not vbar.visible, not the list's own
     // height): otherwise viewWidth → hbar → list height → vbar → viewWidth loops (org.kde.breeze).
     readonly property real listRoom: listColumn.height - (headerBox.visible ? headerBox.height : 0)
-    readonly property bool columnsOverflow: nameMin + fixedWidth() + 8 > listView.width - (listView.contentHeight > listRoom ? barWidth : 0) + 1
+    readonly property real minimumRowWidth: nameMin + fixedWidth() + leftInset + rightInset
+    readonly property bool columnsOverflow: minimumRowWidth > listView.width - (listView.contentHeight > listRoom ? barWidth : 0) + 1
     readonly property real scrollBarWidth: listView.contentHeight > listRoom - (columnsOverflow ? hbar.implicitHeight : 0) ? barWidth : 0
     readonly property real viewWidth: listView.width - scrollBarWidth
-    // Room for the columns inside a row's 4 px margins without scrolling.
-    readonly property real columnsRoom: viewWidth - 8
+    // Room for the columns inside a row's margins without scrolling.
+    readonly property real columnsRoom: viewWidth - leftInset - rightInset
     // A row's width: the view's, or more when the columns are wider, and then the list scrolls
     // sideways with its header.
-    readonly property real rowWidth: Math.max(viewWidth, nameMin + fixedWidth() + 8)
+    readonly property real rowWidth: Math.max(viewWidth, minimumRowWidth)
     // The rightmost column shown: Name's room ends at the panel's edge, so does this one.
     readonly property int lastColumn: optionalColumns && showOwner ? 4 : (optionalColumns && showPermissions ? 3 : 2)
     readonly property string lastKey: optionalColumns && showOwner ? "owner" : (optionalColumns && showPermissions ? "permissions" : "modified")
@@ -152,6 +164,13 @@ FocusScope {
         font: Kirigami.Theme.defaultFont
     }
 
+    TextMetrics {
+        id: dateMetrics
+
+        font: metrics.font
+        text: fl.shortDate ? "0000-00-00" : "0000-00-00 00:00"
+    }
+
     function loadWidths() {
         widths = JSON.parse(files.columnWidths());
     }
@@ -188,7 +207,7 @@ FocusScope {
 
     // The selected rows that are files or folders (not "..").
     function entryRows() {
-        return selection.filter(r => info(r).kind === "entry");
+        return files ? selection.filter(r => info(r).kind === "entry") : [];
     }
 
     function setCurrent(row, select) {
@@ -371,7 +390,7 @@ FocusScope {
             event.accepted = true;
             return;
         }
-        const page = Math.max(1, Math.floor(listView.height / 22) - 1);
+        const page = Math.max(1, Math.floor(listView.height / rowHeight) - 1);
         const busy = !files.hasTarget || files.busy;
         if (fl.commanderKeys && mods === 0 && key === Qt.Key_Insert) {
             const row = currentRow >= 0 ? currentRow : 0;
@@ -455,9 +474,9 @@ FocusScope {
         contextMenu = menuComponent.createObject(fl);
         for (const e of entries) {
             if (e === "-")
-                contextMenu.addItem(separatorComponent.createObject(null));
+                contextMenu.addItem(separatorComponent.createObject(contextMenu.contentItem));
             else {
-                const item = itemComponent.createObject(null, {
+                const item = itemComponent.createObject(contextMenu.contentItem, {
                     "text": e.text,
                     "run": e.fn,
                     "shortcutText": e.keys || ""
@@ -548,7 +567,7 @@ FocusScope {
         QQC2.Frame {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            padding: 1
+            padding: Look.styled ? 0 : 1
 
             ColumnLayout {
                 id: listColumn
@@ -572,14 +591,30 @@ FocusScope {
                     HeaderCell {
                         anchors.fill: parent
                         position: "only"
+                        visible: !Look.styled
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: Look.styled
+                        color: Look.hover
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        visible: Look.styled
+                        color: Look.line
                     }
 
                     RowLayout {
                         id: header
 
                         // Lined up with the rows' columns and scrolled with the list.
-                        x: 4 - listView.contentX
-                        width: fl.rowWidth - 8
+                        x: fl.leftInset - listView.contentX
+                        width: fl.rowWidth - fl.leftInset - fl.rightInset
                         height: parent.height
                         spacing: 0
 
@@ -627,14 +662,17 @@ FocusScope {
                                 Layout.minimumWidth: column === 0 ? fl.nameWidth : fl.widthFor(widthKey)
                                 visible: column < 3 || (fl.optionalColumns && (column === 3 ? fl.showPermissions : fl.showOwner))
                                 text: modelData.text
+                                leftInset: column === 0 ? 0 : fl.columnPadding
+                                rightInset: fl.columnPadding
+                                alignRight: column === 1
                                 sortState: fl.files !== null && fl.files.sortColumn === column ? (fl.files.ascending ? 1 : 2) : 0
                                 // The last one shown is the "end" section: no separator of its own next to
                                 // the frame's border.
                                 readonly property bool last: column === fl.lastColumn
                                 position: column === 0 ? "beginning" : (last ? "end" : "middle")
-                                extendLeft: column === 0 ? 4 : 0
+                                extendLeft: column === 0 ? fl.leftInset : 0
                                 // The last one also covers the strip above the vertical scroll bar.
-                                extendRight: last ? 4 + fl.scrollBarWidth : 0
+                                extendRight: last ? fl.rightInset + fl.scrollBarWidth : 0
 
                                 MouseArea {
                                     anchors.fill: parent
@@ -702,6 +740,9 @@ FocusScope {
                     QQC2.ScrollBar.vertical: QQC2.ScrollBar {
                         id: vbar
                     }
+                    // Commander's Alt+I: KDE's style gives every named button an Alt+letter of its own,
+                    // and a shortcut wins over a key the list does not claim.
+                    Keys.onShortcutOverride: event => event.accepted = fl.commanderKeys && event.key === Qt.Key_I && event.modifiers === Qt.AltModifier
                     Keys.onPressed: event => fl.listKey(event)
                     Keys.onTabPressed: event => fl.tabKey(event)
 
@@ -736,15 +777,27 @@ FocusScope {
                         required property string tooltip
 
                         readonly property bool selected: fl.selection.includes(index)
-                        readonly property color textColor: selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                        readonly property bool current: index === fl.currentRow
+                        readonly property bool cursor: current && listView.activeFocus
+                        readonly property bool marked: fl.commanderKeys && selected
+                        readonly property color textColor: marked ? fl.commanderAccent : selected
+                            ? (Look.styled ? Look.selectedText : Kirigami.Theme.highlightedTextColor)
+                            : Kirigami.Theme.textColor
+                        readonly property color metadataColor: Look.styled && !selected ? Look.muted : textColor
 
                         width: fl.rowWidth
-                        height: Math.max(22, nameLabel.implicitHeight + 4)
-                        // Commander: the cursor row is tinted, so it shows apart from the selection.
-                        color: selected ? Kirigami.Theme.highlightColor : (fl.commanderKeys && index === fl.currentRow && listView.activeFocus ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3) : (index % 2 === 1 ? Kirigami.Theme.alternateBackgroundColor : "transparent"))
-                        border.width: index === fl.currentRow && listView.activeFocus ? 1 : 0
-                        // On a selected row a highlight frame vanishes into the fill: take the text's colour.
-                        border.color: selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.highlightColor
+                        height: fl.rowHeight
+                        radius: Look.styled ? Look.radius : 0
+                        color: {
+                            if (selected && !fl.commanderKeys)
+                                return Look.styled ? Look.selected : Kirigami.Theme.highlightColor;
+                            const fill = Look.styled && area.containsMouse ? Look.hover
+                                : index % 2 === 1 ? (Look.styled ? Look.stripe : Kirigami.Theme.alternateBackgroundColor) : "transparent";
+                            return fl.commanderKeys && cursor ? Qt.tint(fill, Qt.alpha(Kirigami.Theme.textColor, 0.08)) : fill;
+                        }
+                        border.width: (fl.commanderKeys ? current : cursor && !Look.styled) ? 1 : 0
+                        border.color: fl.commanderKeys ? Qt.alpha(Kirigami.Theme.textColor, cursor ? 1 : 0.4)
+                            : selected ? textColor : Kirigami.Theme.highlightColor
 
                         // Dragged out as `dragMime` says.
                         Item {
@@ -760,8 +813,8 @@ FocusScope {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 4
-                            anchors.rightMargin: 4
+                            anchors.leftMargin: fl.leftInset
+                            anchors.rightMargin: fl.rightInset
                             spacing: 0
 
                             Kirigami.Icon {
@@ -770,43 +823,54 @@ FocusScope {
                                 source: item.iconName
                             }
                             QQC2.Label {
-                                id: nameLabel
-
                                 Layout.preferredWidth: Math.max(0, fl.nameWidth - 20)
                                 Layout.minimumWidth: Math.max(0, fl.nameWidth - 20)
                                 Layout.leftMargin: 4
+                                objectName: fl.commanderKeys ? "commanderRowName" : ""
                                 text: item.name
                                 textFormat: Text.PlainText // a server's name is no markup
                                 elide: Text.ElideMiddle
                                 color: item.textColor
+                                Binding on font.bold {
+                                    when: fl.commanderKeys
+                                    value: item.marked
+                                }
                             }
                             QQC2.Label {
                                 Layout.preferredWidth: fl.widthFor("size")
                                 Layout.minimumWidth: fl.widthFor("size")
                                 text: fl.sizeText(item.index, item.sizeText)
-                                color: item.textColor
+                                rightPadding: fl.columnPadding
+                                horizontalAlignment: Look.styled ? Text.AlignRight : Text.AlignLeft
+                                elide: Text.ElideRight
+                                color: item.metadataColor
                             }
                             QQC2.Label {
                                 Layout.preferredWidth: fl.widthFor("modified")
                                 Layout.minimumWidth: fl.widthFor("modified")
-                                text: item.mtime
+                                // `ls` listings have "Dec 28 19:55": shown whole.
+                                text: fl.shortDate && /^\d{4}-\d\d-\d\d /.test(item.mtime) ? item.mtime.slice(0, 10) : item.mtime
+                                leftPadding: fl.columnPadding
                                 elide: Text.ElideRight
-                                color: item.textColor
+                                color: item.metadataColor
                             }
                             QQC2.Label {
                                 Layout.preferredWidth: fl.widthFor("permissions")
                                 Layout.minimumWidth: fl.widthFor("permissions")
                                 visible: fl.optionalColumns && fl.showPermissions
                                 text: item.mode
-                                color: item.textColor
+                                leftPadding: fl.columnPadding
+                                elide: Text.ElideRight
+                                color: item.metadataColor
                             }
                             QQC2.Label {
                                 Layout.preferredWidth: fl.widthFor("owner")
                                 Layout.minimumWidth: fl.widthFor("owner")
                                 visible: fl.optionalColumns && fl.showOwner
                                 text: item.owner
+                                leftPadding: fl.columnPadding
                                 elide: Text.ElideRight
-                                color: item.textColor
+                                color: item.metadataColor
                             }
                             Item {
                                 Layout.fillWidth: true
@@ -822,7 +886,7 @@ FocusScope {
                             drag.target: item.kind === "entry" ? dragProxy : null
                             drag.threshold: Application.styleHints.startDragDistance
                             QQC2.ToolTip.visible: containsMouse && item.tooltip !== ""
-                            QQC2.ToolTip.text: fl.plainTip(item.tooltip)
+                            QQC2.ToolTip.text: fl.plainTip(item.tooltip + (fl.shortDate && item.mtime !== "" ? "\n" + item.mtime : ""))
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             onPressed: mouse => {
                                 listView.forceActiveFocus(Qt.MouseFocusReason);
@@ -906,7 +970,7 @@ FocusScope {
                 font: Kirigami.Theme.defaultFont
                 padding: 3
                 background: Rectangle {
-                    color: fl.searchFailed ? Kirigami.Theme.negativeBackgroundColor : Kirigami.Theme.alternateBackgroundColor
+                    color: fl.searchFailed ? Look.notice(Kirigami.Theme.negativeTextColor) : Kirigami.Theme.alternateBackgroundColor
                     border.color: fl.searchFailed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.highlightColor
                     border.width: 1
                     radius: 3
@@ -929,6 +993,7 @@ FocusScope {
 
     QQC2.Menu {
         id: headerMenu
+        objectName: "fileHeaderMenu"
 
         QQC2.MenuItem {
             objectName: "colPermissions"

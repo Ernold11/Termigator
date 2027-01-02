@@ -11,16 +11,25 @@ window:
   default_terminal: embedded # or: external
   # Qt Quick Controls style, also set in Settings > Configure Termigator > Appearance.
   # Empty/absent = org.kde.desktop; on Windows org.kde.breeze (a saved org.kde.desktop counts
-  # as that there). Applies after a restart.
+  # as that there). Applies after a restart. Termigator.Style is the look
+  # of its own that new installations start with.
   # quick_style: org.kde.desktop
+  # The theme of Termigator.Style: termigator (default), neutral, breeze, black, navy, windows-11, catppuccin,
+  # rose-pine, tokyo-night, kanagawa, gruvbox or vesper. Light or dark: ui_theme (the last four are dark only).
+  # theme: termigator
+  # Accent color (Settings > Appearance): "#rrggbb", or "desktop" for the desktop's even where the
+  # theme has its own. Empty (default): the theme's, else the desktop's.
+  # accent_color: ""
   # The Hosts / Files panel left or right of the terminals (Settings > Appearance).
   # sidebar_side: left
   # Keep that panel on the tab you chose: opening a session does not bring Files to the front
   # (Settings > Appearance, or right-click the Hosts / Files tabs).
   # sidebar_keep_tab: false
-  # Show the experimental Commander tab (two file columns); off by default. Also in
-  # Settings > Application > Experimental.
-  # commander_experimental: false
+  # The accent line over the active pane while the window is split (Settings > Appearance).
+  # active_pane_line: true
+  # Short animations of the side panel, folders, menus and windows; none either way when the
+  # system has them turned off. Settings > Appearance.
+  # animations: true
   # Also pop up a window when an embedded session ends on its own (dropped link, remote
   # logout, failed connect). Off by default: the dead tab itself shows a
   # "Session stopped" prompt (R = restart, Enter = close tab, S = save output).
@@ -30,14 +39,16 @@ window:
   # transfers and tunnels keep running) or exit. "Remember my choice" in that dialog sets it.
   # Exit in the tray menu (or File > Quit) always ends everything. Without the tray icon the close
   # button exits. Older configs' close_to_tray: true still means tray.
-  # Also in Settings > Configure Termigator > Application > Close behavior.
+  # Also in Settings > Configure Termigator > Application > Close button.
   # close_action: ask
   # At startup and every 3 hours ask GitHub for the latest release and show a banner when it is
   # newer (nothing is downloaded). Also in Settings > Configure Termigator > Application.
   check_updates: true
-  # The CPU / RAM / disk / network row under terminals and file lists. false: nothing is read and,
+  # The active pane's CPU / RAM / disk / network in the status bar. false: nothing is read and,
   # on Windows, no extra connection is opened. Also in Settings > Appearance.
   # resource_footer: true
+  # true: show the footer under each terminal or file list instead. Settings > Appearance.
+  # resource_footer_per_pane: false
   # Its colors. true: "Quiet", gray until a value needs attention. Settings > Appearance.
   # resource_footer_quiet: false
   # Starting Termigator again brings the running window forward (also from the tray) instead of
@@ -78,11 +89,12 @@ launch:
   # Embedded terminal only (ignored for external / Konsole):
   embedded_pyte_history: 10000 # terminal scrollback in lines (historic key name)
   # shell_executable: /bin/zsh
-  # Embedded terminal appearance. When unset, Termigator follows your KDE Konsole default
-  # profile (color scheme + font); Konsole's own schemes like "Breeze" are picked up too.
+  # Embedded terminal appearance. When unset, one of Termigator's own themes brings its colors;
+  # otherwise your KDE Konsole default profile decides (color scheme + font). Konsole's own
+  # schemes like "Breeze" are picked up too.
   # font_family: JetBrains Mono # unset = Konsole's font, else first installed monospace
   # font_size: 11              # unset = Konsole's font size
-  # color_scheme: DarkPastels  # unset = Konsole's scheme (e.g. Breeze); else matches light/dark UI
+  # color_scheme: DarkPastels  # unset = the theme's, or Konsole's scheme (e.g. Breeze)
 
 favorites:
   - label: local shell

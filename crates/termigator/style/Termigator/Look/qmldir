@@ -1,0 +1,3 @@
+module Termigator.Look
+depends QtQuick auto
+singleton Look 6.0 Look.qml

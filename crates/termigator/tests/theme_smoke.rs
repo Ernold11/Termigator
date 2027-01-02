@@ -65,6 +65,9 @@ fn dark_switches_to_light_without_a_restart() {
 /// writes to kdeglobals for that accent), at once and stored.
 #[test]
 fn a_chosen_accent_colours_the_selection_like_plasma() {
+    if common::styled() {
+        return; // KDE's colours, which our own themes replace
+    }
     let mut run = common::launch(
         "theme-accent",
         "window: {ui_theme: dark}\n",
@@ -91,6 +94,7 @@ fn hamburger_submenu_entries_ask_for_small_icons() {
         "FluentWinUI3",
         "org.kde.desktop",
         "org.kde.breeze",
+        "Termigator.Style",
     ] {
         let log = common::run_check(
             &format!("menu-icons-{style}"),
@@ -101,12 +105,33 @@ fn hamburger_submenu_entries_ask_for_small_icons() {
     }
 }
 
+/// The Files tool bar and the MultiExec / Tunnels buttons of the Termigator style.
+#[cfg(unix)]
+#[test]
+fn styled_toolbars_behave() {
+    // A home with a file, for the local shell's row.
+    let home =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("termigator-toolbars-home");
+    std::fs::create_dir_all(&home).expect("home dir");
+    std::fs::write(home.join("a.txt"), "a").expect("a file");
+    let mut run = common::launch_env(
+        "toolbars",
+        "window: {quick_style: Termigator.Style, confirm_close: false}\n",
+        &["--smoke-check=shell/ToolbarSmoke.qml"],
+        &[("HOME", home.to_str().expect("utf-8 path"))],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}: {log}");
+    assert!(log.contains("toolbar checked"), "{log}");
+}
+
 /// The host menu's icons, texts and keys stand in columns, dots of the Label submenu included
 /// (entries with a key used to stand 3 px off, 10 px in org.kde.breeze); a menu cut by a small
 /// window shows its scroll bar beside the entries.
 #[test]
 fn host_menu_entries_line_up() {
-    for style in ["org.kde.desktop", "org.kde.breeze"] {
+    for style in ["org.kde.desktop", "org.kde.breeze", "Termigator.Style"] {
         let log = common::run_check(
             &format!("menu-columns-{style}"),
             &format!(
@@ -115,6 +140,22 @@ fn host_menu_entries_line_up() {
             "sidebar/MenuColumnsCheck.qml",
         );
         assert!(log.contains("menu columns host | "), "{style}: {log}");
+    }
+}
+
+/// Menu entries had no owner: a garbage collection while a menu was open deleted them, and the app
+/// crashed on Label > (a label) of a folder.
+#[test]
+fn menu_entries_outlive_a_garbage_collection() {
+    for style in ["org.kde.desktop", "Termigator.Style"] {
+        let log = common::run_check(
+            &format!("menu-stress-{style}"),
+            &format!(
+                "window: {{quick_style: {style}}}\ngroup_environments: {{prod: production}}\nconnections:\n- {{label: web, host: 192.0.2.1, group: prod}}\n- {{label: db, host: 192.0.2.2}}\n"
+            ),
+            "shell/MenuStressCheck.qml",
+        );
+        assert!(log.contains("menu stress checked"), "{style}: {log}");
     }
 }
 
@@ -149,6 +190,9 @@ fn windows_shows_a_chosen_radio_and_checkbox() {
 #[cfg(target_os = "linux")]
 #[test]
 fn automatic_keeps_plasmas_colours_with_another_widget_style() {
+    if common::styled() {
+        return; // KDE's colours, which our own themes replace
+    }
     let plugin = "platformthemes/KDEPlasmaPlatformTheme6.so";
     if ![
         "/usr/lib/qt6/plugins",
@@ -186,4 +230,132 @@ fn automatic_keeps_plasmas_colours_with_another_widget_style() {
     let log = run.log();
     assert!(status.success(), "exit {status}, stderr:\n{log}");
     assert!(log.contains("highlight #009014"), "{log}");
+}
+
+/// A theme that is only dark, with Automatic on a light desktop: every look at the desktop's scheme
+/// switched the program to light and back to dark, which asked for another look, without end.
+/// Needs a platform theme that reports both changes: GTK's does (GNOME, Cinnamon), Plasma's does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dark_theme_on_a_light_desktop_settles() {
+    let plugin = "platformthemes/libqgtk3.so";
+    if ![
+        "/usr/lib/qt6/plugins",
+        "/usr/lib64/qt6/plugins",
+        "/usr/lib/x86_64-linux-gnu/qt6/plugins",
+    ]
+    .iter()
+    .any(|dir| std::path::Path::new(dir).join(plugin).exists())
+    {
+        eprintln!("skipped: Qt's GTK platform theme is not installed");
+        return;
+    }
+    let desktop = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("gtk-light");
+    std::fs::create_dir_all(&desktop).expect("desktop config dir");
+    let mut run = common::launch_env(
+        "theme-dark-on-light",
+        "window: {quick_style: Termigator.Style, ui_theme: auto}\n",
+        &[
+            "--smoke-check=shell/ThemeSwitchCheck.qml",
+            "--switch-theme=auto",
+            "--theme=gruvbox",
+        ],
+        &[
+            ("QT_QPA_PLATFORMTHEME", "gtk3"),
+            ("XDG_CURRENT_DESKTOP", "GNOME"),
+            ("GTK_THEME", "Adwaita"),
+            // Not the developer's own desktop, which may be dark.
+            ("XDG_CONFIG_HOME", desktop.to_str().expect("utf-8 path")),
+            ("DBUS_SESSION_BUS_ADDRESS", "disabled:"),
+        ],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}, stderr:\n{log}");
+    let changes: u32 = log
+        .lines()
+        .find_map(|l| l.split_once("scheme changes ")?.1.trim().parse().ok())
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(changes <= 2, "{changes} changes of light and dark\n{log}");
+}
+
+/// Our own icons are in the binary: drawn in the text's colour in every style, light and dark, also
+/// where KDE's icon loader finds them (platform theme "kde", if it is installed).
+#[test]
+fn own_icons_are_drawn_in_every_style() {
+    for style in ["Termigator.Style", "org.kde.desktop", "Fusion"] {
+        for (mode, platform) in [
+            ("light", ""),
+            ("light", "kde"),
+            ("dark", ""),
+            ("dark", "kde"),
+        ] {
+            let mut run = common::launch_env(
+                &format!("own-icons-{style}-{mode}-{platform}"),
+                &format!("window: {{quick_style: {style}, ui_theme: {mode}}}\n"),
+                &["--smoke-check=shell/OwnIconsCheck.qml"],
+                &[("QT_QPA_PLATFORMTHEME", platform)],
+            );
+            let status = run.wait(60, |_| {});
+            let log = run.log();
+            assert!(status.success(), "exit {status}, stderr:\n{log}");
+            assert!(
+                style != "Termigator.Style"
+                    || log.lines().any(|l| l.ends_with("text native, main OK")),
+                "{mode} {platform}: {log}"
+            );
+            let drawn: Vec<u32> = log
+                .lines()
+                .filter_map(|l| l.split_once("termigator smoke: icon "))
+                .filter_map(|(_, l)| l.split_whitespace().last()?.parse().ok())
+                .collect();
+            assert!(
+                drawn.len() == 7 && drawn.iter().all(|n| *n > 15),
+                "{style} {mode} {platform}: {drawn:?}\n{log}"
+            );
+        }
+    }
+}
+
+/// The ring of a tab that connects is visible: Basic's own is black, lost on a dark window.
+#[test]
+fn the_busy_ring_stands_out_from_the_window() {
+    for mode in ["dark", "light"] {
+        let log = common::run_check(
+            &format!("busy-{mode}"),
+            &format!("window: {{quick_style: Termigator.Style, ui_theme: {mode}}}\n"),
+            "shell/BusyCheck.qml",
+        );
+        let seen: u32 = log
+            .lines()
+            .find_map(|l| {
+                l.split_once("termigator smoke: busy ")?
+                    .1
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("{mode}: {log}"));
+        assert!(seen > 40, "{mode}: {seen} visible pixels\n{log}");
+    }
+}
+
+/// Every theme of the Termigator style starts, light and dark, with its icons and without an error.
+#[test]
+fn every_theme_starts() {
+    for theme in termigator_core::theme::THEMES.iter() {
+        for mode in ["light", "dark"] {
+            let log = common::run_check(
+                &format!("look-{}-{mode}", theme.id),
+                &format!(
+                    "window: {{quick_style: Termigator.Style, theme: {}, ui_theme: {mode}}}\n",
+                    theme.id
+                ),
+                "shell/LookCheck.qml",
+            );
+            for bad in ["not found", "cannot write the theme", "Binding loop"] {
+                assert!(!log.contains(bad), "{} {mode}: {bad}\n{log}", theme.id);
+            }
+        }
+    }
 }

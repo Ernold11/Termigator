@@ -149,3 +149,27 @@ fn quick_entry_resolves_a_saved_host_or_builds_an_ssh_target() {
             .is_some_and(|e| e.starts_with("Use user@host"))
     );
 }
+
+#[test]
+fn edited_shortcuts_keep_explicitly_disabled_actions_and_reject_malformed_drafts() {
+    let parse = |text| draft_bindings("test", &QString::from(text));
+    let draft = parse(r#"{"file.open": ["Ctrl+O", "Ctrl+Shift+O"], "file.close": []}"#);
+    assert_eq!(draft["file.open"], ["Ctrl+O", "Ctrl+Shift+O"]);
+    assert_eq!(draft["file.close"], Vec::<String>::new());
+    assert!(parse(r#"{"file.open": true}"#).is_empty());
+}
+
+#[test]
+fn a_password_that_cannot_be_encrypted_warns_once_not_at_every_save() {
+    let mut warned = false;
+    let shown = [
+        Seal::Failed,
+        Seal::Failed,
+        Seal::NeedsUnlock,
+        Seal::Failed,
+        Seal::Sealed,
+        Seal::Failed,
+    ]
+    .map(|seal| warn_unsealed(seal, &mut warned));
+    assert_eq!(shown, [true, false, false, false, false, true]);
+}

@@ -87,6 +87,7 @@ fn build_scp_command_impl(
     env: &Env,
     require_local: bool,
 ) -> Result<String, String> {
+    crate::remote::containers::host_only(conn, "SCP")?;
     let host = strip_space(&text(conn.get("host"))).to_owned();
     let user = strip_space(&text(conn.get("user"))).to_owned();
     if host.is_empty() || user.is_empty() {
@@ -313,6 +314,7 @@ fn scp_argv_with_impl(
     if !splice_opts(&mut argv, "scp", &opts) {
         return Err(SHAPE.to_owned());
     }
+    // An upload writes through links inside an existing folder: see `remote::upload_links`.
     if t.recursive && !argv.iter().any(|a| a == "-r") {
         splice_opts(&mut argv, "scp", &["-r".to_owned()]);
     }
@@ -353,6 +355,7 @@ pub fn sftp_resume_argv_with(
     r: &SftpResume,
     env: &Env,
 ) -> Result<(Vec<String>, String), String> {
+    crate::remote::containers::host_only(conn, "SFTP resume")?;
     const SHAPE: &str = "Could not build the sftp command.";
     // The batch file is line-oriented (`!cmd` runs a local command) and a quoted word
     // cannot hold a line break, so a server-sent name with one would add a line of its own.

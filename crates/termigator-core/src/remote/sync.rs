@@ -86,6 +86,8 @@ pub struct Node {
     pub size: i64,
     /// Whole-second modification time.
     pub mtime: i64,
+    /// Fractional part of the modification time for rechecking a sync copy.
+    pub mtime_nanos: i32,
 }
 
 /// Which side the copies go to.
@@ -151,6 +153,8 @@ pub struct SyncAction {
     pub reason: &'static str,
     /// Bytes of the file to copy (0 for the other operations).
     pub size: i64,
+    /// The file this copy would replace, if it exists.
+    pub destination: Option<Node>,
 }
 
 /// A one-way copy of a file that is older than the one it replaces (upload).
@@ -180,6 +184,7 @@ pub type Tree = BTreeMap<Vec<u8>, Node>;
 /// Every entry under `root`: `type NUL size NUL mtime NUL relpath NUL`, after a marker
 /// line and a GNU `find` check (BusyBox / BSD hosts exit 3 with a clear message).
 pub fn remote_tree_argv(ops: &RemoteOps<'_>, root: &[u8]) -> Result<Argv, String> {
+    super::containers::host_only(ops.conn, "Folder synchronization")?;
     if ops.windows() {
         return Err("Folder sync is not available for Windows hosts yet.".to_owned());
     }
@@ -295,6 +300,20 @@ pub fn parse_remote_tree(out: &[u8]) -> (Tree, Vec<Vec<u8>>) {
         let mtime = parse_float(mtime_s)
             .filter(|f| f.is_finite())
             .map(|f| f.trunc() as i64);
+        let mtime_nanos = mtime_s.iter().position(|&b| b == b'.').map_or(0, |dot| {
+            let mut digits = mtime_s[dot + 1..]
+                .iter()
+                .copied()
+                .take_while(u8::is_ascii_digit);
+            (0..9).fold(0, |n, _| {
+                n * 10 + i32::from(digits.next().unwrap_or(b'0') - b'0')
+            })
+        });
+        let mtime_nanos = if mtime_s.first() == Some(&b'-') {
+            -mtime_nanos
+        } else {
+            mtime_nanos
+        };
         if let (Some(size), Some(mtime)) = (size, mtime) {
             tree.insert(
                 rel.to_vec(),
@@ -302,6 +321,7 @@ pub fn parse_remote_tree(out: &[u8]) -> (Tree, Vec<Vec<u8>>) {
                     is_dir,
                     size,
                     mtime,
+                    mtime_nanos,
                 },
             );
         }
@@ -344,6 +364,11 @@ fn walk(dir: &Path, rel: &[u8], others: bool, tree: &mut Tree) {
             key.push(b'/');
         }
         key.extend_from_slice(&platform::os_str_bytes(&name));
+        let mtime_nanos = if others {
+            platform::mtime_parts(&md).1 as i32
+        } else {
+            0
+        };
         if md.is_dir() {
             tree.insert(
                 key.clone(),
@@ -351,6 +376,7 @@ fn walk(dir: &Path, rel: &[u8], others: bool, tree: &mut Tree) {
                     is_dir: true,
                     size: 0,
                     mtime: mtime_of(&md),
+                    mtime_nanos,
                 },
             );
             walk(&entry.path(), &key, others, tree);
@@ -361,6 +387,7 @@ fn walk(dir: &Path, rel: &[u8], others: bool, tree: &mut Tree) {
                     is_dir: false,
                     size: i64::try_from(md.len()).unwrap_or(i64::MAX),
                     mtime: mtime_of(&md),
+                    mtime_nanos,
                 },
             );
         } else if others {
@@ -370,6 +397,7 @@ fn walk(dir: &Path, rel: &[u8], others: bool, tree: &mut Tree) {
                     is_dir: false,
                     size: OTHER_SIZE,
                     mtime: mtime_of(&md),
+                    mtime_nanos,
                 },
             );
         }
@@ -386,6 +414,7 @@ fn act(op: SyncOp, rel: &[u8], reason: &'static str, size: i64) -> SyncAction {
         rel: rel.to_vec(),
         reason,
         size,
+        destination: None,
     }
 }
 
@@ -453,7 +482,7 @@ pub fn plan_sync(local: &Tree, remote: &Tree, direction: Direction) -> Vec<SyncA
                 let (lm, rm) = (i128::from(l.mtime), i128::from(r.mtime));
                 let newer_local = lm > rm + slack;
                 let newer_remote = rm > lm + slack;
-                files.push(match direction {
+                let mut action = match direction {
                     Direction::Upload => act(
                         SyncOp::Upload,
                         rel,
@@ -485,13 +514,43 @@ pub fn plan_sync(local: &Tree, remote: &Tree, direction: Direction) -> Vec<SyncA
                         act(SyncOp::Download, rel, "newer on the server", r.size)
                     }
                     Direction::Both => act(SyncOp::Conflict, rel, "same time, different size", 0),
-                });
+                };
+                action.destination = match action.op {
+                    SyncOp::Upload => Some(*r),
+                    SyncOp::Download => Some(*l),
+                    _ => None,
+                };
+                files.push(action);
             }
             _ => {}
         }
     }
     dirs.extend(files);
     dirs
+}
+
+/// If a checked action changed, return the replacement ticks for the fresh plan. Only
+/// unchanged rows keep their ticks; new or changed actions must be chosen again.
+pub fn review_selection(
+    old: &[SyncAction],
+    checked: &[usize],
+    fresh: &[SyncAction],
+) -> Option<Vec<bool>> {
+    let by_path: BTreeMap<_, _> = fresh
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (&a.rel, (i, a)))
+        .collect();
+    let mut ticks = vec![false; fresh.len()];
+    let mut changed = false;
+    for i in checked {
+        let action = &old[*i];
+        match by_path.get(&action.rel) {
+            Some(&(row, same)) if action == same => ticks[row] = true,
+            _ => changed = true,
+        }
+    }
+    changed.then_some(ticks)
 }
 
 /// One file copy of a run (the caller adds scp argv, `-p` preserve and the connection).
@@ -566,6 +625,9 @@ impl RunPlan {
 
     /// `mkdir -p -- ...` for all remote folders in one ssh call; `None` when there are none.
     pub fn mkdir_argv(&self, ops: &RemoteOps<'_>) -> Option<Result<Argv, String>> {
+        if let Err(e) = super::containers::host_only(ops.conn, "Folder synchronization") {
+            return Some(Err(e));
+        }
         if self.remote_dirs.is_empty() {
             return None;
         }
@@ -701,6 +763,7 @@ mod tests {
             rel: rel.to_vec(),
             reason,
             size,
+            destination: None,
         }
     }
 
@@ -788,6 +851,7 @@ mod tests {
         assert_eq!(keys, [b"dir".as_slice(), b"keep.txt", b"link"]);
         assert_eq!(tree[b"link".as_slice()].size, OTHER_SIZE);
         assert_eq!(tree[b"keep.txt".as_slice()].mtime, 1_700_000_000);
+        assert_eq!(tree[b"keep.txt".as_slice()].mtime_nanos, 500_000_000);
         assert_eq!(rejected, [b"../up".to_vec()]);
     }
 

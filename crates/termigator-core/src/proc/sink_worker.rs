@@ -51,6 +51,7 @@ enum Message {
         data: Vec<u8>,
         at: Instant,
     },
+    Entered,
     Resized(Size, Instant),
     StartLog {
         path: PathBuf,
@@ -191,6 +192,17 @@ impl SinkWorker {
                     on_events(events);
                 }
             }
+            Inner::Closed => {}
+        }
+    }
+
+    /// Queues that Enter was sent ([`SessionSink::entered`]).
+    pub fn entered(&self) {
+        match &mut *lock(&self.inner) {
+            Inner::Threaded { tx, .. } => {
+                let _ = tx.send(Message::Entered);
+            }
+            Inner::Inline(sink) => sink.entered(),
             Inner::Closed => {}
         }
     }
@@ -376,6 +388,7 @@ fn run(
                     on_events(events);
                 }
             }
+            Message::Entered => sink.entered(),
             Message::Resized(size, at) => {
                 sink.resized_at(size, sink.mono_since(at));
             }

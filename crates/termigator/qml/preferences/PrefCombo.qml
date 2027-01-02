@@ -4,6 +4,7 @@ import QtQuick.Templates as T
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // A combo box bound to one key of the dialog's draft. `freeText`: an editable box over a list of
 // suggestions (font, colour scheme), model = strings. Otherwise a fixed choice, model = [{text,
@@ -69,7 +70,8 @@ QQC2.ComboBox {
         text: combo.placeholder
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
-        color: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+        font: combo.font
+        color: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
     }
 
     Component.onCompleted: sync()

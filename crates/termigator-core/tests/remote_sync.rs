@@ -83,6 +83,7 @@ fn tree_from(entries: &J) -> Tree {
                     is_dir: e[1].as_str() == Some("d") || e[1].as_bool() == Some(true),
                     size: e[2].as_i64().expect("size"),
                     mtime: e[3].as_i64().expect("mtime"),
+                    mtime_nanos: 0,
                 },
             )
         })
@@ -133,6 +134,7 @@ fn one_way_copy_over_a_newer_file_says_so() {
         is_dir: false,
         size: s,
         mtime: m,
+        mtime_nanos: 0,
     };
     let local: Tree = BTreeMap::from([
         (b"old".to_vec(), f(1, t)),
@@ -173,11 +175,13 @@ fn plan_never_deletes_and_puts_folders_first() {
         is_dir: true,
         size: 0,
         mtime: m,
+        mtime_nanos: 0,
     };
     let f = |s, m| Node {
         is_dir: false,
         size: s,
         mtime: m,
+        mtime_nanos: 0,
     };
     let local: Tree = BTreeMap::from([(b"a".to_vec(), f(1, t)), (b"d".to_vec(), d(t))]);
     let remote: Tree = BTreeMap::from([(b"z".to_vec(), f(1, t)), (b"rd".to_vec(), d(t))]);
@@ -197,10 +201,14 @@ fn parse_matches_golden() {
         let n = common::name(case);
         let (tree, rejected) = parse_remote_tree(&common::bytes(&case["input"]));
         let want = tree_from(&case["expect"]["tree"]);
-        // Since the Python oracle: what is no file or folder is kept, to never be copied over.
+        // The oracle predates special entries and subsecond revalidation.
         let tree: Tree = tree
             .into_iter()
             .filter(|(_, n)| n.size != OTHER_SIZE)
+            .map(|(path, mut node)| {
+                node.mtime_nanos = 0;
+                (path, node)
+            })
             .collect();
         assert_eq!(tree, want, "{n}");
         let want_rej: Vec<Vec<u8>> = case["expect"]["rejected"]
@@ -373,6 +381,57 @@ fn action(op: SyncOp, rel: &str) -> SyncAction {
         rel: rel.as_bytes().to_vec(),
         reason: "",
         size: 0,
+        destination: None,
+    }
+}
+
+#[test]
+fn a_new_or_changed_destination_invalidates_checked_copies_in_either_direction() {
+    let file = |size, mtime| Node {
+        is_dir: false,
+        size,
+        mtime,
+        mtime_nanos: 0,
+    };
+    let source = Tree::from([
+        (b"a".to_vec(), file(9, 100)),
+        (b"b".to_vec(), file(9, 100)),
+        (b"c".to_vec(), file(9, 100)),
+    ]);
+    let destination = Tree::from([(b"b".to_vec(), file(2, 20))]);
+    for direction in [Direction::Upload, Direction::Download] {
+        let plan = |dest: &Tree| match direction {
+            Direction::Upload => plan_sync(&source, dest, direction),
+            _ => plan_sync(dest, &source, direction),
+        };
+        let compared = plan(&destination);
+        let same = plan(&destination);
+        assert!(
+            termigator_core::remote::sync::review_selection(&compared, &[0, 1], &same).is_none()
+        );
+        for (rel, node) in [
+            (b"a", file(2, 20)),
+            (
+                b"b",
+                Node {
+                    mtime_nanos: 1,
+                    ..file(2, 20)
+                },
+            ),
+            (b"b", file(3, 20)),
+        ] {
+            let mut fresh = destination.clone();
+            fresh.insert(rel.to_vec(), node);
+            let updated = plan(&fresh);
+            let ticks =
+                termigator_core::remote::sync::review_selection(&compared, &[0, 1], &updated)
+                    .expect("changed destination must stop the run and return refreshed ticks");
+            assert_eq!(ticks, [rel == b"b", rel == b"a", false]);
+            assert!(
+                termigator_core::remote::sync::review_selection(&compared, &[2], &updated)
+                    .is_none()
+            );
+        }
     }
 }
 

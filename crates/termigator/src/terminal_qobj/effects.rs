@@ -22,6 +22,7 @@ pub(super) fn effect_json(e: &Effect) -> J {
         Effect::UpdateTitle(t) => json!({"k": "title", "v": t}),
         Effect::SetTooltip(t) => json!({"k": "tip", "v": t}),
         Effect::SetIcon(i) => json!({"k": "icon", "v": i.theme_name().unwrap_or("")}),
+        Effect::SetConnecting(on) => json!({"k": "connecting", "v": on}),
         Effect::SetLogMarker(on) => json!({"k": "logmarker", "v": on}),
         Effect::ShowStoppedOverlay { text } => json!({"k": "overlay", "v": text}),
         Effect::HideStoppedOverlay => json!({"k": "overlay_hide"}),

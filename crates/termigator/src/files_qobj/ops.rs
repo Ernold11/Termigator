@@ -324,6 +324,13 @@ impl qobject::FilesCore {
         self.as_mut().apply(fx);
     }
 
+    pub(super) fn has_as_user_shell(&self) -> bool {
+        self.service
+            .conn()
+            .and_then(termigator_core::remote::as_user::active)
+            .is_some()
+    }
+
     pub(super) fn copy_on_host_as(mut self: Pin<&mut Self>, source: &QString, target: &QString) {
         let source = source.to_string().into_bytes();
         let target = target.to_string().into_bytes();
@@ -570,7 +577,7 @@ impl qobject::FilesCore {
     }
 
     pub(super) fn edit_names(&self) -> QString {
-        text_json(&json!(self.service.edit_names()))
+        text_json(&json!(self.service.edit_names(file_fingerprint)))
     }
 
     // ---- remembered settings
@@ -688,7 +695,7 @@ impl qobject::FilesCore {
         let Ok(pid) = u32::try_from(pid) else {
             return false;
         };
-        if pid == 0 || self.service.is_windows() {
+        if pid == 0 || self.service.is_windows() || self.service.is_container() {
             return false;
         }
         let Some(conn) = self.service.conn().cloned() else {

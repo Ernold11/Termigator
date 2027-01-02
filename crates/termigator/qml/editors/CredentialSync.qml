@@ -32,7 +32,7 @@ QtObject {
         credentials = list;
         const rows = [
             {
-                "text": qsTr("(own login — fields below)"),
+                "text": qsTr("(own login)"),
                 "value": ""
             }
         ];

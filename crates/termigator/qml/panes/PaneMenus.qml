@@ -43,7 +43,7 @@ Item {
             "multiexecExcluded": tab.multiexecExcluded,
             "canDetach": area.canDetach(tab),
             "testConnectionAvailable": area.testConnection !== null,
-            "saveToHostsAvailable": area.shell.saveToHosts !== null
+            "saveToHostsAvailable": area.shell.saveToHosts !== null && !tab.workload
         }).map(e => e === "-" ? "-" : {
             "text": e.text,
             "icon": e.icon,

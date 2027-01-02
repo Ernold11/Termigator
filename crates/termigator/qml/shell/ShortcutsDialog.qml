@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
 import "keys.js" as KeyNames
+import Termigator.Look
 
 // Settings → Configure Keyboard Shortcuts…: the action table
 // (core actions::shortcut_rows) grouped by menu, with a search over action and keys. The
@@ -187,7 +188,7 @@ Window {
             Layout.fillWidth: true
             focus: true
             placeholderText: qsTr("Search shortcuts…")
-            placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+            placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
             onTextChanged: dialog.filter(text)
         }
 

@@ -15,7 +15,6 @@ Item {
     readonly property alias saveQuestionBox: saveQuestionObj
     readonly property alias promptDialog: promptObj
     readonly property alias deleteFolder: deleteFolderObj
-    readonly property alias connectionTestDialog: connectionTestObj
 
     // QML's way to the clipboard (QGuiApplication.clipboard().setText()).
     TextEdit {
@@ -112,11 +111,5 @@ Item {
 
     DeleteFolderDialog {
         id: deleteFolderObj
-    }
-
-    ConnectionTestDialog {
-        id: connectionTestObj
-
-        hosts: dialogs.panel.hosts
     }
 }

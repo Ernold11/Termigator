@@ -7,6 +7,7 @@ import QtQuick.Window
 import Qt.labs.platform as Platform
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 import "keys.js" as KeyNames
 
 // Main window.
@@ -96,17 +97,22 @@ QQC2.ApplicationWindow {
     property var newLocalShellAt: null
     property var openFilesTab: null
     property var openCommanderTab: null
-    property var commanderQuestion: null
     property var scpTransfer: null
     property var openEditor: null
     property var openBulkEdit: null
     property var saveToHosts: null
+    property var recentHosts: []
+    property var openRecentHost: null
+    property var workloadTargets: () => [] // HostsWorkloads.targets
+    property var workloadRow: (conn, workload) => null // HostsWorkloads.rowOf
+    property var refreshWorkload: conn => {} // HostsWorkloads.refreshHost
     property var panes: null
     property var unlockVault: null
     property int liveSessions: 0
     property int activeTransfers: 0
     property int runningTunnels: 0
     property int multiexecTargets: -1
+    property int multiexecEligible: 0 // the sessions MultiExec would reach
     property string multiexecNames // the targets' labels for the banners
     property string listSummary: ""
 
@@ -118,6 +124,20 @@ QQC2.ApplicationWindow {
     // menu open, as Windows applications do; the bar hides again once its menus are closed.
     property bool menubarPeek: false
     property bool sidebarVisible: true
+    readonly property bool nativeInFront: panesArea?.activeView?.nativeInFront ?? false
+    property real reveal: sidebarVisible ? 1 : 0
+    Behavior on reveal {
+        enabled: Look.motion > 0 && !root.nativeInFront
+        // Disabling a Behavior does not stop a slide already in progress.
+        onEnabledChanged: if (!enabled && slide.running)
+            root.reveal = Qt.binding(() => root.sidebarVisible ? 1 : 0)
+        NumberAnimation {
+            id: slide
+
+            duration: Look.ms(170)
+            easing.type: Easing.OutCubic
+        }
+    }
     // A tab with its own side-panel state (a Commander tab: hidden when it opens) is a key here,
     // tabId → visible; the other tabs share sharedSidebarVisible. sidebarTab: whose state shows now.
     property var tabSidebar: ({})
@@ -128,6 +148,14 @@ QQC2.ApplicationWindow {
             tabSidebar[sidebarTab] = sidebarVisible;
         else
             sharedSidebarVisible = sidebarVisible;
+        if (!sidebarVisible) {
+            for (let item = activeFocusItem; item; item = item.parent) {
+                if (item === side) {
+                    panesArea?.paneViews[panesArea.activePane]?.focusCurrent();
+                    break;
+                }
+            }
+        }
     }
     function syncSidebar() {
         const t = panesArea ? panesArea.activeTab : null;
@@ -153,7 +181,7 @@ QQC2.ApplicationWindow {
     Connections {
         target: root.panesArea
 
-        function onActiveTabChanged() {
+        function onActiveViewChanged() {
             root.syncSidebar();
         }
     }
@@ -163,9 +191,6 @@ QQC2.ApplicationWindow {
     // window.sidebar_keep_tab: sessions never switch the dock between Hosts and Files
     // (FilesSidePanel); re-read after every save.
     property bool sidebarKeepTab: appController.windowBool("sidebar_keep_tab", false)
-    // window.commander_experimental: show "Open in Commander"; the toolbar button and File → New
-    // Commander Tab are always there and ask first. Re-read after every save.
-    property bool commanderOn: appController.windowBool("commander_experimental", false)
     // termigator_core::terminal_background, re-read after every save. While the terminals are
     // see-through the window is transparent: everything else paints its own background.
     property var terminalBackground: appController.terminalBackground()
@@ -302,7 +327,7 @@ QQC2.ApplicationWindow {
         const h = appController.windowInt("height", 0);
         return h > 0 ? h : appController.windowInt("min_height", 560);
     }
-    minimumWidth: Math.ceil((sidebarVisible ? sideMinimumWidth : 0) + contentMinimumWidth + 8)
+    minimumWidth: Math.ceil((sideSlot.visible ? sideMinimumWidth : 0) + contentMinimumWidth + 8)
     minimumHeight: 360
     flags: appController.windowBool("always_on_top", false) ? (Qt.Window | Qt.WindowStaysOnTopHint) : Qt.Window
 
@@ -321,38 +346,46 @@ QQC2.ApplicationWindow {
 
     header: ShellToolBar {
         visible: root.toolbarVisible
+        sidebarRight: root.sidebarRight
         menuButtonShown: !menuBar.visible
         shellActions: appActions
         controller: appController
-        commanderOn: root.commanderOn
+        runningTunnels: root.runningTunnels
+        multiexecTargets: root.multiexecTargets
+        multiexecEligible: root.multiexecEligible
+        shellEntries: () => root.panesArea ? root.panesArea.shellMenuEntries() : []
         quickConnectHandler: root.quickConnectHandler
         onQuickConnectFailed: message => root.notify(message)
+        onTunnelsRequested: (menu, button) => tools.openTunnelMenu(menu, button)
     }
 
-    // The status bar: the summary of the side dock's tab in front (the host list, or the Files
-    // panel's status line) and, in the corner, this version against the latest release the last
-    // check found (a click opens its page). It goes with the side panel.
+    // Side panel status stays separate from the active pane's resource readings.
     readonly property string sideStatus: sideTabs.currentIndex === 1 ? (filesLoader.item && filesLoader.item.panel ? filesLoader.item.panel.statusText : "") : listSummary
     property var updateStatus: appController.updateStatus()
 
     footer: QQC2.ToolBar {
+        id: statusBar
+
         position: QQC2.ToolBar.Footer
-        visible: root.sidebarVisible
-        // The text's height, not the style's toolbar height (a status bar, not a toolbar).
-        implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
-        topPadding: 1
-        bottomPadding: 1
-        leftPadding: Kirigami.Units.smallSpacing
-        rightPadding: Kirigami.Units.smallSpacing
+        visible: sideSlot.visible || sharedFooter.on
+        // Keep the terminal geometry independent of which pane has data.
+        implicitHeight: Math.max(statusLabel.implicitHeight, versionStatus.implicitHeight, Kirigami.Units.iconSizes.small) + topPadding + bottomPadding
+        topPadding: Look.styled ? 5 : 1
+        bottomPadding: Look.styled ? 5 : 1
+        leftPadding: Look.styled ? 14 : Kirigami.Units.smallSpacing
+        rightPadding: Look.styled ? 14 : Kirigami.Units.smallSpacing
 
         contentItem: RowLayout {
+            id: statusRow
+
             spacing: Kirigami.Units.largeSpacing
 
             QQC2.Label {
                 id: statusLabel
 
                 Layout.fillWidth: true
-                text: root.statusMessage !== "" ? root.statusMessage : root.sideStatus
+                Layout.minimumWidth: 0
+                text: root.statusMessage !== "" || !root.sidebarVisible ? root.statusMessage : root.sideStatus
                 elide: Text.ElideRight
                 Accessible.name: qsTr("Status")
                 // An elided error still reads in full.
@@ -364,6 +397,22 @@ QQC2.ApplicationWindow {
                 }
             }
 
+            ResourceFooter {
+                id: sharedFooter
+
+                objectName: "sharedResourceFooter"
+                windowRow: true
+                separator: false
+                core: root.panesArea?.activeView?.footerCore ?? null
+                tabTitle: root.panesArea?.activeView?.footerTitle ?? root.panesArea?.activeTab?.title ?? ""
+                visible: on
+                Layout.fillWidth: false
+                Layout.preferredWidth: hasData ? Math.max(0, Math.min(root.width * 0.56, 40 * Kirigami.Units.gridUnit,
+                    root.width - statusBar.leftPadding - statusBar.rightPadding - versionStatus.implicitWidth - 2 * statusRow.spacing)) : 0
+                Layout.fillHeight: true
+                prepare: () => root.panesArea?.activeView?.configureResourceCore?.()
+            }
+
             QQC2.Label {
                 id: versionStatus
 
@@ -371,6 +420,7 @@ QQC2.ApplicationWindow {
                 readonly property bool linked: st.url !== ""
 
                 objectName: "updateStatus"
+                Layout.minimumWidth: implicitWidth
                 text: st.newer ? qsTr("Termigator %1 is available").arg(st.latest) : st.latest !== "" ? qsTr("Termigator %1 · up to date").arg(st.current) : qsTr("Termigator %1").arg(st.current)
                 color: st.newer ? Kirigami.Theme.linkColor : Kirigami.Theme.disabledTextColor
                 font.underline: linked && versionHover.hovered
@@ -442,103 +492,61 @@ QQC2.ApplicationWindow {
         menuWindows: Qt.platform.pluginName !== "wayland" || appController.waylandMenusFlip()
     }
 
+    // Runs an action for a mouse gesture or a terminal's Alt+letter (DetachedWindow has its own).
+    function run(id) {
+        const a = appActions.actions[id];
+        if (a && a.enabled)
+            a.trigger();
+    }
+
     // Mouse gestures bound to actions (Ctrl+wheel zooms, as in Konsole).
     InputBindings {
         window: root
         bindings: root.shortcuts.mouse
-        onTriggered: id => {
-            const a = appActions.actions[id];
-            if (a && a.enabled)
-                a.trigger();
-        }
+        onTriggered: id => root.run(id)
     }
 
     QQC2.SplitView {
         id: split
 
         anchors.fill: parent
+        clip: true
         orientation: Qt.Horizontal
 
-        handle: SplitGrip {}
+        handle: SplitGrip {
+            lineOpacity: Look.styled ? 0.4 : 0.25
+        }
 
         // Reorders the two items in place: the dock and the terminals keep their content and the
         // dock its dragged width (no reload, no second layout system).
         function placeSide() {
             const at = root.sidebarRight ? 0 : 1;
-            if (itemAt(at) === side)
+            if (itemAt(at) === sideSlot)
                 moveItem(at, 1 - at);
         }
 
         Component.onCompleted: placeSide()
 
-        // Hosts (session tree) and Files (remote browser of the active SSH tab).
-        // Its own background: the window is transparent while the terminals are see-through.
-        Rectangle {
-            id: side
+        Item {
+            id: sideSlot
 
-            visible: root.sidebarVisible
-            color: Kirigami.Theme.backgroundColor
+            visible: root.sidebarVisible && root.reveal === 1
             QQC2.SplitView.minimumWidth: root.sideMinimumWidth
-            QQC2.SplitView.preferredWidth: {
+            implicitWidth: {
                 const lw = appController.windowInt("list_width", 0);
                 return lw > 0 ? lw : 280;
             }
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 0
-
-                QQC2.TabBar {
-                    id: sideTabs
-
-                    Layout.fillWidth: true
-                    implicitWidth: 0 // the tabs take their width from the bar, not the other way round
-
-                    // The two tabs share the dock's width equally.
-                    QQC2.TabButton {
-                        width: sideTabs.width / 2
-                        text: qsTr("Hosts")
-
-                        // Not a TapHandler: with one, Qt 6.10 leaves this tab checked after a right click.
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.RightButton
-                            onClicked: sideTabMenu.popup()
-                        }
-                    }
-                    QQC2.TabButton {
-                        width: sideTabs.width / 2
-                        text: qsTr("Files")
-
-                        // Not a TapHandler: with one, Qt 6.10 leaves this tab checked after a right click.
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.RightButton
-                            onClicked: sideTabMenu.popup()
-                        }
-                    }
-                }
-
-                StackLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    currentIndex: sideTabs.currentIndex
-
-                    Loader {
-                        sourceComponent: root.hostsPanel
-                    }
-                    Loader {
-                        id: filesLoader
-
-                        sourceComponent: root.filesPanel
-                    }
-                }
-            }
+            QQC2.SplitView.preferredWidth: implicitWidth
         }
 
         Item {
             QQC2.SplitView.fillWidth: true
             QQC2.SplitView.minimumWidth: root.contentMinimumWidth
+
+            // The slot changes the terminal width only at the two ends of the slide.
+            transform: Translate {
+                x: !sideSlot.visible && !root.sidebarRight ? side.width * root.reveal : 0
+            }
 
             // Behind the banners, which are tinted, not opaque.
             Rectangle {
@@ -590,6 +598,42 @@ QQC2.ApplicationWindow {
                     }
                 }
 
+                // Once, to who runs with another style: ours. Any answer ends it.
+                Kirigami.InlineMessage {
+                    id: lookBanner
+
+                    Layout.fillWidth: true
+                    visible: root.lookOffer
+                    type: Kirigami.MessageType.Information
+                    showCloseButton: true
+                    text: qsTr("Termigator has a look of its own now, with dark and light themes. Settings → Appearance changes it back at any time.")
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
+                    actions: [
+                        Kirigami.Action {
+                            text: qsTr("Try It…")
+                            icon.name: "preferences-desktop-color"
+                            onTriggered: {
+                                appController.useOwnStyle();
+                                lookBanner.visible = false;
+                                root.askRestart();
+                            }
+                        },
+                        Kirigami.Action {
+                            text: qsTr("Not Now")
+                            onTriggered: lookBanner.visible = false
+                        }
+                    ]
+                    // The close button too.
+                    onVisibleChanged: {
+                        if (visible || !root.lookOffer || root.closedForGood)
+                            return;
+                        root.lookOffer = false;
+                        appController.setWindowBool("look_offered", true);
+                        appController.persist();
+                    }
+                }
+
                 // MultiExec banner above the terminals while it is on.
                 MultiExecBanner {
                     Layout.fillWidth: true
@@ -602,6 +646,80 @@ QQC2.ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     sourceComponent: root.panesComponent
+                }
+            }
+        }
+    }
+
+    // Hosts and Files move over the splitter, which keeps the slot's last width while hidden.
+    Rectangle {
+        id: side
+
+        visible: root.reveal > 0
+        x: root.sidebarRight ? split.width - width * root.reveal : -width + width * root.reveal
+        width: sideSlot.width
+        height: split.height
+        color: Kirigami.Theme.backgroundColor
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            QQC2.TabBar {
+                id: sideTabs
+                readonly property bool sectionTabs: true
+                readonly property real sectionWidth: Look.styled ? (availableWidth - spacing) / 2 : width / 2
+
+                Layout.fillWidth: true
+                implicitWidth: 0 // the tabs take their width from the bar, not the other way round
+                Binding on leftPadding {
+                    when: Look.styled
+                    value: 10
+                }
+                Binding on rightPadding {
+                    when: Look.styled
+                    value: 10
+                }
+
+                // The two tabs share the dock's width equally.
+                QQC2.TabButton {
+                    readonly property bool sectionTab: true
+                    width: sideTabs.sectionWidth
+                    text: qsTr("Hosts")
+
+                    // Not a TapHandler: with one, Qt 6.10 leaves this tab checked after a right click.
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onClicked: sideTabMenu.popup()
+                    }
+                }
+                QQC2.TabButton {
+                    readonly property bool sectionTab: true
+                    width: sideTabs.sectionWidth
+                    text: qsTr("Files")
+
+                    // Not a TapHandler: with one, Qt 6.10 leaves this tab checked after a right click.
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onClicked: sideTabMenu.popup()
+                    }
+                }
+            }
+
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                currentIndex: sideTabs.currentIndex
+
+                Loader {
+                    sourceComponent: root.hostsPanel
+                }
+                Loader {
+                    id: filesLoader
+
+                    sourceComponent: root.filesPanel
                 }
             }
         }
@@ -658,6 +776,7 @@ QQC2.ApplicationWindow {
         }
 
         function onConfigChanged() {
+            root.refreshLook();
             root.terminalBackground = appController.terminalBackground();
             root.updateStatus = appController.updateStatus();
         }
@@ -705,6 +824,9 @@ QQC2.ApplicationWindow {
     // The banner that offers the setup to a config from before it existed.
     property bool setupOffer: false
     readonly property alias setupBanner: setupBanner
+    // The banner that offers the Termigator style to who runs with another one.
+    property bool lookOffer: false
+    readonly property alias lookBanner: lookBanner
     readonly property var updateTimer: updateHost.updateTimer
 
     // Connection editors; sets openEditor and handles File → Quick connect….
@@ -753,7 +875,24 @@ QQC2.ApplicationWindow {
         }
     }
 
+    // Look (style/Termigator/Look) is one for all windows.
+    function refreshLook() {
+        Look.motion = appController.motion();
+        Look.styled = appController.ownStyle();
+        Look.windows = Look.styled && appController.windowsShape();
+        Look.liftedBar = Look.styled && appController.liftedBar();
+    }
+
+    Connections {
+        target: Application.styleHints
+
+        function onColorSchemeChanged() {
+            Qt.callLater(appController.followDesktop);
+        }
+    }
+
     Component.onCompleted: {
+        refreshLook();
         actionSetup.setup();
 
         // width / height are the inside of the window: on Windows the title bar and the frame come
@@ -786,6 +925,7 @@ QQC2.ApplicationWindow {
         else
             updateHost.startTimer();
         setupOffer = setup === "offer" && appController.smokeTestShot === "";
+        lookOffer = appController.offerLook() && appController.smokeTestShot === "";
     }
 
     ShellTray {

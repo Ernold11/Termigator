@@ -146,11 +146,11 @@ pub fn build_via_gateway(
         pairs.retain(|(k, _)| !matches!(k, Value::Str(s) if s == "ssh_gateway"));
     }
     let mut client = build_client(&local)?;
-    // An RDP password pipe comes first.
+    // An RDP password pipe comes first, then maybe a variable for the client.
     let exe = client
         .splitn(2, "| ")
         .last()
-        .and_then(|s| s.split(' ').next())
+        .and_then(|s| s.split(' ').find(|word| !word.starts_with("KRB5_CONFIG=")))
         .unwrap_or("");
     if proto == "rdp" && exe.contains("freerdp3") {
         // FreeRDP 3: check the certificate against the real name, not 127.0.0.1 (FreeRDP 2

@@ -14,13 +14,16 @@ use termigator_core::{
     config::doc::Value,
     proc::{
         supervisor::{AttemptId, Observed, SshClass, SupEvent, Supervisor},
-        transfer::{Event, Supervised, TransferHandle, start, start_resume},
+        transfer::{
+            Event, RESUME_RETRY_TEXT, ResumePlan, Supervised, TransferHandle, cancel_for_shutdown,
+            start, start_resume,
+        },
     },
     proto::{
         scp::{SftpResume, sftp_resume_argv_with},
         ssh::Env,
     },
-    remote::transfers::TransferJob,
+    remote::{listing::RemoteOps, transfers::TransferJob},
 };
 
 /// Writing an executable and forking in a sibling test can give ETXTBSY; run one test at a time.
@@ -75,9 +78,87 @@ fn percents(evs: &[Event]) -> Vec<u8> {
         .collect()
 }
 
+#[test]
+fn shutdown_cancels_running_processes_before_returning_and_does_not_wait_when_idle() {
+    let _g = serial();
+    let d = tmp("shutdown");
+    script(
+        &d,
+        "scp",
+        "trap '' TERM\nprintf 'f  20%%  1KB  1KB/s  00:01 ETA\\r'\nexec sleep 5\n",
+    );
+    let (sup, first, rx) = supervisor_with_attempt();
+    let second = sup.begin(SshClass::Helper).expect("second");
+    let handles = [
+        start(job(&["scp"], &d), Some(supervised(&sup, first))),
+        start(job(&["scp"], &d), Some(supervised(&sup, second))),
+    ];
+    for h in &handles {
+        assert!(matches!(
+            h.events().recv_timeout(Duration::from_secs(2)),
+            Ok(Event::Progress { .. })
+        ));
+    }
+    let since = Instant::now();
+    cancel_for_shutdown(handles.iter());
+    assert!(since.elapsed() < Duration::from_secs(2));
+    let events = sup_events(&rx);
+    for id in [first, second] {
+        assert!(events.iter().any(|e| matches!(e, SupEvent::AttemptExited { attempt, status, .. } if *attempt == id && *status != 0)), "{events:?}");
+    }
+    let since = Instant::now();
+    cancel_for_shutdown(std::iter::empty());
+    assert!(since.elapsed() < Duration::from_millis(100));
+}
+
+#[test]
+fn shutdown_uses_one_deadline_for_multiple_stubborn_workers() {
+    let (release_a, a) = std::sync::mpsc::channel::<()>();
+    let (release_b, b) = std::sync::mpsc::channel::<()>();
+    let handles = [a, b].map(|release| {
+        termigator_core::proc::transfer::start_in_process(move |_, _| {
+            let _ = release.recv();
+            Ok(())
+        })
+    });
+    let since = Instant::now();
+    cancel_for_shutdown(handles.iter());
+    let elapsed = since.elapsed();
+    drop((release_a, release_b));
+    for h in handles {
+        assert_eq!(
+            h.events()
+                .recv_timeout(Duration::from_secs(2))
+                .expect("cancelled"),
+            Event::Cancelled
+        );
+    }
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
 const METER: &str = "printf 'big.bin    0%%    0     0.0KB/s   --:-- ETA\\r'\n\
     printf 'big.bin   45%%  171MB  12.3MB/s   00:05 ETA\\r'\n\
     printf 'big.bin  100%%  381MB -2097151.-9KB/s   00:00\\n'\n";
+
+/// scp ends a meter line only with the next one: the bar must not wait for that.
+#[test]
+fn a_meter_line_is_reported_while_it_is_the_last_one() {
+    let _g = serial();
+    let d = tmp("lag");
+    script(
+        &d,
+        "scp",
+        "printf 'f  41%%   24MB  23.8MB/s   00:01 ETA'\nexec sleep 20\n",
+    );
+    let h = start(job(&["scp"], &d), None);
+    let first = h.events().recv_timeout(Duration::from_secs(5));
+    h.cancel();
+    assert!(
+        matches!(&first, Ok(Event::Progress { percent: 41, .. })),
+        "{first:?}"
+    );
+    assert_eq!(collect(&h), [Event::Cancelled]);
+}
 
 #[test]
 fn stub_scp_progress_and_done() {
@@ -234,8 +315,9 @@ fn plan(
     local: &Path,
     remote: &Path,
     batch: &str,
+    len: u64,
     fake_ssh: Option<&Path>,
-) -> Result<(Vec<String>, String), String> {
+) -> Result<ResumePlan, String> {
     let (mut argv, text) = sftp_resume_argv_with(
         &conn(),
         &launch_no_control(),
@@ -254,7 +336,13 @@ fn plan(
             ["-S".to_owned(), s.to_string_lossy().into_owned()],
         );
     }
-    Ok((argv, text))
+    let prefix = RemoteOps {
+        conn: &conn(),
+        launch: &launch_no_control(),
+        env: &env_none(),
+    }
+    .resume_prefix_argv(remote.to_str().expect("path").as_bytes(), len)?;
+    Ok((argv, text, prefix))
 }
 
 #[test]
@@ -271,9 +359,14 @@ fn resume_writes_private_batch_and_removes_it() {
             rec = rec.display()
         ),
     );
-    let h = start_resume(job(&[], &d), None, {
-        let (local, remote) = (d.join("local"), d.join("remote"));
-        move |batch| plan(&local, &remote, batch, None)
+    let (local, remote) = (d.join("local"), d.join("remote"));
+    fs::write(&local, b"").expect("empty partial");
+    fs::write(&remote, b"new").expect("remote");
+    script(&d, "ssh", "for last do :; done\nexec sh -c \"$last\"\n");
+    let mut resume = job(&[], &d);
+    resume.local.clone_from(&local);
+    let h = start_resume(resume, None, move |batch, len| {
+        plan(&local, &remote, batch, len, None)
     });
     assert_eq!(collect(&h).last(), Some(&Event::Done));
     let text = fs::read_to_string(d.join("rec.batch")).expect("batch");
@@ -290,7 +383,7 @@ fn resume_writes_private_batch_and_removes_it() {
 fn resume_build_error_fails_without_spawning() {
     let _g = serial();
     let d = tmp("resume-err");
-    let h = start_resume(job(&[], &d), None, |_| {
+    let h = start_resume(job(&[], &d), None, |_, _| {
         Err("Could not build the sftp command.".to_owned())
     });
     assert_eq!(
@@ -309,7 +402,7 @@ fn resume_of_a_hostile_name_never_starts_sftp_k15() {
     script(&d, "sftp", &format!("touch {}/sftp-ran\n", d.display()));
     let h = start_resume(job(&[], &d), None, {
         let (local, remote) = (d.join("local"), d.join("x\n!touch pwned"));
-        move |batch| plan(&local, &remote, batch, None)
+        move |batch, len| plan(&local, &remote, batch, len, None)
     });
     assert_eq!(
         collect(&h),
@@ -444,9 +537,11 @@ fn supervised_resume_build_error_reports_withdrawn() {
     let _g = serial();
     let d = tmp("sup-resume-err");
     let (supervisor, attempt, rx) = supervisor_with_attempt();
-    let h = start_resume(job(&[], &d), Some(supervised(&supervisor, attempt)), |_| {
-        Err("Could not build the sftp command.".to_owned())
-    });
+    let h = start_resume(
+        job(&[], &d),
+        Some(supervised(&supervisor, attempt)),
+        |_, _| Err("Could not build the sftp command.".to_owned()),
+    );
     assert_eq!(
         collect(&h),
         [Event::Failed {
@@ -527,6 +622,162 @@ fn real_scp_draws_its_meter_under_the_pty() {
 }
 
 #[test]
+fn resume_refuses_a_part_from_a_different_version_without_starting_sftp() {
+    let _g = serial();
+    let d = tmp("resume-versions");
+    let local = d.join("partial");
+    let remote = d.join("remote");
+    let marker = d.join("sftp-ran");
+    fs::write(&local, b"old prefix").expect("partial");
+    fs::write(&remote, b"new prefix and tail").expect("remote");
+    script(&d, "ssh", "for last do :; done\nexec sh -c \"$last\"\n");
+    script(&d, "sftp", &format!("touch '{}'\n", marker.display()));
+    let mut resume = job(&[], &d);
+    resume.local.clone_from(&local);
+    resume.remote = remote.to_str().expect("remote path").as_bytes().to_vec();
+    let h = start_resume(resume, None, {
+        let (local, remote) = (local.clone(), remote.clone());
+        move |batch, len| plan(&local, &remote, batch, len, None)
+    });
+    let outcome = collect(&h);
+    assert_eq!(
+        outcome,
+        [Event::Failed {
+            message: RESUME_RETRY_TEXT.to_owned()
+        }]
+    );
+    assert!(!marker.exists(), "sftp was started");
+    assert_eq!(fs::read(&local).expect("partial"), b"old prefix");
+}
+
+#[test]
+fn resume_refuses_missing_and_shorter_remote_files_and_can_cancel_the_check() {
+    let _g = serial();
+    let d = tmp("resume-uncheckable");
+    let local = d.join("partial");
+    let remote = d.join("remote");
+    fs::write(&local, b"matching prefix").expect("partial");
+    script(&d, "sftp", &format!("touch '{}/sftp-ran'\n", d.display()));
+    script(&d, "ssh", "for last do :; done\nexec sh -c \"$last\"\n");
+    let resume = || {
+        let (local, remote) = (local.clone(), remote.clone());
+        let mut j = job(&[], &d);
+        j.local.clone_from(&local);
+        start_resume(j, None, move |batch, len| {
+            plan(&local, &remote, batch, len, None)
+        })
+    };
+    for bytes in [None, Some(b"matching".as_slice())] {
+        if let Some(bytes) = bytes {
+            fs::write(&remote, bytes).expect("short remote");
+        }
+        assert_eq!(
+            collect(&resume()),
+            [Event::Failed {
+                message: RESUME_RETRY_TEXT.to_owned()
+            }]
+        );
+    }
+    let marker = d.join("check-started");
+    script(
+        &d,
+        "ssh",
+        &format!("touch '{}'\nexec sleep 4\n", marker.display()),
+    );
+    let h = resume();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "checksum did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.cancel();
+    assert_eq!(
+        h.events()
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cancelled checksum"),
+        Event::Cancelled
+    );
+    assert!(!d.join("sftp-ran").exists());
+    assert_eq!(fs::read(&local).expect("partial"), b"matching prefix");
+}
+
+/// Resume stays on offer after a lost connection, never after a part that does not fit or an sftp
+/// that brings nothing (a server without it would otherwise leave no way to start over).
+#[test]
+fn a_failed_resume_says_whether_the_part_is_still_good() {
+    use termigator_core::proc::transfer::RESUME_OFFLINE_TEXT;
+    let _g = serial();
+    let d = tmp("resume-kept");
+    let (local, remote) = (d.join("partial"), d.join("remote"));
+    fs::write(&remote, b"matching prefix and tail").expect("remote");
+    let check = "for last do :; done\nexec sh -c \"$last\"\n";
+    let grows = format!("printf ' and' >> '{}'\nexit 255\n", local.display());
+    for (name, ssh, sftp, part, kept, message) in [
+        (
+            "offline",
+            "exit 255\n",
+            "",
+            "matching prefix",
+            true,
+            Some(RESUME_OFFLINE_TEXT),
+        ),
+        (
+            "no cksum",
+            "exit 127\n",
+            "",
+            "matching prefix",
+            false,
+            Some(RESUME_RETRY_TEXT),
+        ),
+        (
+            "mismatch",
+            check,
+            "",
+            "other prefix",
+            false,
+            Some(RESUME_RETRY_TEXT),
+        ),
+        (
+            "lost again",
+            check,
+            grows.as_str(),
+            "matching prefix",
+            true,
+            None,
+        ),
+        (
+            "no sftp",
+            check,
+            "exit 255\n",
+            "matching prefix",
+            false,
+            None,
+        ),
+    ] {
+        fs::write(&local, part).expect("partial");
+        script(&d, "ssh", ssh);
+        script(&d, "sftp", sftp);
+        let mut j = job(&[], &d);
+        j.local.clone_from(&local);
+        let (l, r) = (local.clone(), remote.clone());
+        let events = collect(&start_resume(j, None, move |batch, len| {
+            plan(&l, &r, batch, len, None)
+        }));
+        assert_eq!(
+            events.contains(&Event::PartKept),
+            kept,
+            "{name}: {events:?}"
+        );
+        let Some(Event::Failed { message: said }) = events.last() else {
+            panic!("{name}: {events:?}");
+        };
+        if let Some(message) = message {
+            assert_eq!(said, message, "{name}");
+        }
+    }
+}
+
+#[test]
 fn real_sftp_resume_continues_a_partial_download() {
     let _g = serial();
     let (Some(srv), Some(sftp)) = (sftp_server(), which("sftp")) else {
@@ -544,13 +795,16 @@ fn real_sftp_resume_continues_a_partial_download() {
     fs::write(&src, &data).expect("src");
     let local = d.join("big [x].bin");
     fs::write(&local, &data[..2_500_000]).expect("partial"); // an interrupted download
-    script(&d, "ssh", &format!("exec {}\n", srv.display()));
-    let h = start_resume(job(&[], &d), None, {
-        let (local, src, ssh, sftp) = (local.clone(), src, d.join("ssh"), sftp);
-        move |batch| {
-            let (mut argv, text) = plan(&local, &src, batch, Some(&ssh))?;
+    script(&d, "ssh", "for last do :; done\nexec sh -c \"$last\"\n");
+    script(&d, "sftp-ssh", &format!("exec {}\n", srv.display()));
+    let mut resume = job(&[], &d);
+    resume.local.clone_from(&local);
+    let h = start_resume(resume, None, {
+        let (local, src, ssh, sftp) = (local.clone(), src, d.join("sftp-ssh"), sftp);
+        move |batch, len| {
+            let (mut argv, text, prefix) = plan(&local, &src, batch, len, Some(&ssh))?;
             argv[0] = sftp.to_string_lossy().into_owned();
-            Ok((argv, text))
+            Ok((argv, text, prefix))
         }
     });
     let evs = collect(&h);

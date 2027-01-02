@@ -133,6 +133,22 @@ fn cfg() -> Value {
     Value::from_json(&json!({}))
 }
 
+#[test]
+fn editor_only_parses_nonempty_objects_as_existing_entries() {
+    for input in ["", "{", "null", "[1]", "{}"] {
+        assert_eq!(super::parse_entry("prepare", input), None, "{input}");
+    }
+    assert_eq!(
+        super::parse_entry(
+            "prepare",
+            r#"{"host":"box.invalid","identity_file":"C:\\Keys\\login"}"#
+        ),
+        Some(Value::from_json(
+            &json!({"host":"box.invalid","identity_file":r"C:\Keys\login"})
+        ))
+    );
+}
+
 /// `P`: the keys of `prepare(kind, a new entry)["form"]`.
 fn prepared_form(kind: Kind) -> BTreeSet<String> {
     object_keys(&editor::prepare(&cfg(), kind, None, "", &[])["form"])

@@ -6,6 +6,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QVariantList>
+#include <QtQml/QJSValue>
 
 class QQuickPaintedItem;
 class QWindow;
@@ -54,6 +55,8 @@ public:
 
     // Resident set size of this process in KiB, from /proc/self/statm; -1 when unreadable.
     Q_INVOKABLE qint64 rssKiB() const;
+
+    Q_INVOKABLE bool closeWhileFeedFull(quint64 id, const QJSValue &close) const;
 };
 
 // Registers the singleton `Probe` in the QML module Termigator.Terminal.Probe 1.0.

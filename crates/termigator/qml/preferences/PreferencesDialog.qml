@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 
 // Settings → Configure Termigator…: a KConfigDialog-like window with
 // a list of pages and OK / Apply / Cancel / Restore Defaults.
@@ -22,6 +23,7 @@ PrefWindow {
     property var fonts: []
     property var schemes: []
     property var styles: []
+    property var themes: []
     property string runningStyle
     property bool runningAlpha: true
     readonly property alias applyButton: applyButton
@@ -39,7 +41,10 @@ PrefWindow {
 
     // Puts every page back to the defaults; nothing is stored until OK or Apply.
     function restoreDefaults() {
-        draft = JSON.parse(prefs.defaults());
+        // Not the interface style: which one is the default depends on when Termigator was installed.
+        draft = Object.assign(JSON.parse(prefs.defaults()), {
+            "quick_style": draft.quick_style
+        });
         dirty = true;
     }
 
@@ -55,19 +60,9 @@ PrefWindow {
         }
     }
 
-
-    // Grow to the tallest page's height so every page fits without scrolling, within the screen;
-    // all pages are laid out (TabPages), so this is the same at the opening and never changes
-    // when pages switch. The window never shrinks here; a page scrolls if the screen is lower
-    // still. The width follows the widest page: a wider font or style needs more than the minimum.
-    readonly property real tallest: {
-        let need = 0;
-        for (const p of pageStack.children)
-            if (p.neededHeight !== undefined)
-                need = Math.max(need, p.neededHeight);
-        return need;
-    }
-    onTallestChanged: fitTimer.restart()
+    // Fit once after the first frame, when text has wrapped at the actual width.
+    property bool fitPending: false
+    // The width follows the widest page: a wider font or style needs more than the minimum.
     readonly property real widest: {
         let need = 0;
         for (const p of pageStack.children)
@@ -75,13 +70,9 @@ PrefWindow {
                 need = Math.max(need, p.neededWidth);
         return need;
     }
-    onWidestChanged: fitTimer.restart()
-    // Before its first frame the pages are not laid out: their texts wrap at no width and ask for
-    // thousands of pixels, and the window would keep that height.
-    property bool laidOut: false
 
     function fitPage() {
-        if (!visible || !laidOut)
+        if (!visible)
             return;
         // Left of the pages (the list) plus the right margin, whatever the window's width is now.
         const wide = Math.ceil(widest + pageStack.mapToItem(contentItem, 0, 0).x + Kirigami.Units.largeSpacing);
@@ -89,32 +80,28 @@ PrefWindow {
             minimumWidth = Screen.width > 0 ? Math.min(wide, Screen.width) : wide;
         if (width < minimumWidth)
             width = minimumWidth;
-        // The window around the page: the margins, the button row and the gap above it.
         const chrome = 2 * Kirigami.Units.largeSpacing + buttonBox.implicitHeight + mainColumn.spacing;
-        const want = Math.ceil(tallest + chrome);
-        if (height < want)
-            height = Math.min(want, Math.max(screenRoom, minimumHeight));
-        // It grew downwards: move it up, or the buttons end below the screen (Wayland ignores this).
+        const want = Math.ceil(appearancePage.neededHeight + chrome);
+        height = Math.max(height, Math.min(want, Math.max(screenRoom, minimumHeight)));
+        appearancePage.viewport.contentY = appearancePage.viewport.originY;
+        // Move up after growing so the buttons stay on screen (Wayland ignores this).
         const bottom = Screen.virtualY + Screen.desktopAvailableHeight;
         if (Screen.desktopAvailableHeight > 0 && y + height > bottom)
             y = Math.max(Screen.virtualY, bottom - height);
-        screenTooSmall = height < want;
     }
-    // The screen is lower than the shown page: it scrolls (smoke).
-    property bool screenTooSmall: false
 
     // The screen's height for a window with its frame.
     readonly property real screenRoom: Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight - 80 : Infinity
 
     function open() {
-        // Close to the final height before it is placed: fitPage grows it downwards, and from the
-        // minimum height that put the buttons below a 1080p screen. A little less than the pages
-        // need, as it never shrinks.
-        height = Math.max(height, Math.min(Kirigami.Units.gridUnit * 46, screenRoom));
-        // Qt centres a window on its parent only below 8/9 of the screen's height; Windows puts a
-        // taller one (the kept size) in the screen's corner.
-        if (Qt.platform.os === "windows" && Screen.desktopAvailableHeight > 0)
-            height = Math.min(height, Math.floor(Screen.desktopAvailableHeight * 8 / 9) - 1);
+        if (!visible) {
+            // A little below what Appearance needs: fitPage only grows the window, downwards, and
+            // from the minimum height that put the buttons below a 1080p screen.
+            height = Math.max(minimumHeight, Math.min(Kirigami.Units.gridUnit * 36, screenRoom));
+            // Windows puts a dialog in the screen's corner if it is too tall to centre.
+            if (Qt.platform.os === "windows" && Screen.desktopAvailableHeight > 0)
+                height = Math.min(height, Math.floor(Screen.desktopAvailableHeight * 8 / 9) - 1);
+        }
         show();
         raise();
         requestActivate();
@@ -130,9 +117,9 @@ PrefWindow {
             apply();
         close();
     }
-    width: Kirigami.Units.gridUnit * 42
+    width: minimumWidth
     height: 480
-    minimumWidth: Kirigami.Units.gridUnit * 42
+    minimumWidth: Kirigami.Units.gridUnit * (Look.styled ? 44 : 43) // room for Windows' wider font
     minimumHeight: 480
     flags: Qt.Dialog
     modality: Qt.ApplicationModal
@@ -140,12 +127,16 @@ PrefWindow {
     color: Kirigami.Theme.backgroundColor
 
     onVisibleChanged: {
-        if (!visible)
+        if (!visible) {
+            fitPending = false;
+            fitTimer.stop();
             return;
+        }
         if (fonts.length === 0)
             fonts = prefs.monospaceFonts();
         schemes = prefs.colorSchemes();
         styles = prefs.quickStyles();
+        themes = JSON.parse(prefs.themes());
         runningStyle = prefs.runningStyle();
         runningAlpha = prefs.alphaWindows();
         reload();
@@ -153,7 +144,7 @@ PrefWindow {
             shell.runningTheme = draft.ui_theme;
         pageListView.currentIndex = 0;
         pageListView.forceActiveFocus();
-        fitTimer.restart();
+        fitPending = true;
     }
 
     PreferencesController {
@@ -251,10 +242,7 @@ PrefWindow {
                 Layout.fillHeight: true
             }
 
-            // All pages laid out one on top of the other (hidden: opacity 0, disabled), so the
-            // window opens at the tallest page's height and keeps it when pages switch. A
-            // StackLayout leaves hidden pages unpolished, so the window only fitted the shown
-            // page and grew on the first visit to a taller one.
+            // Keep hidden forms laid out so their shared field column does not shift on page changes.
             TabPages {
                 id: pageStack
 
@@ -268,6 +256,7 @@ PrefWindow {
                     fonts: dlg.fonts
                     schemes: dlg.schemes
                     styles: dlg.styles
+                    themes: dlg.themes
                     runningStyle: dlg.runningStyle
                     runningTheme: dlg.shell.runningTheme
                     runningAlpha: dlg.runningAlpha
@@ -285,7 +274,10 @@ PrefWindow {
                 ConnectionsPage {
                     sharedForm: dlg.sharedForm
                 }
-                EnvironmentsPage {}
+                EnvironmentsPage {
+                    // Kirigami centres the shared field columns within each form's width.
+                    anchors.rightMargin: appearancePage.gutter
+                }
                 ApplicationPage {
                     sharedForm: dlg.sharedForm
                 }
@@ -336,11 +328,11 @@ PrefWindow {
 
     Connections {
         target: dlg
-        enabled: !dlg.laidOut
+        enabled: dlg.fitPending
 
         function onFrameSwapped() {
-            dlg.laidOut = true;
-            fitTimer.restart();
+            dlg.fitPending = false;
+            fitTimer.start();
         }
     }
 
@@ -350,8 +342,6 @@ PrefWindow {
         interval: 0
         onTriggered: dlg.fitPage()
     }
-
-    onWidthChanged: if (visible) fitTimer.restart() // narrower = more wrapped lines
 
     Shortcut {
         sequences: [StandardKey.Cancel]

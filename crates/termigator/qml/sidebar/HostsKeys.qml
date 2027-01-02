@@ -52,6 +52,14 @@ Item {
         const i = panel.info(panel.currentRow);
         if (!i)
             return;
+        const item = panel.list.itemAtIndex(panel.currentRow);
+        if (item?.workloads.length && (right || item.workloadsExpanded)) {
+            if (item.workloadsExpanded !== right)
+                item.setWorkloadsOpen(right);
+            else
+                item.focusWorkload(true);
+            return;
+        }
         const folder = i.kind === "group" || i.kind === "recent";
         if (folder && i.expanded !== right)
             panel.toggle(panel.currentRow);
@@ -107,6 +115,7 @@ Item {
             event.accepted = false;
             return;
         }
+        panel.finishFold();
         const mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
         const key = event.key;
         const page = Math.max(1, Math.floor(panel.list.height / 48));
@@ -122,8 +131,13 @@ Item {
             panel.startRename(panel.currentRow); // hostlist.rename
         else if (key === Qt.Key_Space && mods === 0) {
             const i = panel.info(panel.currentRow); // hostlist.toggle
-            if (i && (i.kind === "group" || i.kind === "recent"))
+            if (i && (i.kind === "group" || i.kind === "recent")) {
                 panel.toggle(panel.currentRow);
+            } else {
+                const item = panel.list.itemAtIndex(panel.currentRow);
+                if (item?.workloads.length)
+                    item.setWorkloadsOpen(!item.workloadsExpanded);
+            }
         } else if (key === Qt.Key_C && mods === Qt.ControlModifier)
             panel.copyRows(false); // hostlist.copy
         else if (key === Qt.Key_X && mods === Qt.ControlModifier)
@@ -144,11 +158,15 @@ Item {
             menuKey(); // hostlist.context_menu
         else if (key === Qt.Key_A && mods === Qt.ControlModifier)
             panel.selectAll(); // hostlist.select_all
-        else if (key === Qt.Key_Up && (mods & ~(Qt.ShiftModifier | Qt.ControlModifier)) === 0)
-            navigate(panel.currentRow < 0 ? 0 : panel.currentRow - 1, mods);
-        else if (key === Qt.Key_Down && (mods & ~(Qt.ShiftModifier | Qt.ControlModifier)) === 0)
-            navigate(panel.currentRow + 1, mods);
-        else if (key === Qt.Key_Home)
+        else if (key === Qt.Key_Up && (mods & ~(Qt.ShiftModifier | Qt.ControlModifier)) === 0) {
+            const previous = panel.currentRow;
+            navigate(previous < 0 ? 0 : previous - 1, mods);
+            if (mods === 0 && panel.currentRow !== previous)
+                panel.list.itemAtIndex(panel.currentRow)?.focusWorkload(false);
+        } else if (key === Qt.Key_Down && (mods & ~(Qt.ShiftModifier | Qt.ControlModifier)) === 0) {
+            if (mods !== 0 || !panel.list.itemAtIndex(panel.currentRow)?.focusWorkload(true))
+                navigate(panel.currentRow + 1, mods);
+        } else if (key === Qt.Key_Home)
             navigate(0, mods);
         else if (key === Qt.Key_End)
             navigate(panel.list.count - 1, mods);

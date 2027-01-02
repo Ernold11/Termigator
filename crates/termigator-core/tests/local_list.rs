@@ -4,7 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use termigator_core::remote::listing::{RemoteEntry, remote_join, remote_parent};
-use termigator_core::remote::local_list::{from_local, full_path, list_dir, to_local};
+use termigator_core::remote::local_list::{
+    DirSizeCancel, dir_size, from_local, full_path, list_dir, to_local,
+};
 
 struct Dir(PathBuf);
 
@@ -191,4 +193,24 @@ mod windows {
         let hidden: Vec<bool> = d.list().iter().map(|r| r.hidden).collect();
         assert_eq!(hidden, [false, true]); // ".b", "a"
     }
+}
+
+#[test]
+fn a_folder_size_counts_files_and_follows_no_link() {
+    let d = Dir::new("size");
+    fs::create_dir_all(d.0.join("sub")).expect("dir");
+    fs::write(d.0.join("a"), "1234").expect("a");
+    fs::write(d.0.join("sub/b"), "56").expect("b");
+    let size = |p: &std::path::Path| dir_size(&from_local(p), &DirSizeCancel::new());
+    assert_eq!(size(&d.0), Some(6));
+    assert_eq!(size(&d.0.join("a")), Some(4));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&d.0, d.0.join("sub/loop")).expect("link");
+        assert_eq!(size(&d.0), Some(6));
+        assert_eq!(size(&d.0.join("sub/loop")), Some(0));
+    }
+    let cancelled = DirSizeCancel::new();
+    cancelled.cancel();
+    assert_eq!(dir_size(&from_local(&d.0), &cancelled), None);
 }

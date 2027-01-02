@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Window
+import Termigator.Terminal.Probe
 
 // Offscreen check (tests/tools_smoke.rs, --smoke-check=tools/ToolsSmoke.qml): the Tunnels
 // window against a stub `ssh` (autostart, start, stop, failure text, add / edit / delete, the close
@@ -54,12 +55,17 @@ Item {
     }
 
     function button(window, text) {
-        return all(window.contentItem, i => "icon" in i && "clicked" in i && "text" in i && i.text.replace("&", "") === text)[0];
+        return all(window.contentItem, i => i.visible && "icon" in i && "clicked" in i && "text" in i && i.text.replace("&", "") === text)[0];
+    }
+
+    function clickAt(window, item, x, y, mouseButton, count) {
+        const p = item.mapToItem(window.contentItem, x, y);
+        Probe.click(window, p.x, p.y, mouseButton, count, Qt.NoModifier);
     }
 
     // Saves a grab of `window` next to the shell's (to look at it); a step returns this to wait for it.
     function shot(window, name) {
-        const path = shell.controller.smokeTestShot.replace(/[^/]*$/, name + ".png");
+        const path = shell.controller.smokeTestShot.replace(/[^/\\]*$/, name + ".png");
         let state = 0;
         return () => {
             if (state === 0 && window.contentItem.width >= 1) {
@@ -72,6 +78,11 @@ Item {
             }
             return state === 2;
         };
+    }
+
+    function openTunnelMenu() {
+        all(shell.header, i => i.objectName === "tb_tools.tunnels")[0].click();
+        return shell.header.tunnelsMenu;
     }
 
     function row(name) {
@@ -114,11 +125,72 @@ Item {
             expect(status("bad") === "stopped", "bad: " + status("bad"));
             expect(shell.runningTunnels === 1, "running " + shell.runningTunnels);
             shell.controller.setWindowBool("confirm_close", true);
-            expect(shell.controller.closeQuestion(0, 0, shell.runningTunnels) === "1 tunnel(s) will be stopped.\nClose the window and end them?", "close question");
+            expect(shell.controller.closeQuestion(0, 0, shell.runningTunnels, "[]") === "1 tunnel(s) will be stopped.\nClose the window and end them?", "close question");
             shell.controller.setWindowBool("confirm_close", false);
+            const menu = openTunnelMenu();
+            expect(menu.visible && tools.tunnelsWindow === null, "toolbar click should open only the tunnel menu");
+            same(menuTexts(menu), "Stop auto|Start bad|Start keyed|-|Manage tunnels…", "tunnel menu");
+        },
+        () => {
+            const menu = shell.header.tunnelsMenu;
+            if (!menu.opened)
+                return false;
+            gc();
+            menu.itemAt(1).click();
+        },
+        () => {
+            if (status("bad") !== "failed")
+                return false;
+            const menu = openTunnelMenu();
+            expect(menu.visible, "menu should reopen after Start");
+            same(menuTexts(menu), "Stop auto|Start bad (failed)|Start keyed|-|Manage tunnels…", "menu after failure");
+        },
+        () => {
+            const menu = shell.header.tunnelsMenu;
+            if (!menu.opened)
+                return false;
+            menu.itemAt(0).click();
+        },
+        () => {
+            if (status("auto") !== "stopped")
+                return false;
+            const menu = openTunnelMenu();
+            expect(menu.visible && menu.itemAt(0).text === "Start auto", "stopped tunnel should offer Start");
+        },
+        () => {
+            const menu = shell.header.tunnelsMenu;
+            if (!menu.opened)
+                return false;
+            menu.itemAt(0).click();
+        },
+        () => {
+            if (status("auto") !== "running")
+                return false;
+            const menu = openTunnelMenu();
+            expect(menu.visible && menu.itemAt(0).text === "Stop auto", "running tunnel should offer Stop");
+            tools.backend.stopTunnel("auto");
+        },
+        () => {
+            const menu = shell.header.tunnelsMenu;
+            if (!menu.opened || status("auto") !== "stopped")
+                return false;
+            menu.itemAt(0).click();
+            expect(status("auto") === "stopped", "Stop restarted a tunnel that had already stopped");
+        },
+        () => {
+            const menu = openTunnelMenu();
+            expect(menu.visible && menu.itemAt(0).text === "Start auto", "stopped tunnel should offer Start");
+            tools.startTunnel("auto");
+        },
+        () => {
+            const menu = shell.header.tunnelsMenu;
+            if (!menu.opened || status("auto") !== "running")
+                return false;
+            menu.itemAt(0).click();
         },
         // Tools → Tunnels…: one non-modal window.
         () => {
+            expect(status("auto") === "running", "Start stopped a tunnel that was already running");
             shell.shellActions.actions["tools.tunnels"].trigger();
             win = tools.tunnelsWindow;
             if (!expect(win !== null && win.visible && win.title === "Tunnels", "no tunnels window"))
@@ -126,29 +198,37 @@ Item {
             expect(win.modality === Qt.NonModal, "tunnels window is modal");
             shell.shellActions.actions["tools.tunnels"].trigger();
             expect(tools.tunnelsWindow === win, "a second Tunnels window");
-            same(win.rows.map(r => r.name + ":" + r.statusText + ":" + r.summary), ["auto:Running:L 18081:127.0.0.1:9", "bad:Stopped:L 18083:fail:1", "keyed:Stopped:D 127.0.0.1:18086"], "rows");
+            same(win.rows.map(r => r.name + ":" + r.statusText + ":" + r.summary), ["auto:Running:L 18081:127.0.0.1:9", "bad:Failed:L 18083:fail:1", "keyed:Stopped:D 127.0.0.1:18086"], "rows");
             expect(win.selected === null, "a row is selected at start");
         },
-        // A forward the server refuses: the status is Failed with ssh's last line, shown in full.
         () => {
             win.select("bad");
             expect(win.selected !== null && !win.live, "bad not selected");
-            win.startSelected();
-        },
-        () => {
-            if (status("bad") !== "failed")
-                return false;
             same(row("bad").detail, "Could not request local forwarding.", "failure text");
             const shown = all(win.contentItem, i => "type" in i && "showCloseButton" in i && i.visible).map(i => i.text);
             same(shown, ["bad: Could not request local forwarding."], "inline error");
-            win.select("auto");
-            win.stopSelected();
+            const cell = win.list.itemAtIndex(0);
+            clickAt(win, cell, cell.width / 2, cell.height / 2, Qt.RightButton, 1);
+        },
+        () => {
+            const menuStop = all(win.contentItem, i => i.visible && "menu" in i && i.text === "Stop")[0];
+            if (!menuStop)
+                return false;
+            same(win.selectedName, "auto", "right-click selects the tunnel");
+            menuStop.click();
         },
         () => {
             if (status("auto") !== "stopped")
                 return false;
             expect(shell.runningTunnels === 0, "running after stop " + shell.runningTunnels);
-            win.startSelected();
+            const cell = win.list.itemAtIndex(0);
+            clickAt(win, cell, cell.width / 2, cell.height / 2, Qt.RightButton, 1);
+        },
+        () => {
+            const start = all(win.contentItem, i => i.visible && "menu" in i && i.text === "Start")[0];
+            if (!start)
+                return false;
+            start.click();
         },
         () => {
             if (status("auto") !== "running")
@@ -163,9 +243,15 @@ Item {
             win.select("bad");
             return shot(win, "tunnels");
         },
-        // Add: the form is checked before it closes.
+        // Add from the empty space below the rows: the form is checked before it closes.
         () => {
-            win.add();
+            clickAt(win, win.list, win.list.width / 2, win.list.height - 2, Qt.RightButton, 1);
+        },
+        () => {
+            const add = all(win.contentItem, i => i.visible && "menu" in i && i.text === "Add…")[0];
+            if (!add)
+                return false;
+            add.click();
             dlg = win.lastEdit;
             if (!expect(dlg !== null && dlg.visible && dlg.title === "Add tunnel", "no add dialog"))
                 return;
@@ -196,13 +282,20 @@ Item {
                 return;
             same([web.via, web.summary, web.status, web.autostart], ["bastion", "L 18084:intranet:80", "stopped", false], "new tunnel");
             win.select("web");
-            win.startSelected();
+            button(win, "Start").click();
         },
         () => {
             if (status("web") !== "running")
                 return false;
             // Edit a running tunnel: it restarts with the new definition.
-            win.edit();
+            const cell = win.list.itemAtIndex(win.rows.findIndex(r => r.name === "web"));
+            clickAt(win, cell, cell.width / 2, cell.height / 2, Qt.RightButton, 1);
+        },
+        () => {
+            const edit = all(win.contentItem, i => i.visible && "menu" in i && i.text === "Edit…")[0];
+            if (!edit)
+                return false;
+            edit.click();
             dlg = win.lastEdit;
             expect(dlg.title === "Edit tunnel" && field(dlg, "e.g.").text === "web", "edit dialog");
             field(dlg, "One per line").text = "L 18085:intranet:80";
@@ -213,8 +306,14 @@ Item {
             if (web.status !== "running" || web.summary !== "L 18085:intranet:80")
                 return false;
             // Delete asks, and stops what runs.
-            win.select("web");
-            win.askDelete();
+            const cell = win.list.itemAtIndex(win.rows.findIndex(r => r.name === "web"));
+            clickAt(win, cell, cell.width / 2, cell.height / 2, Qt.RightButton, 1);
+        },
+        () => {
+            const del = all(win.contentItem, i => i.visible && "menu" in i && i.text === "Delete")[0];
+            if (!del)
+                return false;
+            del.click();
             expect(win.deleteBox.visible && win.deleteBox.text === "Delete the tunnel “web”? It is running and will be stopped.", "delete question: " + win.deleteBox.text);
             win.deleteBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
             win.deleteBox.close();
@@ -223,8 +322,8 @@ Item {
             expect(row("web") === undefined, "web not deleted");
             same(win.rows.map(r => r.name), ["auto", "bad", "keyed"], "rows after delete");
             // A tunnel with its own key: shown in the editor, with the passphrase hint, and kept.
-            win.select("keyed");
-            win.edit();
+            const cell = win.list.itemAtIndex(2);
+            clickAt(win, cell, cell.width / 2, cell.height / 2, Qt.LeftButton, 2);
             dlg = win.lastEdit;
             const key = row("keyed").identityFile;
             expect(key !== "" && dlg.identityField.text === key, "tunnel key in the editor: " + dlg.identityField.text);
@@ -243,28 +342,25 @@ Item {
         () => {
             if (status("keyed") !== "running")
                 return false;
-            win.stopSelected();
+            button(win, "Stop").click();
         },
         () => {
             if (status("keyed") !== "stopped")
                 return false;
-            win.close();
+            button(win, "Close").click();
             expect(!win.visible, "tunnels window stays open");
         },
         // Edit → Snippets: the entries from the config, then Manage snippets….
         () => {
             const menu = shell.shellActions.menus["Edit/Snippets"];
             same(menuTexts(menu), "uptime|logs|-|Manage snippets…", "snippets menu");
-            tools.runSnippet({
-                "name": "uptime",
-                "command": "uptime",
-                "enter": true
-            });
+            menu.itemAt(0).click();
             expect(area.messageBox.visible && area.messageBox.text === "Open an embedded terminal to send a snippet to.", "no terminal: " + area.messageBox.text);
             area.messageBox.close();
+            // Windows runs inner directly; cmd supplies the interactive console for the snippets.
             tab = area.addTab({
                 "title": "web box",
-                "inner": "printf 'READY_%s\\n' ONE; exec cat",
+                "inner": Qt.platform.os === "windows" ? "cmd.exe /d /k echo READY_ONE" : "printf 'READY_%s\\n' ONE; exec cat",
                 "conn": {
                     "label": "web",
                     "host": "10.0.0.5",
@@ -308,28 +404,46 @@ Item {
             area.questionBox.close();
             expect(!has(tab, "MULTI_A"), "snippet sent after No");
             // Manage snippets…: delete one, add one, OK saves and refills the menu.
-            tools.manageSnippets();
+            const menu = shell.shellActions.menus["Edit/Snippets"];
+            menu.itemAt(menu.count - 1).click();
             dlg = tools.lastSnippets;
             expect(dlg.visible && dlg.title === "Snippets" && dlg.list.count === 2, "snippets dialog");
             expect(dlg.nameField.text === "uptime" && dlg.commandField.text === "uptime" && dlg.enterBox.checked, "first snippet shown");
-            dlg.remove();
+            button(dlg, "Delete").click();
             expect(dlg.list.count === 1 && dlg.nameField.text === "logs" && !dlg.enterBox.checked, "after delete " + dlg.nameField.text);
-            dlg.add();
+            button(dlg, "Add").click();
             expect(dlg.list.count === 2 && dlg.nameField.text === "New snippet", "added");
             dlg.commandField.text = "df -h {host}";
             expect(dlg.nameField.text === "New snippet", "name kept");
             dlg.nameField.text = "";
-            dlg.store();
+            dlg.nameField.textEdited();
             same(dlg.snippets().map(s => s.name), ["logs", "df -h {host}"], "name from the command");
             dlg.nameField.text = "disk";
-            dlg.store();
+            dlg.nameField.textEdited();
+            dlg.enterBox.click();
+            expect(dlg.snippets()[1].enter === false, "Enter checkbox did not update the snippet");
             return shot(dlg, "snippets");
         },
         () => {
-            dlg.accept();
+            button(dlg, "OK").click();
         },
         () => {
-            same(menuTexts(shell.shellActions.menus["Edit/Snippets"]), "logs|disk|-|Manage snippets…", "refilled menu");
+            const menu = shell.shellActions.menus["Edit/Snippets"];
+            same(menuTexts(menu), "logs|disk|-|Manage snippets…", "refilled menu");
+            menu.itemAt(menu.count - 1).click();
+            dlg = tools.lastSnippets;
+        },
+        () => {
+            const disk = dlg.list.itemAtIndex(1);
+            if (!disk)
+                return false;
+            disk.click();
+            same([dlg.nameField.text, dlg.commandField.text, dlg.enterBox.checked], ["disk", "df -h {host}", false], "saved snippet on reopening");
+            button(dlg, "Delete").click();
+            expect(dlg.list.count === 1, "working copy not changed before Cancel");
+            button(dlg, "Cancel").click();
+            expect(!dlg.visible, "Cancel did not close the editor");
+            same(menuTexts(shell.shellActions.menus["Edit/Snippets"]), "logs|disk|-|Manage snippets…", "Cancel discarded the deletion");
         },
         // Bulk edit: only what is ticked comes out.
         () => {
@@ -363,9 +477,10 @@ Item {
         // The disconnect notice: a connection tab ends on its own.
         () => {
             area.tabReopened.connect((o, n) => ++check.reopened);
+            // End a local test command without depending on sleep being installed on Windows.
             tab = area.addTab({
                 "title": "gone",
-                "inner": "sleep 0.4",
+                "inner": Qt.platform.os === "windows" ? "cmd.exe /d /c exit 1" : "sleep 0.4",
                 "conn": {
                     "label": "gone",
                     "host": "127.0.0.1",
@@ -379,7 +494,11 @@ Item {
             if (!firstNotice || !firstNotice.visible || firstNotice.tail === "")
                 return false;
             expect(firstNotice.title === "Termigator — session ended", "notice title " + firstNotice.title);
-            expect(firstNotice.message.indexOf("<b>gone</b> ended after 0s — it likely never connected.") === 0, "lead " + firstNotice.message);
+            // ConPTY can report this short-lived process after the zero-second rounding boundary.
+            const windows = Qt.platform.os === "windows";
+            const seconds = windows ? firstNotice.lived.toFixed(0) : "0";
+            expect((!windows || firstNotice.lived < 2) &&
+                firstNotice.message.startsWith("<b>gone</b> ended after " + seconds + "s — it likely never connected."), "lead " + firstNotice.message);
             expect(firstNotice.modality === Qt.NonModal, "notice is modal");
             return shot(firstNotice, "notice");
         },
@@ -404,7 +523,10 @@ Item {
             if (n === firstNotice || !n.visible)
                 return false;
             n.muteBox.checked = true;
-            n.close();
+            n.lived = 125;
+            expect(n.message.startsWith("<b>gone</b> disconnected after 2 min."), "duration not shown in minutes");
+            button(n, "Close").click();
+            expect(!n.visible, "Close left the disconnect notice open");
         },
         () => {
             expect(shell.controller.windowBool("notify_on_disconnect", true) === false, "notice not muted");

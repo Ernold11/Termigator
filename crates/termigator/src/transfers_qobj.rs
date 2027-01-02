@@ -104,6 +104,25 @@ pub mod qobject {
             owner: &QString,
         );
 
+        /// Queues a copy or move within the source side's host. Returns any preparation error.
+        #[qinvokable]
+        fn copy_on_host(
+            self: Pin<&mut TransfersCore>,
+            sources_json: &QString,
+            target: &QString,
+            move_them: bool,
+            owner: &QString,
+        ) -> QString;
+
+        /// Queues copying a host path to a new name. Returns any preparation error.
+        #[qinvokable]
+        fn copy_on_host_as(
+            self: Pin<&mut TransfersCore>,
+            source: &QString,
+            target: &QString,
+            owner: &QString,
+        ) -> QString;
+
         /// Drains the running jobs' events (a timer calls it while `busy`).
         #[qinvokable]
         fn poll(self: Pin<&mut TransfersCore>);
@@ -163,9 +182,10 @@ pub struct TransfersCoreRust {
     job_count: i32,
     busy: bool,
     queue: TransferQueue,
+    queue_name: String,
     meta: HashMap<u64, Meta>,
     /// Passwords typed into this queue's Files panels since the last lock, by
-    /// `machine_key` (memory only): Retry after a lock ([`login_again`]).
+    /// `login_key` (memory only): Retry after a lock ([`login_again`]).
     typed: HashMap<String, termigator_core::vault::Secret>,
     handles: HashMap<u64, TransferHandle>,
     /// Starts parked at the gate (Stage 2.1d-c, T7), by job id: the attempt
@@ -187,6 +207,7 @@ impl Default for TransfersCoreRust {
             job_count: 0,
             busy: false,
             queue: TransferQueue::new(DEFAULT_PARALLEL),
+            queue_name: String::new(),
             meta: HashMap::new(),
             typed: HashMap::new(),
             handles: HashMap::new(),
@@ -217,3 +238,6 @@ impl cxx_qt::Initialize for qobject::TransfersCore {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use jobs::check_transfer_refusal;

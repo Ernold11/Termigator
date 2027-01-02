@@ -51,6 +51,17 @@ Item {
     }
 
     readonly property var steps: [
+        () => {
+            shell.showMaximized(); // the toolbar fits the Connect button at screen width
+        },
+        () => {
+            const connect = findByName("tbConnect", shell.header);
+            if (connect.visible) {
+                connect.click();
+                expect(field.popup.visible && rows() === "u@new,u@old,web prod", "Connect with empty input did not show history");
+                field.popup.close();
+            }
+        },
         // Down on the empty field opens the history, newest first, the leaked password gone.
         () => {
             field.handler = text => {
@@ -109,8 +120,17 @@ Item {
         () => {
             expect(rows() === "web prod", "filter we: " + rows());
             expect(!field.list.footerItem.visible, "Clear history shown while filtering");
+            const clear = field.rightActions.find(a => a.icon.name === "edit-clear");
+            expect(clear.visible, "no clear action for typed text");
+            clear.trigger();
+            expect(field.text === "" && rows() === "u@new,web prod" && check.picked.length === 2, "clear changed more than the input");
+            const recent = field.rightActions.find(a => a.text === "Recent targets");
+            press(Qt.Key_Escape);
+            recent.trigger();
+            expect(field.popup.visible && field.list.currentIndex === -1, "Recent targets did not show unselected history");
+            recent.trigger();
+            expect(!field.popup.visible && field.activeFocus, "Recent targets did not close the list and keep focus");
             // A name two entries share connects to neither: the list offers both.
-            field.text = "";
             press(Qt.Key_D, 0, "d");
             press(Qt.Key_U, 0, "u");
             press(Qt.Key_P, 0, "p");
@@ -142,6 +162,12 @@ Item {
         () => {
             expect(field.history.length === 0, "history not cleared");
             expect(!field.popup.visible, "list open with nothing in it");
+            const connect = findByName("tbConnect", shell.header);
+            if (connect.visible) {
+                field.text = "user@localhost";
+                connect.click();
+                expect(check.picked[3] === "user@localhost" && field.text === "", "Connect did not submit the typed target");
+            }
             console.info("termigator quick: ok");
             Qt.exit(0);
         }

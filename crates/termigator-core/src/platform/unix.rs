@@ -37,6 +37,22 @@ pub fn is_executable(p: &Path) -> bool {
     p.is_file() && can_exec(p)
 }
 
+/// The mode of an ordinary new file (or program, or folder); the umask still applies to it.
+pub fn new_permissions(executable: bool) -> Option<fs::Permissions> {
+    Some(fs::Permissions::from_mode(new_mode(executable)))
+}
+
+/// Options that create a file with [`new_permissions`].
+pub fn new_file_options(executable: bool) -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.mode(new_mode(executable));
+    options
+}
+
+fn new_mode(executable: bool) -> u32 {
+    if executable { 0o777 } else { 0o666 }
+}
+
 /// First `dir/name` on `PATH` that [`is_executable`].
 pub(super) fn search_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -119,6 +135,9 @@ pub fn set_private_dir(p: &Path) -> io::Result<()> {
 
 /// `file` gets the permission bits of `from` (an existing file it replaces).
 pub fn copy_permissions(file: &File, from: &Metadata) -> io::Result<()> {
+    if (file.metadata()?.permissions().mode() ^ from.permissions().mode()) & 0o777 == 0 {
+        return Ok(()); // some disks refuse any change
+    }
     file.set_permissions(fs::Permissions::from_mode(
         from.permissions().mode() & 0o777,
     ))
@@ -202,6 +221,28 @@ pub fn new_process_group(cmd: &mut Command) -> &mut Command {
 /// [`new_process_group`]; Windows also keeps a console program's window hidden there.
 pub fn background_process(cmd: &mut Command) -> &mut Command {
     new_process_group(cmd)
+}
+
+/// Our end of a child's pipe: reads and writes answer `WouldBlock` instead of waiting.
+pub(crate) fn nonblocking_pipe(pipe: impl std::os::fd::AsFd) -> std::io::Result<()> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    fcntl_setfl(&pipe, fcntl_getfl(&pipe)? | OFlags::NONBLOCK)?;
+    Ok(())
+}
+
+/// Waits a moment (20 ms at most) for a [`nonblocking_pipe`] to have room (`write`) or data.
+pub(crate) fn wait_for_pipe(pipe: impl std::os::fd::AsFd, write: bool) -> std::io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let ready = if write { PollFlags::OUT } else { PollFlags::IN };
+    let mut fds = [PollFd::new(&pipe, ready)];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    match poll(&mut fds, Some(&timeout)) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn killpg(pid: u32, sig: nix::sys::signal::Signal) {
@@ -358,4 +399,18 @@ pub fn wsl_distributions() -> Vec<String> {
 /// No registry outside Windows (see the Windows `registry_keys`).
 pub fn registry_keys(_hkcu_path: &str) -> Vec<super::RegKeyValues> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a disk whose files all belong to root (FAT or a network share from fstab) the mode cannot
+    /// be set, and is the same already.
+    #[test]
+    fn permissions_that_are_the_same_are_not_set() {
+        let file = File::open("/etc/passwd").expect("root's file");
+        let same = file.metadata().expect("metadata");
+        copy_permissions(&file, &same).expect("nothing to change");
+    }
 }

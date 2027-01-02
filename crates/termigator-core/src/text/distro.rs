@@ -43,7 +43,7 @@ const NAME_PATTERNS: [(&str, &str); 27] = [
 ];
 
 /// os-release `ID=` value -> canonical id.
-const ID_MAP: [(&str, &str); 29] = [
+const ID_MAP: [(&str, &str); 30] = [
     ("ubuntu", "ubuntu"),
     ("debian", "debian"),
     ("raspbian", "raspbian"),
@@ -73,6 +73,7 @@ const ID_MAP: [(&str, &str); 29] = [
     ("garuda", "garuda"),
     ("nixos", "nixos"),
     ("freebsd", "freebsd"),
+    ("proxmox", "proxmox"), // the bootstrap's own name for it, os-release says debian
 ];
 
 // `[\s\x1c-\x1f]` is Unicode `\s` (it also counts the four information separators).
@@ -93,16 +94,26 @@ static NAME_RES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         .collect()
 });
 
+fn id_of(name: &str) -> Option<&'static str> {
+    ID_MAP
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, id)| *id)
+}
+
+/// The canonical id for os-release's `ID` followed by its `ID_LIKE` names: the first one known, so
+/// a derivative without an icon of its own gets its parent's.
+pub fn os_release_distro(names: &str) -> Option<&'static str> {
+    names.split_whitespace().find_map(id_of)
+}
+
 /// A canonical distro id found in `text`, or `None`. The os-release `ID=` wins over names.
 pub fn detect_distro(text: &str) -> Option<&'static str> {
     if text.is_empty() {
         return None;
     }
-    for m in ID_RE.captures_iter(text) {
-        let key = m[1].to_lowercase();
-        if let Some((_, id)) = ID_MAP.iter().find(|(k, _)| *k == key) {
-            return Some(id);
-        }
+    if let Some(id) = ID_RE.captures_iter(text).find_map(|m| id_of(&m[1])) {
+        return Some(id);
     }
     NAME_RES
         .iter()

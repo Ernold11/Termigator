@@ -52,9 +52,10 @@ use crate::{
     platform, shell,
     text::{
         asciicast::CastRecorder,
-        distro::detect_distro,
-        osc7::{Osc7Scanner, PidScanner},
+        distro::{detect_distro, os_release_distro},
+        osc7::{OsScanner, Osc7Scanner, PidScanner},
         session_log::{Clock, LogFormatter},
+        snippets::waiting_for_user_input,
     },
     vault::Secret,
 };
@@ -405,6 +406,8 @@ pub struct SessionSink {
     epoch: Instant,
     sniff: String,
     distro_done: bool,
+    os: OsScanner,
+    os_reported: bool,
     osc7: Osc7Scanner,
     pid: PidScanner,
     log: Option<(File, LogFormatter, PathBuf)>,
@@ -453,6 +456,8 @@ impl SessionSink {
             epoch: Instant::now(),
             sniff: String::new(),
             distro_done: false,
+            os: OsScanner::default(),
+            os_reported: false,
             osc7: Osc7Scanner::new(),
             pid: PidScanner::default(),
             log: None,
@@ -476,12 +481,32 @@ impl SessionSink {
         at.saturating_duration_since(self.epoch).as_secs_f64()
     }
 
+    /// The user (or a startup command) pressed Enter: what follows is the output of a command,
+    /// and `docker ps` or an `ssh` to another machine names systems that are not this host's.
+    /// The answer to a password prompt comes before the greeting, so it does not count. Only the
+    /// guess from the greeting ends here; the bootstrap's report needs none.
+    pub fn entered(&mut self) {
+        if !self.distro_done && !waiting_for_user_input(&self.sniff) {
+            self.distro_done = true;
+            self.sniff = String::new();
+        }
+    }
+
     /// Processes one chunk of raw output, stamped with the monotonic `mono` the tap
     /// took when the chunk was sent (P3-3): the asciicast writes it, the log's wall
     /// clock stays called at format time.
     pub fn feed_at(&mut self, data: &[u8], mono: f64) -> Vec<SinkEvent> {
         let mut events = Vec::new();
         let text: String = data.iter().map(|&b| char::from(b)).collect();
+        if let Some(names) = self.os.feed(&text)
+            && !self.os_reported
+        {
+            // The host's own answer: it also corrects a guess made from a banner before it.
+            self.os_reported = true;
+            self.distro_done = true;
+            self.sniff = String::new();
+            events.extend(os_release_distro(&names).map(SinkEvent::Distro));
+        }
         if !self.distro_done {
             self.sniff.push_str(&text);
             let n = self.sniff.chars().count();

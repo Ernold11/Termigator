@@ -2,6 +2,8 @@
 //! behaviour) plus tests for what used to be only in the adapter (`rebuild`, the clip, the
 //! set-expanded remap).
 
+use std::collections::HashMap;
+
 use super::*;
 use crate::config::doc;
 use crate::config::save::merge_defaults;
@@ -185,7 +187,14 @@ fn rows_carry_icons_tooltips_and_errors() {
              - {label: desk, protocol: vnc, host: 10.0.0.8, ssh_gateway: gone}\n\
              favorites:\n- {label: top, command: htop, terminal: external}\n",
     );
-    let (views, status, hint) = build_views(&c, &TreeState::default(), "", &BTreeSet::new(), None);
+    let (views, status, hint) = build_views(
+        &c,
+        &TreeState::default(),
+        "",
+        &BTreeSet::new(),
+        None,
+        &HashMap::new(),
+    );
     assert_eq!(status, "3 entries");
     assert_eq!(hint, "");
     let web = &views[0];
@@ -202,13 +211,29 @@ fn rows_carry_icons_tooltips_and_errors() {
         desk.tooltip
     );
     // A search builds the rows differently (the error is part of what matches): same tooltip.
-    let (found, _, _) = build_views(&c, &TreeState::default(), "desk", &BTreeSet::new(), None);
+    let (found, _, _) = build_views(
+        &c,
+        &TreeState::default(),
+        "desk",
+        &BTreeSet::new(),
+        None,
+        &HashMap::new(),
+    );
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].tooltip, desk.tooltip);
     // The logo file is written once and then remembered.
     assert_eq!(
         views[0].distro,
-        build_views(&c, &TreeState::default(), "web", &BTreeSet::new(), None).0[0].distro
+        build_views(
+            &c,
+            &TreeState::default(),
+            "web",
+            &BTreeSet::new(),
+            None,
+            &HashMap::new()
+        )
+        .0[0]
+            .distro
     );
     let fav = &views[2];
     assert_eq!(fav.row.badge, "ext");
@@ -221,8 +246,22 @@ fn rows_tell_an_own_label_from_an_inherited_one() {
     let c = cfg("group_environments: {prod: production}\n\
              connections:\n- {label: a, host: h, user: u, group: prod/web}\n\
              - {label: b, host: h, user: u, group: prod/web, environment: staging}\n");
-    let (views, ..) = build_views(&c, &TreeState::default(), "a", &BTreeSet::new(), None);
-    let (views_b, ..) = build_views(&c, &TreeState::default(), "b", &BTreeSet::new(), None);
+    let (views, ..) = build_views(
+        &c,
+        &TreeState::default(),
+        "a",
+        &BTreeSet::new(),
+        None,
+        &HashMap::new(),
+    );
+    let (views_b, ..) = build_views(
+        &c,
+        &TreeState::default(),
+        "b",
+        &BTreeSet::new(),
+        None,
+        &HashMap::new(),
+    );
     let got = |vs: &[RowView], label: &str| {
         vs.iter()
             .find(|v| v.row.label == label)
@@ -241,7 +280,7 @@ fn rows_tell_an_own_label_from_an_inherited_one() {
         expanded_groups: ["prod".to_owned()].into(),
         recent_expanded: true,
     };
-    let (views, ..) = build_views(&recent, &open, "", &BTreeSet::new(), None);
+    let (views, ..) = build_views(&recent, &open, "", &BTreeSet::new(), None, &HashMap::new());
     let a: Vec<_> = views
         .iter()
         .filter(|v| v.row.label == "a")
@@ -259,7 +298,14 @@ fn search_collapse_is_transient() {
         "connections:\n- {label: a, host: h, user: u, group: lab}\n- {label: b, host: h2, user: u}\n",
     );
     let collapsed: BTreeSet<String> = ["lab".to_owned()].into();
-    let (views, ..) = build_views(&c, &TreeState::default(), "h", &collapsed, None);
+    let (views, ..) = build_views(
+        &c,
+        &TreeState::default(),
+        "h",
+        &collapsed,
+        None,
+        &HashMap::new(),
+    );
     let kinds: Vec<_> = views.iter().map(|v| (v.row.kind, v.row.expanded)).collect();
     assert_eq!(
         kinds,
@@ -342,6 +388,25 @@ fn editing_validates_by_the_stored_protocol() {
         store_entry(&mut c, "serial", Some(conn(1)), map("{protocol: serial}")),
         Err(Msg::Info("Enter a device.".into()))
     );
+    // An edit that empties a required field is refused and the entry stays as it was.
+    let before = c.clone();
+    for protocol in ["rdp", "vnc", "telnet"] {
+        let mut other = cfg(&format!(
+            "connections:\n- {{label: r, protocol: {protocol}, host: h}}\n"
+        ));
+        let stored = other.clone();
+        assert_eq!(
+            store_entry(&mut other, protocol, Some(conn(0)), map("{label: r}")),
+            Err(Msg::Info("Enter a host.".into())),
+            "{protocol}"
+        );
+        assert_eq!(other, stored);
+    }
+    assert_eq!(
+        store_entry(&mut c, "ssh", Some(conn(0)), map("{host: h}")),
+        Err(Msg::Info("Enter host and user.".into()))
+    );
+    assert_eq!(c, before);
     assert_eq!(
         store_entry(&mut c, "ssh", Some(conn(0)), map("{host: h2, user: v}")),
         Ok(true)
@@ -574,15 +639,13 @@ fn probe_timeout_reads_like_golden() {
 #[test]
 fn probe_report_marks_the_steps() {
     let c = map("{protocol: serial, device: /dev/nonexistent-termigator}");
-    let j: serde_json::Value =
-        serde_json::from_str(&report_json(&probe_connection(&c, DEFAULT_TIMEOUT, false)))
-            .expect("json");
+    let j = editor::report_json(&probe_connection(&c, DEFAULT_TIMEOUT, false));
     assert_eq!(
         (j["ok"].as_bool(), j["warn"].as_bool()),
         (Some(false), Some(false))
     );
-    assert!(!j["headline"].as_str().unwrap_or("").is_empty());
-    assert_eq!(j["steps"][0]["check"], "Device");
+    assert!(!j["summary"].as_str().unwrap_or("").is_empty());
+    assert_eq!(j["steps"][0]["name"], "Device");
     assert_eq!(j["steps"][0]["ok"], false);
 }
 
@@ -659,7 +722,7 @@ fn large_host_list_searches_path_once_per_program() {
     let searches = crate::platform::path_searches();
     let started = std::time::Instant::now();
     for filter in ["", "1", ""] {
-        let (rows, _, _) = build_views(&c, &all, filter, &none, None);
+        let (rows, _, _) = build_views(&c, &all, filter, &none, None, &HashMap::new());
         assert!(rows.len() > 1900, "{filter:?}: {} rows", rows.len());
     }
     let took = started.elapsed();
@@ -868,5 +931,98 @@ fn tree_check_finds_the_same_errors_as_connecting() {
             build_conn_command(&c, &e).err(),
             "{entry}"
         );
+    }
+}
+
+/// The search finds a host by a container listed under it, and only while it is searched for.
+#[test]
+fn the_search_finds_a_host_by_its_container() {
+    let mut c = cfg("connections: [{label: a, host: a}, {label: b, host: b}]\n");
+    let mut list = HostList::default();
+    let shown = |list: &mut HostList, c: &mut Value| {
+        let rebuilt = list.rebuild(c);
+        if let Some(views) = rebuilt.views {
+            list.install(views);
+        }
+        let found = list
+            .views
+            .iter()
+            .filter(|v| v.row.kind == RowKind::Connection);
+        found.map(|v| v.row.index).collect::<Vec<_>>()
+    };
+    assert!(!list.set_workload_names(HashMap::from([(1, "Redis\nnginx".to_owned())])));
+    assert_eq!(shown(&mut list, &mut c), [0, 1]);
+    assert!(list.set_filter("redis"));
+    assert_eq!(shown(&mut list, &mut c), [1]);
+    assert!(!list.set_workload_names(HashMap::from([(1, "Redis\nnginx".to_owned())])));
+    assert!(list.set_workload_names(HashMap::from([(0, "redis".to_owned())])));
+    assert_eq!(shown(&mut list, &mut c), [0]);
+}
+
+#[test]
+fn a_folder_cannot_take_the_name_of_the_top_choice() {
+    let mut list = HostList::default();
+    let mut c = cfg("groups: [lab]\n");
+    let before = c.clone();
+    let added = list.add_group(&mut c, "", "(top level)");
+    assert!(added.warning.expect("refused").contains("(top level)"));
+    assert!(
+        list.add_group(&mut c, "lab", " (top level) /x")
+            .warning
+            .is_some()
+    );
+    assert!(
+        list.rename_folder(&mut c, "lab", "(top level)")
+            .warning
+            .is_some()
+    );
+    assert_eq!(c, before);
+}
+
+#[test]
+fn an_existing_folder_of_that_name_is_not_taken_for_the_top() {
+    let mut list = HostList::default();
+    let mut c = cfg(
+        "connections: [{label: a, host: h, group: lab}]\nfavorites: []\ngroups: ['(top level)', lab/sub]\n",
+    );
+    let before = c.clone();
+    let outs = [
+        list.move_to_group(&mut c, "connection", 0, "(top level)"),
+        list.move_folder(&mut c, "lab/sub", "(top level)"),
+        list.delete_folder_into(&mut c, "lab", "(top level)"),
+        list.bulk_apply(&mut c, &[0], &map("group: (top level)")),
+    ];
+    for out in outs {
+        assert!(out.warning.expect("refused").contains("Rename"));
+    }
+    let typed = list.move_folder(&mut c, "lab/sub", "lab/(top level)/x");
+    assert!(typed.warning.is_some(), "a typed path created the folder");
+    assert_eq!(c, before);
+    // Renaming it away is the way out, and then the top can be picked again.
+    assert!(
+        list.rename_folder(&mut c, "(top level)", "old")
+            .warning
+            .is_none()
+    );
+    assert!(
+        list.bulk_apply(&mut c, &[0], &map("group: (top level)"))
+            .warning
+            .is_none()
+    );
+    assert_eq!(text(&seq(&c, "connections")[0], "group"), "");
+}
+
+#[test]
+fn the_editor_keeps_an_old_top_level_folder_and_creates_none() {
+    use super::editor::{Kind, build};
+    let old = map("label: a\nhost: h\ncommand: c\ngroup: '(top level)'\n");
+    let form = serde_json::json!({
+        "label": "a", "host": "h", "command": "c", "port": "5901", "group": "(top level)",
+    });
+    for kind in [Kind::Ssh, Kind::Rdp, Kind::Vnc, Kind::Favorite] {
+        let kept = build(kind, Some(&old), &form).expect("entry");
+        assert_eq!(text(&kept, "group"), "(top level)", "{kind:?} moved");
+        let new = build(kind, None, &form).expect("entry");
+        assert_eq!(text(&new, "group"), "", "{kind:?} created");
     }
 }

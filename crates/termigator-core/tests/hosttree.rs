@@ -4,9 +4,11 @@ mod common;
 
 use serde_json::Value as J;
 use termigator_core::config::doc::{Value, load as yaml_load};
+use termigator_core::hosts::HostList;
 use termigator_core::hosttree::{
     DropAction, EntryKind, EntryRef, Hooks, Icon, Row, RowKind, SortMode, Tree, TreeState, Zone,
-    apply_drop, build, drop_zone, entry_moved, resolve_drop, resolve_drop_sorted,
+    apply_drop, build, drop_zone, entry_moved, recent_connections, recent_key, resolve_drop,
+    resolve_drop_sorted, tab_environment, touch_recent,
 };
 
 // ---- golden decoding -------------------------------------------------------------------
@@ -381,6 +383,34 @@ fn all_open() -> TreeState {
         .collect(),
         recent_expanded: true,
     }
+}
+
+#[test]
+fn bulk_deletion_keeps_empty_folders_and_ignores_an_editor_for_a_deleted_row() {
+    let list = HostList::default();
+    let mut config = ui_sidebar_cfg();
+    let pending = cfg("{label: edited, host: w2, user: u, group: prod/web/eu}");
+    assert!(list.bulk_delete(&mut config, &[3, 0, 3]).changed);
+    let json = config.to_json();
+    assert_eq!(
+        json["connections"],
+        serde_json::json!([
+            {"label": "db1", "host": "d1", "user": "u", "group": "prod/db"},
+            {"label": "solo", "host": "s1", "user": "u"}
+        ])
+    );
+    assert_eq!(json["favorites"][0]["label"], "fav");
+    let empty = list.folder_contents(&config, "prod/web/eu");
+    assert_eq!(empty["entries"], 0);
+    assert!(list.group_names(&config).iter().any(|g| g == "prod/web/eu"));
+
+    let outcome = list.store_entry(&mut config, "ssh", "connection", 3, pending);
+    assert!(!outcome.changed && outcome.warning.is_none() && outcome.info.is_none());
+    assert_eq!(
+        config.to_json(),
+        json,
+        "stale editor resurrected a deleted row"
+    );
 }
 
 #[test]
@@ -774,6 +804,65 @@ fn drop_zone_thresholds_and_recent() {
 }
 
 #[test]
+fn recent_distinguishes_protocols_and_prefers_an_exact_key() {
+    let mut c = cfg("connections:\n\
+         - {label: desk, protocol: rdp, host: h, user: u, port: 3389}\n\
+         - {label: shell, host: h, user: u, port: 3389}\n\
+         recent: ['h|u|3389']");
+    let [desk, ssh] = seq(c.get("connections").unwrap()) else {
+        panic!("connections")
+    };
+    assert_eq!(recent_key(ssh), "h|u|3389");
+    assert_eq!(recent_connections(&c), [(1, ssh)]);
+    let desk = desk.clone();
+    touch_recent(&mut c, &desk);
+    let [desk, ssh] = seq(c.get("connections").unwrap()) else {
+        panic!("connections")
+    };
+    assert_eq!(recent_connections(&c), [(0, desk), (1, ssh)]);
+}
+
+#[test]
+fn recent_distinguishes_jump_hosts_and_keeps_renamed_entries() {
+    let mut c = cfg("connections:\n\
+         - {label: renamed, host: private, user: u, proxy_jump: jump1}\n\
+         - {label: other, host: private, user: u, proxy_jump: jump2}");
+    touch_recent(
+        &mut c,
+        &cfg("label: previous\nhost: private\nuser: u\nproxy_jump: jump1"),
+    );
+    touch_recent(
+        &mut c,
+        &cfg("label: other\nhost: private\nuser: u\nproxy_jump: jump2"),
+    );
+    let [renamed, other] = seq(c.get("connections").unwrap()) else {
+        panic!("connections")
+    };
+    assert_eq!(recent_connections(&c), [(1, other), (0, renamed)]);
+}
+
+#[test]
+fn recent_resolves_legacy_keys_once_before_limiting_rows() {
+    let mut c = cfg("connections:\n\
+         - {protocol: rdp, host: h, user: u}\n\
+         - {protocol: rdp, host: h, user: u, ssh_gateway: jump}\n\
+         - {host: a}\n\
+         - {host: b}\n\
+         - {host: c}\n\
+         - {host: d}\n\
+         recent: ['a||', 'h|u|', 'b||', 'c||', 'd||']");
+    let indices = |cfg: &Value| {
+        recent_connections(cfg)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(indices(&c), [2, 0, 3, 4, 5]);
+    touch_recent(&mut c, &cfg("protocol: rdp\nhost: h\nuser: u"));
+    assert_eq!(indices(&c), [0, 2, 3, 4, 5]);
+}
+
+#[test]
 fn expand_collapse_ignored_while_filtering() {
     let t = build(&ui_sidebar_cfg(), &TreeState::default(), "", &());
     let mut st = TreeState::default();
@@ -974,4 +1063,70 @@ fn a_multi_entry_move_selects_the_first_entry_that_actually_moved() {
     let select = apply_drop(&mut c, &mut st, &action).expect("move");
     assert_eq!(select, Some(conn(4)));
     assert_eq!(in_folder(&c, "prod"), ["a", "b", "c", "top"]);
+}
+
+/// An open tab's label follows its saved entry and that entry's folder.
+#[test]
+fn a_tabs_label_is_the_saved_entrys_as_it_is_now() {
+    let tab = yaml_load("{label: a, host: h, group: Prod, environment: production}").expect("tab");
+    let now = |yaml: &str| tab_environment(&yaml_load(yaml).expect("config"), &tab);
+    let host = "connections:\n- {label: a, host: h, group: Prod";
+    let folder = "group_environments: {Prod: staging}\n";
+    assert_eq!(
+        now(&format!("{host}, environment: development}}\n")),
+        "development"
+    );
+    assert_eq!(now(&format!("{folder}{host}}}\n")), "staging");
+    assert_eq!(
+        now(&format!("{folder}{host}, environment: development}}\n")),
+        "development"
+    );
+    assert_eq!(now(&format!("{host}}}\n")), ""); // removed
+    assert_eq!(now("connections: []\n"), "production"); // deleted: the tab keeps its own
+}
+
+/// A host renamed while its tab is open: a label given to it afterwards still reaches the tab
+/// (Production asks before it closes). Two hosts it could be are none.
+#[test]
+fn a_tabs_label_survives_a_new_name() {
+    let now = |tab: &str, yaml: &str| {
+        let tab = yaml_load(tab).expect("tab");
+        tab_environment(&yaml_load(yaml).expect("config"), &tab)
+    };
+    let tab = "{label: a, host: h, user: u}";
+    let renamed = "connections:\n- {label: new, host: h, user: u, environment: production}\n";
+    assert_eq!(now(tab, renamed), "production");
+    assert_eq!(now("{label: a, host: h, user: other}", renamed), "");
+    assert_eq!(
+        now("{label: a, host: h, user: u, proxy_jump: j}", renamed),
+        ""
+    );
+    let twins = format!("{renamed}- {{label: c, host: h, user: u}}\n");
+    assert_eq!(now(tab, &twins), "");
+    let bare = "connections:\n- {label: new, host: h}\n";
+    let own = now("{label: a, host: h, environment: production}", bare);
+    assert_eq!(own, "production", "a name without a label takes none away");
+    // Its own host deleted, another one left: that one's label takes no question away.
+    let tab = "{label: a, host: h, environment: production}";
+    let other = "connections:\n- {label: other, host: h, environment: staging}\n";
+    assert_eq!(now(tab, other), "production");
+    let tab = "{label: a, host: h, environment: staging}";
+    let other = other.replace("staging", "production");
+    assert_eq!(now(tab, &other), "production");
+}
+
+#[test]
+fn duplicate_twice_gives_two_names() {
+    let mut c = cfg(
+        "connections: [{label: web, host: h, group: a}, {label: web (copy 2), host: h, group: b}]\nfavorites: []\n",
+    );
+    for _ in 0..2 {
+        termigator_core::hosttree::duplicate_entry(&mut c, conn(0));
+    }
+    let l = seq(c.get("connections").expect("c")).to_vec();
+    let names: Vec<_> = l.iter().filter_map(|e| e.get("label")).cloned().collect();
+    let want = ["web", "web (copy 2)", "web (copy)", "web (copy 2)"];
+    assert_eq!(names.len(), 4, "{names:?}");
+    // Newest right after the original; the namesake in folder b does not count.
+    assert_eq!(names, want.map(|n| Value::Str(n.into())).to_vec());
 }

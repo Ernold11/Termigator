@@ -36,6 +36,24 @@ PrefPage {
         tip: qsTr("How long Test connection waits for DNS, ping and the TCP connect.")
         Kirigami.FormData.label: qsTr("Test connection waits:")
     }
+    PrefCheck {
+        id: hostAvailability
+
+        key: "host_status_poll"
+        text: qsTr("Check host availability while the Hosts panel is open")
+    }
+    PrefSpin {
+        key: "host_status_interval"
+        from: 60
+        to: 3600
+        suffix: qsTr(" s")
+        enabled: hostAvailability.checked
+        Layout.maximumWidth: 160
+        Kirigami.FormData.label: qsTr("Check availability every:")
+    }
+    PrefHint {
+        text: qsTr("Checks up to 64 listed hosts by opening and closing their TCP ports. No login is attempted. Hosts behind a gateway and hosts with custom connection arguments are skipped. The server may log the connection.")
+    }
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
         Kirigami.FormData.label: qsTr("Programs")

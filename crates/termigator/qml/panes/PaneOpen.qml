@@ -11,7 +11,7 @@ Item {
 
     // `error` is shown instead; embedded → a tab with `props` (conn…), else
     // the external terminal.
-    function openTab(inner, title, mode, env, error, props) {
+    function openTab(inner, title, mode, env, error, props, addTerminal) {
         if (error) {
             area.message(error);
             return;
@@ -27,11 +27,17 @@ Item {
                 area.message(err);
             return;
         }
-        area.addTab(Object.assign({
+        const tabProps = Object.assign({
             "title": title,
             "inner": inner.trim(),
             "extraEnv": hasEnv ? env : null
-        }, props));
+        }, props);
+        if (addTerminal)
+            addTerminal(tabProps);
+        else if (tabProps.workload?.logs) // read beside the work, not in its place
+            area.openLog(tabProps);
+        else
+            area.addTab(tabProps);
     }
 
     function openInner(inner, title, mode, extraEnvJson) {
@@ -52,16 +58,19 @@ Item {
         return s.width > 0 && s.height > 0 ? Math.round(s.width * ratio) + "x" + Math.round(s.height * ratio) : "";
     }
 
-    // A saved connection or favorite (open at an index).
-    function openConnection(entryJson) {
-        const p = area.controller.connectionPlan(entryJson, screenSize(), paneSize());
+    // A saved connection or favorite. A batch supplies its own terminal placement, and
+    // handles a locked plan (false) before going on to the next entry.
+    function openConnection(entryJson, workload, addTerminal) {
+        const p = area.controller.connectionPlan(entryJson, screenSize(), paneSize(), !!addTerminal);
+        if (p.locked && addTerminal && area.unlockVault)
+            return false;
         if (p.files) {
             if (area.shell.openFilesTab)
                 area.shell.openFilesTab(entryJson);
             return;
         }
         if (p.locked && area.unlockVault) {
-            area.unlockVault(() => openConnection(entryJson));
+            area.unlockVault(() => openConnection(entryJson, workload));
             return;
         }
         if (p.stop !== undefined) {
@@ -79,11 +88,60 @@ Item {
             area.shell.controller.persist();
         if (p.notice)
             area.message(p.notice);
-        openTab(p.inner, p.title, p.mode, p.env, p.error, {
+        const title = workload ? (workload.logs ? qsTr("%1 logs").arg(workload.name) : workload.name) : p.title;
+        openTab(p.inner, title, workload ? "embedded" : p.mode, p.env, p.error, {
             "conn": p.conn ? JSON.parse(entryJson) : null,
-            "detectDistro": p.distro,
+            "detectDistro": !workload && p.distro,
+            "workload": workload || null,
             "sshUser": p.sshUser !== undefined ? p.sshUser : null
-        });
+        }, p.viewer ? null : addTerminal);
+    }
+
+    function connectSideBySide(entries) {
+        if (entries.length < 2 || entries.length > 4)
+            return;
+        const firstPane = area.activePane;
+        const view = area.paneViews[firstPane];
+        const width = Math.round(view.width);
+        const height = Math.round(view.height);
+        let first = null;
+        let second = 0;
+        let opened = 0;
+        area.syncSizes();
+
+        function addTerminal(props) {
+            // Split and add the tab before syncing views, without sampling any intermediate
+            // geometries. The terminal view reports its grid after the layout pass.
+            const pane = opened === 0 ? firstPane
+                : area.controller.splitSideBySide(firstPane, second, opened, width, height);
+            const tab = area.addTab(props, {"pane": pane === 0 && opened !== 0 ? area.activePane : pane});
+            if (opened === 0)
+                first = tab;
+            if (opened === 1)
+                second = area.tabLoc[tab.tabId].pane;
+            ++opened;
+        }
+
+        function focusFirst() {
+            const loc = first && area.tabLoc[first.tabId];
+            if (loc)
+                area.select(area.paneViews[loc.pane], loc.index);
+        }
+
+        function connectFrom(from, asked) {
+            for (let i = from; i < entries.length; ++i) {
+                if (openConnection(entries[i], null, addTerminal) === false) {
+                    if (asked)
+                        focusFirst();
+                    else
+                        area.unlockVault(() => connectFrom(i, true), focusFirst);
+                    return;
+                }
+            }
+            focusFirst();
+        }
+
+        connectFrom(0, false);
     }
 
     // The toolbar's quick connect (quick connect): "" once a tab opened, else the error.

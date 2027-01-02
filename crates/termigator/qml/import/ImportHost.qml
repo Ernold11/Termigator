@@ -157,6 +157,9 @@ Item {
     function restoreFrom(path) {
         const res = JSON.parse(importBackend.restore(path));
         lastMessage = res.text;
+        // The backend dropped the key already; this brings the window along.
+        if (res.restored)
+            vault.lockNow();
         if (!res.changed)
             vault.message("Termigator", res.text, shell);
         else if (restartAfterRestore)

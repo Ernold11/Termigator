@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import Termigator
 
@@ -13,9 +14,10 @@ Item {
     readonly property var host: shell.filesHost
     readonly property var area: shell.panesArea
     readonly property var tab: area ? area.activeTab : null
+    readonly property var containerTab: tab && tab.workload && tab.workload.runtime ? tab : null
     // The side dock sits beside the active tab: an SSH terminal or local shell shows the same
     // metrics in its own footer.
-    readonly property bool terminalVisible: tab !== null && (host.connOf(tab) !== null || isLocalShell(tab))
+    readonly property bool terminalVisible: tab !== null && (containerTab !== null || host.connOf(tab) !== null || isLocalShell(tab))
     property var panel: null
     property var session: null
     // The side dock's minimum width (ShellWindow.qml): the panel's toolbar must fit on one row.
@@ -34,6 +36,7 @@ Item {
             "transfers": session.transfers
         });
         panel.hasVisibleTerminal = Qt.binding(() => side.terminalVisible);
+        panel.containerMode = Qt.binding(() => side.containerTab !== null);
         panel.anchors.fill = side;
     }
 
@@ -46,7 +49,7 @@ Item {
 
     function sshSession() {
         const t = tab;
-        return panel && !panel.localMode && t && t.session && host.connOf(t) !== null ? t.session : null;
+        return panel && !panel.localMode && containerTab === null && t && t.session && host.connOf(t) !== null ? t.session : null;
     }
 
     function probeUser() {
@@ -121,17 +124,26 @@ Item {
         probedOutput = -1;
         typeFor = 0;
         const t = tab;
-        const conn = host.connOf(t);
+        const container = !!(t && t.workload && t.workload.runtime);
+        const conn = container ? Object.assign({}, t.conn, {
+            "container": {"runtime": t.workload.runtime, "id": t.workload.id, "name": t.workload.name}
+        }) : host.connOf(t);
         if (conn !== null) {
             ensurePanel();
             showSideTab(1);
             const json = JSON.stringify(conn);
-            session.files.setTarget(json, t.title || helper.entryLabel(json));
+            const label = container
+                ? qsTr("%1 on %2").arg(t.workload.name).arg(helper.entryLabel(JSON.stringify(t.conn)))
+                : t.title || helper.entryLabel(json);
+            // Two tabs may run shells in the same container but own different folders.
+            if (container)
+                session.files.setTarget("", "");
+            session.files.setTarget(json, label);
             // The panel's position is per tab (R21): remember what it showed here and go to
             // this tab's folder (following on: its terminal's, paused/off: what Files showed).
             session.files.activateTab(t.tabId);
             const cwd = t.session ? t.session.remoteCwd : "";
-            if (cwd)
+            if (cwd && !container)
                 session.files.terminalReported(cwd);
         } else if (isLocalShell(t)) {
             // A local shell: the panel shows this machine's files, following the shell's folder.
@@ -155,7 +167,7 @@ Item {
 
     // An embedded tab that runs a plain command, not a connection.
     function isLocalShell(t) {
-        return !!t && t.embedded && t.conn === null && !!t.session;
+        return !!t && t.embedded && !t.workload && t.conn === null && !!t.session;
     }
 
     // The shell's folder, read every second: only a new folder counts as a cd (it ends a pause
@@ -207,8 +219,10 @@ Item {
         target: side.tab && side.tab.session ? side.tab.session : null
         ignoreUnknownSignals: true
 
+        // A local shell goes through followLocal() only: OSC 7 spells the same folder in another
+        // way (/C:/x, or through a symlink), which would count as a cd.
         function onRemoteDirectoryChanged(path) {
-            if (side.panel)
+            if (side.panel && side.containerTab === null && !side.isLocalShell(side.tab))
                 side.panel.files.terminalReported(path);
         }
     }

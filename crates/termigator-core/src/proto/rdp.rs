@@ -400,11 +400,6 @@ pub fn freerdp_major_from(text: &str) -> Option<u32> {
 /// time. Only programs named like FreeRDP are asked (another `rdp_client` might open a window
 /// for `/version`); `None` when unknown.
 pub fn freerdp_major(client: &str) -> Option<u32> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, PoisonError};
-    /// A program and its modification time.
-    type Program = (std::path::PathBuf, Option<std::time::SystemTime>);
-    static SEEN: Mutex<Option<HashMap<Program, Option<u32>>>> = Mutex::new(None);
     let path = if client.contains(['/', '\\']) {
         std::path::PathBuf::from(client)
     } else {
@@ -414,21 +409,7 @@ pub fn freerdp_major(client: &str) -> Option<u32> {
     if !name.contains("freerdp") {
         return None;
     }
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let key = (path.clone(), modified);
-    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(v) = seen.get_or_insert_with(HashMap::new).get(&key) {
-        return *v;
-    }
-    let mut cmd = std::process::Command::new(&path);
-    cmd.arg("/version");
-    crate::platform::background_process(&mut cmd);
-    let major = cmd.output().ok().and_then(|o| {
-        freerdp_major_from(&String::from_utf8_lossy(&o.stdout))
-            .or_else(|| freerdp_major_from(&String::from_utf8_lossy(&o.stderr)))
-    });
-    seen.get_or_insert_with(HashMap::new).insert(key, major);
-    major
+    freerdp_major_from(&crate::proto::vnc_viewer::probe_version(&path, "/version")?)
 }
 
 /// A piped password takes FreeRDP's standard input, so it cannot ask whether to trust a
@@ -450,6 +431,49 @@ pub fn with_cert_tofu(cmd: &str, freerdp_major: Option<u32>) -> String {
         "/cert:tofu"
     };
     format!("{} {flag}{}", &cmd[..at], &cmd[at..])
+}
+
+/// The `default_realm` of a `krb5.conf` text.
+fn default_realm(krb5_conf: &str) -> Option<&str> {
+    krb5_conf.lines().find_map(|l| {
+        let (key, value) = l.split_once('=')?;
+        (key.trim() == "default_realm").then(|| value.trim())
+    })
+}
+
+/// The `default_realm` libkrb5 uses here: `$KRB5_CONFIG` (a list of files), else `/etc/krb5.conf`.
+pub fn system_default_realm() -> Option<String> {
+    crate::platform::env_var("KRB5_CONFIG")
+        .unwrap_or_else(|| "/etc/krb5.conf".to_owned())
+        .split(':')
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .find_map(|conf| default_realm(&conf).map(str::to_owned))
+}
+
+/// MIT's sample `krb5.conf`, which Arch installs as it is, has MIT's own realm as the default:
+/// FreeRDP 3 would then ask the servers of MIT about the user of every login without a domain. Such
+/// a login gets no Kerberos configuration and goes on with NTLM. One that names a domain or a realm,
+/// and a machine with a realm of its own, stay as they are.
+pub fn without_sample_realm(cmd: &str, realm: Option<&str>) -> String {
+    let names_a_realm = |arg: &String| {
+        let arg = arg.to_ascii_lowercase();
+        (arg.starts_with("/d:") && arg.len() > 3)
+            || (arg.starts_with("/u:") && arg.contains(['@', '\\']))
+            || (arg.starts_with("/gateway:") && arg.contains(",d:"))
+            || arg.starts_with("/kerberos")
+    };
+    if realm != Some("ATHENA.MIT.EDU")
+        || !shell::split(cmd).is_ok_and(|argv| !argv.iter().any(names_a_realm))
+    {
+        return cmd.to_owned();
+    }
+    // The client comes after the pipe of a saved password.
+    let at = if cmd.starts_with("printf ") {
+        cmd.find(" | ").map_or(0, |i| i + 3)
+    } else {
+        0
+    };
+    format!("{}KRB5_CONFIG=/dev/null {}", &cmd[..at], &cmd[at..])
 }
 
 /// What the `.rdp` file and the embedded control (Windows) both need, checked the same way:

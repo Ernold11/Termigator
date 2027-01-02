@@ -20,7 +20,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
-use cxx_qt_lib::{QSize, QString, QStringList, QUrl, QVariant};
+use cxx_qt_lib::{QList, QSize, QString, QStringList, QUrl, QVariant};
 use serde_json::json;
 use termigator_core::actions;
 use termigator_core::close_action::{self, CloseAction};
@@ -28,6 +28,7 @@ use termigator_core::config::doc::{Value, set_in};
 use termigator_core::config::environments;
 use termigator_core::config::model::section;
 use termigator_core::config::save::{self, ConfigError, merge_defaults_owned};
+use termigator_core::hosttree::tab_environment;
 use termigator_core::paths::{Layout, Paths, ProcessEnv};
 use termigator_core::proc::external::follow_window;
 use termigator_core::proc::supervisor::{SupEvent, Supervisor};
@@ -36,6 +37,7 @@ use termigator_core::proto::ssh_master;
 use termigator_core::quick_connect::{QuickMatch, quick_completions, quick_label, quick_match};
 use termigator_core::quick_history;
 use termigator_core::single_instance::{ControlServer, control_socket_path};
+use termigator_core::theme;
 use termigator_core::update_check;
 use termigator_core::vault;
 use termigator_core::vault_config::{Seal, seal_pending};
@@ -97,6 +99,14 @@ pub mod qobject {
         fn setAppIcon(assets_dir: &QString);
         #[rust_name = "apply_fixed_look"]
         fn applyFixedLook(mode: &QString, accent: &QString);
+        #[rust_name = "desktop_accent"]
+        fn desktopAccent() -> QString;
+        #[rust_name = "desktop_motion"]
+        fn desktopMotion() -> f64;
+        #[rust_name = "wants_dark"]
+        fn wantsDark(mode: &QString) -> bool;
+        #[rust_name = "apply_theme"]
+        fn applyTheme(scheme: &QString, dark: bool, automatic: bool, systemFont: bool);
         #[rust_name = "startup_error"]
         fn startupError(text: &QString, folder: &QString);
         #[rust_name = "instance_not_responding"]
@@ -162,6 +172,36 @@ pub mod qobject {
         #[qinvokable]
         fn follow_tick(self: &AppController, frame_width: i32);
 
+        /// This process runs with the Termigator style (its themes, `look::styled`).
+        #[qinvokable]
+        fn own_style(self: &AppController) -> bool;
+
+        /// The factor of every animation's length, 0 = none (`window.animations` off, or the
+        /// desktop's own setting). The smoke tests run without motion unless
+        /// `TERMIGATOR_SMOKE_MOTION` gives a factor.
+        #[qinvokable]
+        fn motion(self: &AppController) -> f64;
+
+        /// Offer the Termigator style (`termigator_core::window::offer_look`).
+        #[qinvokable]
+        fn offer_look(self: &AppController) -> bool;
+
+        /// The Termigator style from the next start on (not saved; call `persist`).
+        #[qinvokable]
+        fn use_own_style(self: &AppController);
+
+        /// The desktop changed between light and dark: the Termigator style's Automatic follows.
+        #[qinvokable]
+        fn follow_desktop(self: &AppController);
+
+        /// The chosen theme has the shape of Windows 11's controls.
+        #[qinvokable]
+        fn windows_shape(self: &AppController) -> bool;
+
+        /// The chosen theme sets the bars apart from the window, as Plasma does.
+        #[qinvokable]
+        fn lifted_bar(self: &AppController) -> bool;
+
         /// `bool(window.get(key, fallback))`.
         #[qinvokable]
         fn window_bool(self: &AppController, key: &QString, fallback: bool) -> bool;
@@ -186,6 +226,15 @@ pub mod qobject {
         /// The colour of environment `name` (an id or display name), `""` when unknown.
         #[qinvokable]
         fn environment_color(self: &AppController, name: &QString) -> QString;
+
+        /// The environment id the tab opened from `conn_json` shows now (`tab_environment`).
+        #[qinvokable]
+        fn tab_environment(self: &AppController, conn_json: &QString) -> QString;
+
+        /// `[name, fill, ink]` of environment `id` on a `dark` or light window, for its tab; fill
+        /// and ink are `""` for one without a colour, the list empty for an unknown one.
+        #[qinvokable]
+        fn tab_label(self: &AppController, id: &QString, dark: bool) -> QStringList;
 
         /// `window[key] = value` (not saved; call `persist`).
         #[qinvokable]
@@ -279,6 +328,7 @@ pub mod qobject {
             sessions: i32,
             transfers: i32,
             tunnels: i32,
+            running: &QString,
         ) -> QString;
 
         /// What the close button does (`termigator_core::close_action`): "ask", "tray" or "exit".
@@ -310,6 +360,7 @@ pub mod qobject {
             sessions: i32,
             transfers: i32,
             tunnels: i32,
+            running: &QString,
         ) -> QString;
 
         /// Quick-connect history, then entry labels, without duplicates.
@@ -495,6 +546,19 @@ pub struct AppControllerRust {
     tray_icon_url: QUrl,
     tray_icon_name: QString,
     smoke_test_shot: QString,
+    seal_warned: bool,
+}
+
+/// Whether to warn about passwords that could not be encrypted: once, not at every save, until
+/// a save succeeds in encrypting them.
+fn warn_unsealed(seal: Seal, warned: &mut bool) -> bool {
+    let first = seal == Seal::Failed && !*warned;
+    match seal {
+        Seal::Failed => *warned = true,
+        Seal::Nothing | Seal::Sealed => *warned = false,
+        Seal::NeedsUnlock => {}
+    }
+    first
 }
 
 impl Default for AppControllerRust {
@@ -510,6 +574,7 @@ impl Default for AppControllerRust {
         let resolve_icon = |names: &str| qobject::theme_icon(&QString::from(names)).to_string();
         Self {
             deps: crate::inject::Injected::default(),
+            seal_warned: false,
             config_dir: QString::from(app_paths().config_dir.to_string_lossy().as_ref()),
             control: None,
             version: QString::from(version),
@@ -739,6 +804,46 @@ impl qobject::AppController {
         self.with_state(|app| window_bool(&app.cfg, &key.to_string(), fallback))
     }
 
+    fn own_style(&self) -> bool {
+        crate::look::styled()
+    }
+
+    fn motion(&self) -> f64 {
+        if !self.with_state(|app| window_bool(&app.cfg, "animations", true)) {
+            return 0.0;
+        }
+        if self.smoke_test_shot.is_empty() {
+            return qobject::desktop_motion();
+        }
+        std::env::var("TERMIGATOR_SMOKE_MOTION")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    }
+
+    fn offer_look(&self) -> bool {
+        self.with_state(|app| termigator_core::window::offer_look(&app.cfg))
+    }
+
+    fn use_own_style(&self) {
+        self.with_state(|app| termigator_core::window::use_own_style(&mut app.cfg));
+    }
+
+    fn follow_desktop(&self) {
+        let choice = self.with_state(|app| crate::look::choice(&app.cfg));
+        if choice.0 == "auto" && crate::look::styled() {
+            crate::look::apply(&choice);
+        }
+    }
+
+    fn windows_shape(&self) -> bool {
+        self.with_state(|app| termigator_core::theme::configured(&app.cfg).windows)
+    }
+
+    fn lifted_bar(&self) -> bool {
+        self.with_state(|app| termigator_core::theme::configured(&app.cfg).lifted_bar())
+    }
+
     fn setup_state(&self) -> QString {
         QString::from(self.with_state(|app| setup_state(&app.cfg)))
     }
@@ -755,7 +860,7 @@ impl qobject::AppController {
     fn terminal_background(&self) -> QVariant {
         let bg = self.with_state(|app| {
             termigator_core::terminal_background::configured(
-                termigator_core::config::model::section(&app.cfg, "launch"),
+                &crate::look::launch(&app.cfg),
                 &termigator_core::konsole::XdgDirs::from_env(),
             )
         });
@@ -768,6 +873,38 @@ impl qobject::AppController {
         QString::from(
             self.with_state(|app| environments::color(&app.cfg, &name.to_string()))
                 .as_str(),
+        )
+    }
+
+    fn tab_environment(&self, conn_json: &QString) -> QString {
+        let conn = crate::qml_json::value("tab_environment", &conn_json.to_string())
+            .map(|j| Value::from_json(&j));
+        QString::from(
+            conn.map_or_else(String::new, |conn| {
+                self.with_state(|app| tab_environment(&app.cfg, &conn))
+            })
+            .as_str(),
+        )
+    }
+
+    fn tab_label(&self, id: &QString, dark: bool) -> QStringList {
+        let id = id.to_string();
+        let list: Vec<String> = self.with_state(|app| {
+            let name = environments::name(&app.cfg, &id);
+            if name.is_empty() {
+                return Vec::new();
+            }
+            let hex = |c: theme::Rgb| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+            let (fill, ink) = theme::parse_rgb(&environments::color(&app.cfg, &id))
+                .map(|c| theme::label_paint(theme::configured(&app.cfg), dark, c))
+                .map_or_else(Default::default, |(f, i)| (hex(f), hex(i)));
+            vec![name, fill, ink]
+        });
+        QStringList::from(
+            &list
+                .iter()
+                .map(|s| QString::from(s.as_str()))
+                .collect::<QList<_>>(),
         )
     }
 
@@ -878,6 +1015,11 @@ impl qobject::AppController {
                 if seal == Seal::NeedsUnlock {
                     self.as_mut().seal_needed();
                 }
+                if warn_unsealed(seal, &mut self.as_mut().rust_mut().seal_warned) {
+                    self.as_mut().warning(QString::from(
+                        "One or more passwords could not be encrypted, so the new passwords were not saved. They are kept until you quit.",
+                    ));
+                }
                 true
             }
             Err(e) => {
@@ -931,11 +1073,17 @@ impl qobject::AppController {
         });
     }
 
-    fn close_question(&self, sessions: i32, transfers: i32, tunnels: i32) -> QString {
-        let q = self
-            .with_state(|app| close_question(&app.cfg, sessions, transfers, tunnels))
-            .unwrap_or_default();
-        QString::from(q.as_str())
+    fn close_question(
+        &self,
+        sessions: i32,
+        transfers: i32,
+        tunnels: i32,
+        running: &QString,
+    ) -> QString {
+        let q = crate::panes_qobj::with_running_tabs("close_question", running, |running| {
+            self.with_state(|app| close_question(&app.cfg, sessions, transfers, tunnels, running))
+        });
+        QString::from(q.as_deref().unwrap_or(""))
     }
 
     fn close_action(&self) -> QString {
@@ -969,8 +1117,20 @@ impl qobject::AppController {
         }
     }
 
-    fn close_choice_details(&self, sessions: i32, transfers: i32, tunnels: i32) -> QString {
-        QString::from(close_choice_details(sessions, transfers, tunnels).as_str())
+    fn close_choice_details(
+        &self,
+        sessions: i32,
+        transfers: i32,
+        tunnels: i32,
+        running: &QString,
+    ) -> QString {
+        let details =
+            crate::panes_qobj::with_running_tabs("close_choice_details", running, |running| {
+                self.with_state(|app| {
+                    close_choice_details(&app.cfg, sessions, transfers, tunnels, running)
+                })
+            });
+        QString::from(details.as_str())
     }
 
     fn quick_completions(&self) -> QStringList {

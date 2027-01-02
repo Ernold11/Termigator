@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Window
 import Termigator.Terminal.Probe
+import Termigator.Look
 
 // Offscreen check (tests/panes_smoke.rs). First run: tabs through shell.openInner, splits,
 // the active pane, rename, tab keys, menus, duplicate / reconnect, detach and attach with the
@@ -23,6 +24,8 @@ Item {
     property int step: 0
     property int waitTicks: 0
     property int zoomBefore: 0
+    property real footerHeight: 0
+    property real rightTerminalHeight: 0
     readonly property string retry: "retry" // a step returns this to run again on the next tick
     property bool failed: false
     property int closings: 0
@@ -203,14 +206,64 @@ Item {
             right.focusCurrent(); // the in-scene message box gives focus back to the left pane; move it away first
             left.focusCurrent();
             expect(area.activePane === left.paneId && left.accent && !right.accent, "focus moves the active pane");
+            const shown = (p, name) => p.children.find(c => c.objectName === name).visible;
+            expect(!shown(left, "paneDim") && shown(right, "paneDim") === Look.styled, "only the other pane is dimmed");
+            expect(shown(left, "paneLine") && !shown(right, "paneLine"), "line over the active pane");
+            area.activeLine = false;
+            expect(!shown(left, "paneLine"), "the line can be turned off");
+            area.activeLine = true;
             expect(shell.title === "alpha — Termigator", "title " + shell.title);
         },
-        () => press(shell, Qt.Key_D, Qt.ControlModifier | Qt.ShiftModifier),
+        () => {
+            const [left, right] = panes();
+            const l = left.views[left.currentTab.tabId], r = right.views[right.currentTab.tabId];
+            const shared = findNamed(shell.footer, "sharedResourceFooter");
+            if (!l.term || !r.term || (Qt.platform.os !== "osx" && !shared.hasData)) {
+                if (++waitTicks < 60)
+                    return retry;
+                fail("no resource readings for the active terminal");
+                return;
+            }
+            waitTicks = 0;
+            const leftFooter = findNamed(l, "terminalResourceFooter");
+            const rightFooter = findNamed(r, "terminalResourceFooter");
+            expect(shared.visible && shared.core === l.footerCore && !leftFooter.visible && !rightFooter.visible,
+                "expected one footer for the left terminal");
+            expect(!leftFooter.live && !rightFooter.live, "hidden terminal footers are sampling resources");
+            if (shared.hasData)
+                expect(shared.details.startsWith(left.currentTab.title + "\n"), "active title missing from the tooltip");
+            const heights = [l.term.height, r.term.height];
+            shared.cpuHistory = [123];
+            area.setActive(right.paneId);
+            expect(shared.core === r.footerCore && shared.core !== l.footerCore && shared.cpuHistory.length === 0,
+                "switch did not retarget the footer and clear CPU history");
+            expect(l.term.height === heights[0] && r.term.height === heights[1], "switch resized a terminal");
+            shell.sidebarVisible = false;
+            expect(shell.footer.visible && shared.visible, "shared footer hidden with the side panel");
+            shell.controller.setWindowBool("resource_footer_per_pane", true);
+            shell.controller.persist();
+            expect(!shared.visible && leftFooter.visible && rightFooter.visible, "per-pane setting did not switch live");
+            shell.controller.setWindowBool("resource_footer_per_pane", false);
+            shell.controller.persist();
+            expect(shared.visible && !leftFooter.visible && !rightFooter.visible, "shared setting did not switch back live");
+            shell.sidebarVisible = true;
+            area.setActive(left.paneId);
+        },
+        () => {
+            footerHeight = shell.footer.height;
+            const right = panes()[1];
+            rightTerminalHeight = right.views[right.currentTab.tabId].term.height;
+            press(shell, Qt.Key_D, Qt.ControlModifier | Qt.ShiftModifier);
+        },
         () => {
             const t = layout();
             expect(area.paneCount === 3 && t.root.children[0].type === "split" && t.root.children[0].orientation === "v", "split down nests");
             const below = panes()[1];
             expect(area.activePane === below.paneId && below.tabIds.length === 0 && below.accent, "empty new pane");
+            const right = panes()[2];
+            const shared = findNamed(shell.footer, "sharedResourceFooter");
+            expect(shared.core === null && !shared.hasData && shell.footer.height === footerHeight
+                && right.views[right.currentTab.tabId].term.height === rightTerminalHeight, "empty pane changed the footer or terminal height");
             press(shell, Qt.Key_X, Qt.ControlModifier | Qt.ShiftModifier);
         },
         () => {
@@ -260,8 +313,10 @@ Item {
             const left = panes()[0];
             const tab = area.activeTab;
             expect(texts(area.tabMenuEntries(tab, false)) === "Rename tab…,Duplicate tab,Reconnect,-,Log output to file…,Record (asciinema)…,-,Detach to window,Split left,Split right,Split up,Split down,Close pane,-,Close tab", texts(area.tabMenuEntries(tab, false)));
-            left.openMenu(tab);
-            expect(left.menu.visible && left.menu.count === 15, "menu items " + left.menu.count);
+            const pill = tabButton(left, tab);
+            const p = pill.mapToItem(null, pill.width / 2, pill.height / 2);
+            Probe.click(shell, p.x, p.y, Qt.RightButton, 1, Qt.NoModifier);
+            expect(left.menu.visible && left.menu.count === 15 && area.activeTab === tab, "right-click did not open the active tab's menu");
             left.menu.close();
             const env = area.tabList.find(t => t.title === longTitle);
             const copy = area.duplicateTab(env);
@@ -292,10 +347,26 @@ Item {
             win = w[0];
             expect(win.title === "gamma — Termigator" && titles(win.view) === "gamma", "detached " + win.title);
             expect(win.width >= 480 && win.height >= 320, "detached size " + win.width + "x" + win.height);
+            const footer = findNamed(win.view, "terminalResourceFooter");
+            expect(footer && footer.visible && footer.live, "detached window lost its own footer");
             expect(titles(panes()[0]) === "Local shell|gamma" && shell.liveSessions === 4, "left after detach, live " + shell.liveSessions);
             win.requestActivate();
         },
-        () => press(win, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier),
+        () => press(win, Qt.Key_F11, Qt.NoModifier),
+        () => {
+            if (win.visibility !== Window.FullScreen && ++waitTicks < 40)
+                return retry;
+            waitTicks = 0;
+            expect(win.visibility === Window.FullScreen && shell.visibility !== Window.FullScreen, "F11 did not fullscreen just the detached window");
+            press(win, Qt.Key_F11, Qt.NoModifier);
+        },
+        () => {
+            if (win.visibility === Window.FullScreen && ++waitTicks < 40)
+                return retry;
+            waitTicks = 0;
+            expect(win.visibility !== Window.FullScreen && titles(win.view) === "gamma", "F11 did not leave fullscreen with the same tab");
+            press(win, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier);
+        },
         () => {
             expect(titles(win.view) === "gamma|Local shell", "Ctrl+Shift+T in the window " + titles(win.view));
             expect(titles(panes()[0]) === "Local shell|gamma", "main untouched");
@@ -339,8 +410,20 @@ Item {
             area.tabMenuEntries(web, false).find(e => e.text === "Add to Hosts…").fn();
             shell.saveToHosts = saveHook;
             expect(saved !== null && saved.label === "web" && saved.host === "h", "add to hosts " + JSON.stringify(saved));
-            entries.find(e => e.text === "Exclude from MultiExec").fn();
+            const pane = area.viewOf(web);
+            pane.openMenu(web);
+            for (let i = 0; i < pane.menu.count; ++i) {
+                if (pane.menu.itemAt(i).text === "Exclude from MultiExec") {
+                    pane.menu.itemAt(i).click();
+                    break;
+                }
+            }
             expect(web.multiexecExcluded, "exclude");
+        },
+        () => {
+            if (panes()[0].menu.visible && ++waitTicks < 40)
+                return retry;
+            waitTicks = 0;
             // A split pane that loses its last tab goes away.
             area.select(panes()[0], 2);
             press(shell, Qt.Key_E, Qt.ControlModifier | Qt.ShiftModifier);
@@ -515,6 +598,93 @@ Item {
         },
         () => {
             expect(area.tabList.find(t => t.title === "clk") === undefined, "middle click closes the tab");
+        },
+        // An open tab follows its host's label as it is changed, then the folder's again.
+        () => {
+            const tab = area.addTab({
+                "title": "follows",
+                "inner": check.idle,
+                "conn": {
+                    "label": "labelled",
+                    "host": "l",
+                    "group": "Prod",
+                    "environment": "production"
+                }
+            });
+            const panel = findNamed(shell.contentItem, "hostsPanel");
+            expect(tab.environment === "production", "opened with " + tab.environment);
+            panel.finish(panel.hosts.setEntryEnvironment("connection", 0, "development"));
+            expect(tab.environment === "development", "label changed on the host: " + tab.environment);
+            panel.finish(panel.hosts.setEntryEnvironment("connection", 0, ""));
+            expect(tab.environment === "production", "back to the folder's: " + tab.environment);
+            // Renamed while the tab is open, it could be another host: Production keeps its question.
+            panel.finish(panel.hosts.renameEntry("connection", 0, "renamed"));
+            panel.finish(panel.hosts.setEntryEnvironment("connection", 0, "development"));
+            expect(tab.environment === "production", "label lost after a new name: " + tab.environment);
+            panel.finish(panel.hosts.setEntryEnvironment("connection", 0, ""));
+            panel.finish(panel.hosts.renameEntry("connection", 0, "labelled"));
+            const cancel = box => {
+                box.buttonClicked(MessageDialog.No, MessageDialog.NoRole);
+                box.close();
+            };
+            area.closeTab(tab);
+            expect(area.questionBox.visible && area.questionBox.text === "“follows” is labelled Production and its session is still running. Close the tab?", "labelled tab question: " + area.questionBox.text);
+            cancel(area.questionBox);
+            area.reconnectTab(tab);
+            expect(area.questionBox.visible && area.questionBox.text === "“follows” is labelled Production and its session is still running. Reconnect anyway (the running session ends)?", "labelled reconnect question: " + area.questionBox.text);
+            cancel(area.questionBox);
+            area.closePane();
+            expect(area.questionBox.visible && area.questionBox.text.endsWith("\nLabelled Production: follows"), "labelled pane question: " + area.questionBox.text);
+            cancel(area.questionBox);
+
+            area.detachTab(tab);
+            const detached = area.windows[area.tabLoc[tab.tabId].window];
+            detached.close();
+            expect(detached.closeBox.visible && detached.closeBox.text.endsWith("\nLabelled Production: follows"), "labelled detached window question: " + detached.closeBox.text);
+            cancel(detached.closeBox);
+            shell.requestQuit();
+            expect(shell.closeBox.visible && shell.closeBox.text.endsWith("\nLabelled Production: follows"), "labelled Quit question: " + shell.closeBox.text);
+            cancel(shell.closeBox);
+            area.closeTab(tab, false, true);
+        },
+        // Termigator style: a tab takes its label's colour, a tint and a frame in front and a bar on every one.
+        () => {
+            if (!Look.styled)
+                return;
+            const view = area.paneViews[area.activePane];
+            const conn = (name, environment) => ({
+                    "title": name,
+                    "inner": check.idle,
+                    "conn": {
+                        "name": name,
+                        "host": name,
+                        "environment": environment
+                    }
+                });
+            const prod = area.addTab(conn("lprod", "production"));
+            const fill = () => tabButton(view, area.activeTab).background.children[0].color;
+            const mark = tab => findNamed(tabButton(view, tab), "tabLabelMark");
+            expect(!Qt.colorEqual(fill(), Look.selected), "labelled front tab " + fill());
+            const labelled = shell.controller.environmentColor("production");
+            const button = tabButton(view, prod);
+            expect(mark(prod).visible && Qt.colorEqual(mark(prod).color, labelled), "bar on the front tab " + mark(prod).color);
+            expect(button.background.children[0].border.width === 1, "frame of the front tab");
+            // The mark of the connection: logging in, connected, lost, ended on purpose.
+            const link = () => button.link + ":" + findNamed(button, "tabLinkMark").visible;
+            expect(link() === "on:true" && button.Accessible.name === "lprod — Label: Production — Connected", "connected " + link() + " " + button.Accessible.name);
+            prod.connecting = true;
+            expect(link() === "wait:true", "logging in " + link());
+            prod.connecting = false;
+            prod.live = false;
+            prod.iconName = "network-disconnect";
+            expect(link() === "off:true", "ended " + link());
+            prod.connectionFailed = true;
+            expect(link() === "lost:true" && button.Accessible.name.endsWith("Connection failed"), "lost " + link());
+            const plain = area.addTab(conn("lplain", ""));
+            expect(Qt.colorEqual(fill(), Look.selected) && !mark(plain).visible && !mark(plain).shown, "unlabelled front tab " + fill());
+            expect(mark(prod).visible && mark(prod).width === 4 && Qt.colorEqual(mark(prod).color, labelled), "bar on the tab behind");
+            area.closeTab(plain, false, true);
+            area.closeTab(prod, false, true);
         },
         // Closing a detached window ends its sessions (confirm_close is off here).
         () => {
@@ -876,7 +1046,208 @@ Item {
         }
     ]
 
-    readonly property var steps: restoreRun ? secondRun : stressRun ? stressSteps : firstRun
+    property int unlockRequests: 0
+
+    function sideBySideMenu(labels) {
+        const panel = findNamed(shell.contentItem, "hostsPanel");
+        const rows = [];
+        for (let r = 0; r < panel.list.count; ++r) {
+            const info = panel.info(r);
+            if (info.kind === "connection" && labels.includes(info.label))
+                rows.push(r);
+        }
+        panel.selection = rows;
+        return panel.buildContextMenu(rows[0]);
+    }
+
+    readonly property var sideBySideSteps: [
+        () => {
+            area = shell.panesArea;
+            const unlock = area.unlockVault;
+            area.unlockVault = (retry, cancelled) => {
+                ++unlockRequests;
+                unlock(retry, cancelled);
+            };
+            shell.openInner(check.idle, "Existing tab", "embedded", "");
+            const menu = sideBySideMenu(["A web", "B external", "C db", "D plain", "E plain"]);
+            expect(menu.itemAt(1).text === "Connect side by side (up to 4)" && !menu.itemAt(1).enabled, "limit in menu");
+            menu.destroy();
+        },
+        () => {
+            const menu = sideBySideMenu(["C db", "B external", "A web"]);
+            expect(menu.itemAt(0).text === "Connect 3 entries" && menu.itemAt(1).text === "Connect side by side" && menu.itemAt(1).enabled, "side-by-side menu");
+            menu.itemAt(1).triggered();
+            menu.destroy();
+        },
+        () => {
+            const prompt = shell.vaultHost.lastPrompt;
+            expect(unlockRequests === 1 && prompt && prompt.visible && prompt.title === "Unlock saved passwords", "one master-password prompt");
+            expect(area.paneCount === 1 && titles(panes()[0]) === "Existing tab", "opened a tab before unlocking");
+            prompt.field.text = "test-master";
+            prompt.accept();
+        },
+        () => {
+            if (area.tabList.length !== 3 && waitTicks++ < 60)
+                return retry;
+            const [left, right, third] = panes();
+            if (right?.width === 0 && waitTicks++ < 60) // not laid out yet
+                return retry;
+            // Windows has no external terminal: "B external" is a third pane there.
+            const windows = Qt.platform.os === "windows";
+            if (area.paneCount !== (windows ? 3 : 2) || titles(left) !== "Existing tab|A web" || titles(right) !== "C db" || (windows && titles(third) !== "B external")) {
+                fail("side-by-side placement " + panes().map(titles).join(" / ") + ": " + area.messageBox.text);
+                return;
+            }
+            expect(unlockRequests === 1 && !shell.vaultHost.lastPrompt?.visible, "prompt repeated");
+            expect(area.activeTab.title === "A web" && left.activeFocus, "the first terminal did not get focus");
+            // Reconnect compares the login each tab was opened with.
+            const users = [left, right].map(p => p.currentTab.sshUser).join("|");
+            const again = area.duplicateTab(left.currentTab);
+            expect(users === "test|test" && again?.sshUser === "test", "logins kept: " + users + ", copy: " + again?.sshUser);
+            area.closeTab(again, false, true);
+            // The fill pane takes the space left after the 8 px handle and pixel rounding.
+            const beside = third ?? right; // with three panes the second one is the one alongside
+            expect(Math.abs(left.width - beside.width) <= 9 && area.itemRect(left).x < area.itemRect(beside).x,
+                "panes not side by side at equal widths: " + left.width + " / " + beside.width);
+            if (third)
+                area.closeTab(third.currentTab, false, true);
+            area.closeTab(right.currentTab, false, true);
+            area.closeTab(left.currentTab, false, true);
+            shell.vaultHost.lockNow();
+            area.connectSideBySide([JSON.stringify({label: "plain first", command: check.idle}), sideBySideEntry("C db"), JSON.stringify({label: "do not open", command: check.idle})]);
+        },
+        () => {
+            expect(unlockRequests === 2 && shell.vaultHost.lastPrompt?.visible && area.paneCount === 1, "second batch did not pause before splitting");
+            shell.vaultHost.lastPrompt.reject();
+        },
+        () => {
+            expect(titles(panes()[0]) === "Existing tab|plain first" && area.paneCount === 1 && unlockRequests === 2, "cancelling ended an open tab or continued the batch");
+            area.connectSideBySide([sideBySideEntry("D plain"),
+                JSON.stringify({label: "files", host: "files", user: "test", files_only: true}),
+                JSON.stringify({label: "broken", protocol: "serial", device: "/nonexistent/serial"}),
+                sideBySideEntry("E plain")]);
+        },
+        () => {
+            const [left, right] = panes();
+            expect(area.messageBox.visible && area.messageBox.text !== "", "the failed plan did not show an error");
+            expect(area.paneCount === 2 && titles(left) === "Existing tab|plain first|D plain|Files · files" && titles(right) === "E plain", "Files or error consumed a split");
+            expect(area.activeTab.title === "D plain", "Files or error stole the active tab");
+            area.messageBox.close();
+            area.closeTab(right.currentTab, false, true);
+            area.connectSideBySide([JSON.stringify({label: "before viewers", command: check.idle, terminal: "embedded"}),
+                JSON.stringify({label: "RDP", host: "rdp", user: "test", protocol: "rdp"}),
+                JSON.stringify({label: "VNC", host: "vnc", protocol: "vnc"}),
+                JSON.stringify({label: "after viewers", command: check.idle, terminal: "embedded"})]);
+        },
+        () => {
+            const [left, right] = panes();
+            expect(area.paneCount === 2 && titles(left).endsWith("|before viewers|RDP|VNC") && titles(right) === "after viewers",
+                "a desktop viewer consumed a split: " + panes().map(titles).join(" / "));
+            Qt.exit(failed ? 1 : 0);
+        }
+    ]
+
+    // The connection picker offers a running container of a connected host and opens it; the tab, a
+    // log and a guest's console are saved with the session.
+    readonly property var containerSteps: [
+        () => {
+            area = shell.panesArea;
+            const conn = JSON.parse(sideBySideEntry("box"));
+            const web = {runtime: "docker", id: "0123456789ab", name: "web", state: "running", status: "Up", available: true};
+            const discovery = findNamed(shell.contentItem, "hostsPanel").workloadDiscovery;
+            discovery.owners = {"key": {conn}};
+            discovery.results = {"key": {rows: [web, Object.assign({}, web, {name: "old", available: false})]}};
+            const picker = area.picker;
+            picker.start();
+            const offered = () => picker.rows.filter(r => r.workload).map(r => r.text).join("|");
+            expect(offered() === "web on box", "containers in the picker: " + offered());
+            picker.text = "WEB";
+            expect(picker.rows.length === 1, "typing did not find the container");
+            picker.list.currentIndex = 0;
+            picker.accept();
+            expect(!picker.opened && area.activeTab?.workload?.name === "web", "the picker did not open the container");
+            expect(area.activeTab.sshUser === conn.user, "a container's tab does not keep its login: " + area.activeTab.sshUser);
+            // A log opens in a window of its own, once per container; the panes stay as they were.
+            const main = area.paneViews[area.activePane];
+            const logs = Object.assign({}, web, {logs: true});
+            area.openWorkload(JSON.stringify(conn), logs);
+            const w = area.logWindows[0];
+            const log = w?.tab;
+            expect(titles(main) === "web" && area.tabList.length === 1 && w?.visible && w.title === "web logs — Termigator", "log window " + titles(main));
+            expect(w.info === "box" && log.multiexecExcluded && !findNamed(w.contentItem, "terminalResourceFooter").visible, "log window's header " + w.info);
+            // Whatever a container writes into its log must not reach the clipboard; a shell may.
+            expect(area.activeTab.session.ext.clipboardWriteAllowed && !log.session.ext.clipboardWriteAllowed, "a log may set the clipboard");
+            // What Hosts knows of the container shows beside the host.
+            const index = findNamed(shell.contentItem, "hostsPanel").hosts.openHostIndices(JSON.stringify([conn]))[0];
+            discovery.hostKeys = {[index]: "key"};
+            discovery.results = {"key": {rows: [web]}}; // no real host: a sync emptied it
+            expect(w.info === "box · Up", "log window's state " + w.info);
+            discovery.results = {"key": {rows: [Object.assign({}, web, {state: "bad", status: "Exited (1) 2 minutes ago"})]}};
+            expect(w.info === "box · Exited (1)", "log window's state after the end " + w.info);
+            area.openWorkload(JSON.stringify(conn), logs);
+            area.openWorkload(JSON.stringify(Object.assign({}, conn, {extra_ssh_args: []})), logs); // as the editor saves it
+            expect(area.logWindows.length === 1 && w.tab === log, "a second window for the same log");
+            // Another machine's container of that name; locking the passwords reaches its window too.
+            area.openWorkload(JSON.stringify(Object.assign({}, conn, {host: "other.invalid", password: "plain"})), logs);
+            const other = area.logWindows[1];
+            expect(other?.tab.conn.password === "plain", "another host's log was taken for this one");
+            shell.vaultHost.passwordsLocked();
+            expect(!other.tab.conn.password, "a log window kept the password after a lock");
+            // The same address by another way is another machine.
+            area.openWorkload(JSON.stringify(Object.assign({}, conn, {extra_ssh_args: "-J other"})), logs);
+            expect(area.logWindows.length === 3, "a log by another way was taken for this one");
+            area.logWindows[2].close();
+            let ended = 0;
+            other.tab.closing.connect(() => ++ended);
+            other.close();
+            expect(ended === 1 && area.logWindows.length === 1, "closing the window left the log running");
+            // Open as Tab: the same tab object and session; Show Logs brings that tab forward.
+            const session = log.session;
+            log.closing.connect(() => ++ended);
+            area.logToTab(w);
+            expect(area.logWindows.length === 0 && titles(main) === "web|web logs" && area.activeTab === log
+                && log.session === session && ended === 1, "Open as Tab " + titles(main));
+            area.select(main, 0);
+            area.openWorkload(JSON.stringify(conn), logs);
+            expect(area.logWindows.length === 0 && area.activeTab === log, "the log's tab was not shown");
+            // One in a window when the program ends is not saved.
+            area.openWorkload(JSON.stringify(conn), Object.assign({}, logs, {id: "ba9876543210", name: "unsaved"}));
+            // A host that opens its files by default: the guest, not those files.
+            area.openWorkload(JSON.stringify(Object.assign({}, conn, {files_only: true})), {kind: "lxc", node: "pve", vmid: 101, name: "dns", available: true});
+            expect(area.tabList.length === 3 && area.logWindows.length === 1, "tabs " + area.tabList.length);
+        },
+        () => shell.requestQuit()
+    ]
+    // The saved host's own command and forwards must not come back in their place.
+    readonly property var containersAgain: [
+        () => {
+            area = shell.panesArea;
+            const tabs = area.tabList;
+            expect(tabs.map(t => t.title).join("|") === Qt.application.arguments[Qt.application.arguments.length - 1], "titles " + tabs.map(t => t.title).join("|"));
+            const wanted = ["docker exec -it web sh", "docker logs --tail 500 -f web", "pct enter 101"];
+            for (const [i, t] of tabs.entries()) {
+                expect(t.inner.includes(wanted[i]) && !t.inner.includes("own-command") && !t.inner.includes("8080"), "restored command " + t.inner);
+                expect(t.conn.remote_command.includes(wanted[i]) && t.workload.name === ["web", "web", "dns"][i], "the tab lost its container");
+            }
+            expect(tabs[1].workload.logs === true && tabs[2].workload.vmid === 101, "restored kinds");
+            Qt.exit(failed ? 1 : 0);
+        }
+    ]
+
+    function sideBySideEntry(label) {
+        const panel = findNamed(shell.contentItem, "hostsPanel");
+        for (let r = 0; r < panel.list.count; ++r) {
+            const info = panel.info(r);
+            if (info.kind === "connection" && info.label === label)
+                return panel.hosts.openJson(info.kind, info.index);
+        }
+        return null;
+    }
+
+    readonly property var steps: restoreRun ? secondRun : stressRun ? stressSteps
+        : Qt.application.arguments.includes("--side-by-side") ? sideBySideSteps
+        : Qt.application.arguments.includes("--containers") ? containerSteps
+        : Qt.application.arguments.includes("--containers-again") ? containersAgain : firstRun
 
     Timer {
         interval: 150

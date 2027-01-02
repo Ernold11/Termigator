@@ -414,12 +414,17 @@ fn path_text(p: &Path) -> String {
 /// What `program --version` prints (stdout and stderr together), asked once per program path and
 /// modification time; `None` when it fails or takes over 2 seconds (it is then killed).
 pub fn probe_banner(program: &Path) -> Option<String> {
+    probe_version(program, "--version")
+}
+
+/// [`probe_banner`] with the program's own version argument.
+pub(crate) fn probe_version(program: &Path, arg: &'static str) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::{Mutex, PoisonError};
-    type Program = (PathBuf, Option<std::time::SystemTime>);
+    type Program = (PathBuf, Option<std::time::SystemTime>, &'static str);
     static SEEN: Mutex<Option<HashMap<Program, Option<String>>>> = Mutex::new(None);
     let modified = std::fs::metadata(program).and_then(|m| m.modified()).ok();
-    let key = (program.to_path_buf(), modified);
+    let key = (program.to_path_buf(), modified, arg);
     if let Some(v) = SEEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -428,7 +433,7 @@ pub fn probe_banner(program: &Path) -> Option<String> {
     {
         return v.clone();
     }
-    let banner = run_probe(program);
+    let banner = run_probe(program, arg);
     SEEN.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_with(HashMap::new)
@@ -436,11 +441,11 @@ pub fn probe_banner(program: &Path) -> Option<String> {
     banner
 }
 
-fn run_probe(program: &Path) -> Option<String> {
+fn run_probe(program: &Path, arg: &str) -> Option<String> {
     use std::io::Read;
     let (reader, writer) = std::io::pipe().ok()?;
     let mut cmd = std::process::Command::new(program);
-    cmd.arg("--version")
+    cmd.arg(arg)
         .stdin(std::process::Stdio::null())
         .stdout(writer.try_clone().ok()?)
         .stderr(writer);
@@ -450,7 +455,7 @@ fn run_probe(program: &Path) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     // A grandchild may keep the pipe open after a kill; the reader thread then ends with it.
     if let Err(e) = std::thread::Builder::new()
-        .name("termigator-vnc-probe".to_owned())
+        .name("termigator-probe".to_owned())
         .spawn(move || {
             let mut out = Vec::new();
             let _ = reader.take(64 * 1024).read_to_end(&mut out);
@@ -460,7 +465,7 @@ fn run_probe(program: &Path) -> Option<String> {
         // The probe is over without its reader: the child must not leak (P4-5).
         let _ = child.kill();
         let _ = child.wait();
-        eprintln!("termigator: cannot start the vnc probe reader thread: {e}");
+        eprintln!("termigator: cannot start the version probe reader thread: {e}");
         return None;
     }
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {

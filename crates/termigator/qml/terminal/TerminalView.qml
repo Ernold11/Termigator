@@ -5,6 +5,7 @@ import QtQuick.Window
 import org.kde.kirigami as Kirigami
 // qmllint disable import
 import Termigator
+import Termigator.Look
 import Termigator.Terminal
 
 // A terminal tab's view: the terminal over the tab's
@@ -17,6 +18,8 @@ FocusScope {
 
     required property var tab
     property var host: null
+    // In a log's window: no resource footer, and the window tells itself how the log ended.
+    property bool plain: false
     readonly property var session: tab.session
     property var term: null
     readonly property alias findBar: findBar
@@ -30,6 +33,7 @@ FocusScope {
     // The footer's own FilesCore (this tab's host, or this computer for a local shell).
     property var resourceConn: null
     property string resourceLocalDir: "-"
+    readonly property var footerCore: session && !session.finished ? resourceCore : null
 
     function configureResourceCore() {
         if (!view.session)
@@ -109,10 +113,12 @@ FocusScope {
     }
 
     // A session dying in another pane must not steal the keys being typed (the next "r" or
-    // Enter would restart or close it): take the focus only if it was here or nowhere.
+    // Enter would restart or close it): take the focus only if it was here, or nowhere and this
+    // is the tab in use. An inactive window has no focus item, whichever tab the keys return to.
     function takeFocusIfHere() {
         const w = Window.window;
-        if (term && (w === null || w.activeFocusItem === null || view.activeFocus))
+        const inUse = visible && (!area || w !== area.shell || area.activeView === view);
+        if (term && (w === null || view.activeFocus || (w.activeFocusItem === null && inUse)))
             term.forceActiveFocus();
     }
 
@@ -132,6 +138,34 @@ FocusScope {
             openExternally(url);
     }
 
+    // "Alt+B" / "Shift+Alt+B" for Alt with a letter or digit, "" for any other key. Not Ctrl+Alt:
+    // that is AltGr on Windows; nor Shift with a digit: some layouts (AZERTY) type Alt+1 that way, and
+    // Qt matches it.
+    function altLetter(event) {
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        const c = event.key < 0x10000 ? String.fromCharCode(event.key) : "";
+        const letterOrDigit = (!shift && /\d/.test(c)) || c.toLowerCase() !== c.toUpperCase();
+        const altOnly = (event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) === Qt.AltModifier;
+        return altOnly && letterOrDigit ? (shift ? "Shift+Alt+" : "Alt+") + c : "";
+    }
+
+    // The window's action bound to that key, "" for none.
+    function altAction(key) {
+        const s = host.shell.shortcuts;
+        return (Window.window === host.shell ? s.altLetters : s.detachedAltLetters)[key] || "";
+    }
+
+    // KDE's style gives every button with a text an Alt+letter of its own, which would win over the
+    // shell's Alt+B / F / D and make an action's key ambiguous (neither runs). So the terminal takes
+    // them all, except the letters of a menu bar that shows, and handleKey runs the actions.
+    function claimAltLetter(event) {
+        const key = altLetter(event);
+        const shell = host.shell;
+        const menus = Window.window === shell && shell.menuBar.visible ? shell.shellActions.table.menus : [];
+        const opensMenu = menus.some(title => title.toUpperCase().includes("&" + key.slice(-1)));
+        event.accepted = key !== "" && (altAction(key) !== "" || !opensMenu);
+    }
+
     function handleKey(event) {
         const m = event.modifiers;
         const ctrl = (m & Qt.ControlModifier) !== 0;
@@ -140,7 +174,7 @@ FocusScope {
         const shift = (m & Qt.ShiftModifier) !== 0;
         // The "Session stopped" keys on a dead session: R restarts, Enter exits the tab,
         // S saves the output. Only this terminal takes them — the find bar's field is another item.
-        if (session && session.overlayActive && session.finished && !ctrl && !alt && !meta) {
+        if (!plain && session && session.overlayActive && session.finished && !ctrl && !alt && !meta) {
             let key = "";
             if (event.key === Qt.Key_R)
                 key = "r";
@@ -153,6 +187,12 @@ FocusScope {
                 event.accepted = true;
                 return;
             }
+        }
+        const action = altAction(altLetter(event));
+        if (action !== "") {
+            Window.window.run(action);
+            event.accepted = true;
+            return;
         }
         if (!alt && !meta && event.key === Qt.Key_Insert && (ctrl || shift)) {
             // As in Konsole: Ctrl+Ins copies, Shift+Ins pastes the clipboard, Ctrl+Shift+Ins the
@@ -231,11 +271,13 @@ FocusScope {
                 "tip": qsTr("Paste the text last selected with the mouse, in any program"),
                 "fn": () => pasteSelection()
             });
+        if (view.tab.workload?.logs !== true)
+            out.push("-", {
+                "text": qsTr("Enable folder tracking in this shell"),
+                "tip": qsTr("Types a one-line prompt hook (bash / zsh) into this session so it reports its\ncurrent directory — the Files panel then follows every cd."),
+                "fn": () => s.ext.sendText(" " + s.core.osc7Snippet() + "\n") // a leading space keeps it out of the history
+            });
         out.push("-", {
-            "text": qsTr("Enable folder tracking in this shell"),
-            "tip": qsTr("Types a one-line prompt hook (bash / zsh) into this session so it reports its\ncurrent directory — the Files panel then follows every cd."),
-            "fn": () => s.ext.sendText(" " + s.core.osc7Snippet() + "\n") // a leading space keeps it out of the history
-        }, "-", {
             "text": qsTr("Find…"),
             "fn": () => toggleFind()
         }, "-", {
@@ -280,11 +322,11 @@ FocusScope {
         for (const e of menuEntries(x, y)) {
             if (e === "-") {
                 if (!afterSep)
-                    menu.addItem(separatorComponent.createObject(null));
+                    menu.addItem(separatorComponent.createObject(menu.contentItem));
                 afterSep = true;
                 continue;
             }
-            menu.addItem(itemComponent.createObject(null, {
+            menu.addItem(itemComponent.createObject(menu.contentItem, {
                 "text": e.text,
                 "enabled": e.enabled !== false,
                 "tip": e.tip || "",
@@ -406,6 +448,13 @@ FocusScope {
                         view.scrollToValue(view.term.scrollbarMinimum + position * total);
                 }
 
+                // The Termigator style's handle: readable on the terminal, not on the window.
+                Binding {
+                    target: thumb
+                    property: "ink"
+                    value: screen.padColor.hslLightness < 0.5 ? "#ffffff" : "#000000"
+                    when: Look.styled
+                }
                 Binding {
                     target: thumb
                     property: "position"
@@ -426,7 +475,7 @@ FocusScope {
                 readonly property int pad: 14
                 readonly property string overlayMessage: view.session ? view.session.overlayText : ""
 
-                visible: view.session !== null && view.session.overlayActive
+                visible: view.session !== null && view.session.overlayActive && !(view.plain && view.session.finished)
                 width: Math.min(Math.ceil(overlayMeasure.implicitWidth) + pad * 2, Math.max(120, screen.width - 24))
                 height: overlayText.implicitHeight + pad * 2
                 x: (screen.width - width) / 2
@@ -489,7 +538,7 @@ FocusScope {
             netDownColor: darkBg ? "#4a9be8" : "#1b64b0"
             netUpColor: darkBg ? "#b875dc" : "#843a9e"
             core: resourceCore
-            visible: on && view.session !== null && view.session.finished !== true
+            visible: on && !view.plain && view.session !== null && view.session.finished !== true
             prepare: () => view.configureResourceCore()
         }
     }
@@ -531,6 +580,7 @@ FocusScope {
 
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: event => view.handleKey(event)
+            Keys.onShortcutOverride: event => view.claimAltLetter(event)
             onMultilinePasteRequested: (text, appendReturn) => view.confirmPaste(text, appendReturn)
             onLinkActivated: url => view.openLink(url)
             // A right click without paste-on-right-click, or Ctrl+right click with it.

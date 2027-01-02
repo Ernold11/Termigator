@@ -14,10 +14,10 @@ use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QMap, QMapPair_QString_QVariant, QString, QVariant};
 use serde_json::json;
 use termigator_core::config::doc::Value;
-use termigator_core::config::model::section;
+use termigator_core::config::model::{PROTOCOL_RDP, PROTOCOL_VNC, connection_protocol, section};
 use termigator_core::hosttree::touch_recent;
 use termigator_core::panes::actions::{
-    self, TabMenuInput, close_pane_question, close_tab_question, close_window_question,
+    self, RunningTab, TabMenuInput, close_pane_question, close_tab_question, close_window_question,
     duplicate_refusal, menu_json, reconnect_question, reconnect_refusal, shell_menu, tab_menu,
 };
 use termigator_core::panes::{Dock, Location, Panes, hit_zone};
@@ -31,6 +31,29 @@ use termigator_core::window::window_bool;
 
 use crate::inject::Injected;
 use crate::shell_qobj::AppState;
+
+pub(crate) fn with_running_tabs<T>(
+    invokable: &str,
+    running: &QString,
+    f: impl FnOnce(&[RunningTab<'_>]) -> T,
+) -> T {
+    let Some(serde_json::Value::Array(items)) =
+        crate::qml_json::value(invokable, &running.to_string())
+    else {
+        return f(&[]);
+    };
+    let tabs: Vec<_> = items
+        .iter()
+        .filter_map(|tab| {
+            Some(RunningTab {
+                title: tab.get("title")?.as_str()?,
+                environment: tab.get("environment")?.as_str()?,
+                embedded: tab.get("embedded")?.as_bool()?,
+            })
+        })
+        .collect();
+    f(&tabs)
+}
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -77,11 +100,26 @@ pub mod qobject {
         #[qinvokable]
         fn split(self: Pin<&mut PanesController>, dock: &QString, extent: i32) -> u64;
 
+        /// The next side-by-side pane, without moving any tab; 0 on failure.
+        #[qinvokable]
+        fn split_side_by_side(
+            self: Pin<&mut PanesController>,
+            first: u64,
+            second: u64,
+            opened: u32,
+            width: i32,
+            height: i32,
+        ) -> u64;
+
         /// Moves the active pane's current tab to the pane on `dock`'s side, or splits its own
         /// pane there at the edge of the area; `extent` as in `split`. Returns whether a tab
         /// moved (or the tree was asked to).
         #[qinvokable]
         fn move_tab_toward(self: Pin<&mut PanesController>, dock: &QString, extent: i32) -> bool;
+
+        /// The pane on `dock`'s side of the active pane, or -1 at the edge.
+        #[qinvokable]
+        fn neighbour(&self, dock: &QString) -> i64;
 
         /// The sizes of the splitter at `path_json` (child indices from the root, `[]` = root).
         #[qinvokable]
@@ -161,6 +199,16 @@ pub mod qobject {
         #[qinvokable]
         fn is_external(self: &PanesController, mode: &QString) -> bool;
 
+        /// Rebuilds the command for a discovered workload from validated identifiers.
+        #[qinvokable]
+        fn workload_command(
+            self: &PanesController,
+            kind: &QString,
+            id: &QString,
+            node: &QString,
+            logs: bool,
+        ) -> QString;
+
         /// `spawn_konsole`: starts `inner` in the external terminal (`launch.template`) with
         /// `extra_env_json` ("" or a JSON object of strings); "" or the error to show.
         #[qinvokable]
@@ -182,6 +230,7 @@ pub mod qobject {
             entry_json: &QString,
             screen: &QString,
             pane: &QString,
+            side_by_side: bool,
         ) -> QVariant;
 
         /// The remote desktop for an RDP tab of `width` x `height` device pixels at `ratio`
@@ -225,22 +274,33 @@ pub mod qobject {
         /// Whether closing a tab with a live session asks first
         /// ([`actions::close_tab_question`], `window.confirm_close_tab`); "" = no question.
         #[qinvokable]
-        fn close_tab_question(self: &PanesController, live: bool) -> QString;
+        fn close_tab_question(
+            self: &PanesController,
+            live: bool,
+            embedded: bool,
+            title: &QString,
+            environment: &QString,
+        ) -> QString;
 
         /// Whether closing a pane with `live` running sessions asks first
         /// ([`actions::close_pane_question`], `window.confirm_close_tab`); "" = no question.
         #[qinvokable]
-        fn close_pane_question(self: &PanesController, live: i32) -> QString;
+        fn close_pane_question(self: &PanesController, live: i32, running: &QString) -> QString;
 
         /// Whether closing a detached window with `live` running sessions asks first
         /// ([`actions::close_window_question`], `window.confirm_close`); "" = no question.
         #[qinvokable]
-        fn close_window_question(self: &PanesController, live: i32) -> QString;
+        fn close_window_question(self: &PanesController, live: i32, running: &QString) -> QString;
 
         /// Whether reconnecting a live tab asks first ([`actions::reconnect_question`],
         /// `window.confirm_close_tab`); "" = no question.
         #[qinvokable]
-        fn reconnect_question(self: &PanesController, live: bool) -> QString;
+        fn reconnect_question(
+            self: &PanesController,
+            live: bool,
+            title: &QString,
+            environment: &QString,
+        ) -> QString;
 
         /// Why a tab cannot be duplicated ([`actions::duplicate_refusal`]); "" = it can.
         #[qinvokable]
@@ -347,6 +407,24 @@ impl qobject::PanesController {
         p.split(p.active(), dock, true, extent.into()).unwrap_or(0)
     }
 
+    fn split_side_by_side(
+        self: Pin<&mut Self>,
+        first: u64,
+        second: u64,
+        opened: u32,
+        width: i32,
+        height: i32,
+    ) -> u64 {
+        self.panes_mut()
+            .split_side_by_side(
+                first,
+                second,
+                opened as usize,
+                (width.into(), height.into()),
+            )
+            .unwrap_or(0)
+    }
+
     fn move_tab_toward(self: Pin<&mut Self>, dock: &QString, extent: i32) -> bool {
         let Some(dock) = Dock::parse(&dock.to_string()) else {
             return false;
@@ -362,6 +440,12 @@ impl qobject::PanesController {
             return false;
         };
         p.move_tab_toward(tab, dock, extent.into()).is_ok()
+    }
+
+    fn neighbour(&self, dock: &QString) -> i64 {
+        Dock::parse(&dock.to_string())
+            .and_then(|dock| self.panes.neighbour(self.panes.active(), dock))
+            .map_or(-1, |pane| pane as i64)
     }
 
     fn set_sizes(self: Pin<&mut Self>, path_json: &QString, sizes_json: &QString) {
@@ -473,6 +557,33 @@ impl qobject::PanesController {
         is_external(&mode.to_string())
     }
 
+    fn workload_command(
+        &self,
+        kind: &QString,
+        id: &QString,
+        node: &QString,
+        logs: bool,
+    ) -> QString {
+        let kind = kind.to_string();
+        let id = id.to_string();
+        let command = if let Some(container) =
+            termigator_core::remote::containers::Container::from_parts(&kind, &id)
+        {
+            Some(if logs {
+                container.logs_command()
+            } else {
+                container.shell_command()
+            })
+        } else if logs {
+            None
+        } else {
+            id.parse().ok().and_then(|vmid| {
+                termigator_core::remote::proxmox::console_command(&kind, &node.to_string(), vmid)
+            })
+        };
+        QString::from(command.as_deref().unwrap_or(""))
+    }
+
     fn spawn_external(&self, inner: &QString, extra_env_json: &QString) -> QString {
         let argv = self.with_state(|app| {
             external_terminal_argv(
@@ -496,7 +607,13 @@ impl qobject::PanesController {
         QString::from(err.as_str())
     }
 
-    fn connection_plan(&self, entry_json: &QString, screen: &QString, pane: &QString) -> QVariant {
+    fn connection_plan(
+        &self,
+        entry_json: &QString,
+        screen: &QString,
+        pane: &QString,
+        side_by_side: bool,
+    ) -> QVariant {
         let Some(entry) = parse_entry("connection_plan", entry_json) else {
             return crate::qml_variant::from_json(&json!({}));
         };
@@ -516,7 +633,18 @@ impl qobject::PanesController {
             let user = matches!(&plan, Plan::Open { conn: true, .. })
                 .then(|| ssh_user_of_entry(&app.cfg, &entry))
                 .flatten();
-            with_ssh_user(plan_json(&plan, recent), user)
+            let mut out = plan_json(&plan, recent);
+            if side_by_side {
+                if matches!(plan, Plan::Files) && reopen_locked(&app.cfg, &entry, key.as_ref()) {
+                    out["locked"] = true.into();
+                }
+                // A desktop viewer can be launched by a command in a tab too. Keep that
+                // launch unchanged, but give its tab no split in the terminal group.
+                if matches!(connection_protocol(&entry), PROTOCOL_RDP | PROTOCOL_VNC) {
+                    out["viewer"] = true.into();
+                }
+            }
+            with_ssh_user(out, user)
         });
         crate::qml_variant::from_json(&out)
     }
@@ -601,26 +729,58 @@ impl qobject::PanesController {
         crate::qml_variant::from_json(&out)
     }
 
-    fn close_tab_question(&self, live: bool) -> QString {
-        let confirm = self.with_state(|app| window_bool(&app.cfg, "confirm_close_tab", true));
-        QString::from(close_tab_question(live, confirm).unwrap_or(""))
-    }
-
-    fn close_pane_question(&self, live: i32) -> QString {
-        let confirm = self.with_state(|app| window_bool(&app.cfg, "confirm_close_tab", true));
-        let q = index(live).and_then(|live| close_pane_question(live, confirm));
+    fn close_tab_question(
+        &self,
+        live: bool,
+        embedded: bool,
+        title: &QString,
+        environment: &QString,
+    ) -> QString {
+        let q = self.with_state(|app| {
+            let confirm = embedded && window_bool(&app.cfg, "confirm_close_tab", true);
+            close_tab_question(
+                &app.cfg,
+                live,
+                confirm,
+                &title.to_string(),
+                &environment.to_string(),
+            )
+        });
         QString::from(q.as_deref().unwrap_or(""))
     }
 
-    fn close_window_question(&self, live: i32) -> QString {
-        let confirm = self.with_state(|app| window_bool(&app.cfg, "confirm_close", true));
-        let q = index(live).and_then(|live| close_window_question(live, confirm));
+    fn close_pane_question(&self, live: i32, running: &QString) -> QString {
+        let q = with_running_tabs("close_pane_question", running, |running| {
+            self.with_state(|app| {
+                let confirm = window_bool(&app.cfg, "confirm_close_tab", true);
+                close_pane_question(&app.cfg, index(live).unwrap_or(0), confirm, running)
+            })
+        });
         QString::from(q.as_deref().unwrap_or(""))
     }
 
-    fn reconnect_question(&self, live: bool) -> QString {
-        let confirm = self.with_state(|app| window_bool(&app.cfg, "confirm_close_tab", true));
-        QString::from(reconnect_question(live, confirm).unwrap_or(""))
+    fn close_window_question(&self, live: i32, running: &QString) -> QString {
+        let q = with_running_tabs("close_window_question", running, |running| {
+            self.with_state(|app| {
+                let confirm = window_bool(&app.cfg, "confirm_close", true);
+                close_window_question(&app.cfg, index(live).unwrap_or(0), confirm, running)
+            })
+        });
+        QString::from(q.as_deref().unwrap_or(""))
+    }
+
+    fn reconnect_question(&self, live: bool, title: &QString, environment: &QString) -> QString {
+        let q = self.with_state(|app| {
+            let confirm = window_bool(&app.cfg, "confirm_close_tab", true);
+            reconnect_question(
+                &app.cfg,
+                live,
+                confirm,
+                &title.to_string(),
+                &environment.to_string(),
+            )
+        });
+        QString::from(q.as_deref().unwrap_or(""))
     }
 
     fn duplicate_refusal(&self, embedded: bool, inner_empty: bool) -> QString {

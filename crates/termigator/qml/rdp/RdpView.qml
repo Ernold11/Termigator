@@ -30,6 +30,7 @@ FocusScope {
     readonly property int resizeDelay: 300
     property bool covered: false
     readonly property bool showRemote: visible && !minimized && !covered && area.tabDrag === null && rdpState === RdpSession.Connected
+    readonly property bool nativeInFront: container.visible && container.window !== null
     onShowRemoteChanged: if (session)
         session.setShown(showRemote)
     // The window stays opaque all the time the tab is on screen, menus over it included.

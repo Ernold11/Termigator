@@ -41,7 +41,7 @@ Window {
             title: qsTr("Folders"),
             tips: [
                 qsTr("Right-click empty space → New folder. Nest folders with / in the name (e.g. prod/web)."),
-                qsTr("Drag an entry or a folder onto a folder to move it there, or to empty space for the top level. Right-click → Move to folder… does the same."),
+                qsTr("Drag an entry or a folder onto a folder to move it there, or to empty space for the top level. The Organize submenu has the same move action."),
                 qsTr("Right-click a folder for New subfolder, Rename, Move folder to… or Delete, which asks where its contents go."),
                 qsTr("A folder stays when its last entry leaves it.")
             ]
@@ -50,6 +50,7 @@ Window {
             title: qsTr("Tabs and panes"),
             tips: [
                 qsTr("View → Split right (Ctrl+( ) / Split down (Ctrl+) ) split the focused pane, as often as you like. The current tab moves into the new pane, or the pane starts empty."),
+                qsTr("Alt+Shift plus an arrow key moves the keyboard to the pane in that direction."),
                 qsTr("Ctrl+Shift+X closes a pane; a pane whose last tab closes goes on its own."),
                 qsTr("Double-click a terminal tab to rename it."),
                 qsTr("The Session menu logs a tab's output to a file and broadcasts one line to all embedded tabs.")
@@ -58,7 +59,7 @@ Window {
         {
             title: qsTr("SSH and import"),
             tips: [
-                qsTr("The Forwarding tab of an SSH entry has the jump host (-J), -L / -R / -D tunnels, agent and X11 forwarding, a remote command and host key checking."),
+                qsTr("In the SSH editor, Jump host and network has the jump host (-J) and host key checking. Port forwarding has -L / -R / -D tunnels, agent and X11 forwarding. Session has the remote command."),
                 qsTr("Edit → Copy connection command copies the exact command line."),
                 qsTr("File → Import brings in sessions from MobaXterm, PuTTY and others.")
             ]

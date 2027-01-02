@@ -517,3 +517,20 @@ fn only_a_new_plain_password_asks_and_only_without_vault_and_consent() {
     );
     assert_eq!(check("[{name: c, password: pb}]"), PasswordCheck::Ask);
 }
+
+/// A password that cannot be sealed is reported, not silently dropped by the save.
+#[test]
+fn seal_pending_reports_a_password_it_cannot_seal() {
+    let _guard = key_lock();
+    let (params, key) = vault::create_vault("m").expect("vault");
+    let mut c = cfg("connections:\n- {host: a, password: [x]}\n");
+    set_top(&mut c, "vault", params);
+    vault::remember_key(Some(key));
+    let seal = seal_pending(&mut c);
+    vault::remember_key(None);
+    assert_eq!(seal, Seal::Failed);
+    assert!(
+        seq(&c, "connections")[0].get("password").is_some(),
+        "the password stays in memory"
+    );
+}

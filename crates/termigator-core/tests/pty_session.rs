@@ -208,6 +208,52 @@ fn distro_detected_once() {
 }
 
 #[test]
+fn distro_comes_from_the_greeting_not_from_a_command() {
+    let mut sink = SessionSink::new();
+    // The password is asked first; its Enter does not end the greeting.
+    assert_eq!(events(&mut sink, &[b"root@web's password: "]), vec![]);
+    sink.entered();
+    let ev = events(&mut sink, &[b"\r\nWelcome to Alpine!\r\nweb:~# "]);
+    assert_eq!(ev, vec![SinkEvent::Distro("alpine")]);
+
+    let mut sink = SessionSink::new();
+    assert_eq!(events(&mut sink, &[b"web:~# docker ps"]), vec![]);
+    sink.entered();
+    let ev = events(
+        &mut sink,
+        &[b"\r\napi  ubuntu:24.04  Up 2 minutes\r\nID=debian\r\n"],
+    );
+    assert_eq!(ev, vec![]);
+}
+
+/// The bootstrap's system report beats the greeting, whatever a command prints later.
+#[test]
+fn distro_reported_by_the_host_wins_over_the_greeting() {
+    let mut sink = SessionSink::new();
+    let ev = events(
+        &mut sink,
+        &[
+            b"Authorized use only. Debian server\r\n",
+            b"\x1b]1337;Termigator",
+            b"Os=alpine \x07Welcome to Ubuntu\r\n",
+            b"\x1b]1337;TermigatorOs=fedora \x07",
+        ],
+    );
+    assert_eq!(
+        ev,
+        vec![SinkEvent::Distro("debian"), SinkEvent::Distro("alpine")]
+    );
+
+    // A system without an icon: no guess from the greeting instead.
+    let mut sink = SessionSink::new();
+    let ev = events(
+        &mut sink,
+        &[b"\x1b]1337;TermigatorOs=openwrt lede\x07not ubuntu\r\n"],
+    );
+    assert_eq!(ev, vec![]);
+}
+
+#[test]
 fn osc7_split_across_chunks() {
     let mut sink = SessionSink::new();
     let ev = events(

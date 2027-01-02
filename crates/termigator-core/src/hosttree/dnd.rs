@@ -14,9 +14,9 @@ pub enum Zone {
 }
 
 /// Drop zone from the y position inside the row (`0.0` top, `1.0` bottom); `None` for rows
-/// that accept no drops (Recent and its children).
+/// that accept no drops (Recent and the pinned shortcuts).
 pub fn drop_zone(row: &Row, y_fraction: f64) -> Option<Zone> {
-    if row.in_recent {
+    if row.is_shortcut() {
         return None;
     }
     Some(if y_fraction < DROP_EDGE {
@@ -83,7 +83,7 @@ pub fn resolve_drop(
         return DropAction::Ignore;
     };
     let tgt = target.and_then(|(i, z)| rows.get(i).map(|r| (r, z)));
-    if cur.in_recent || tgt.is_some_and(|(r, _)| r.in_recent) {
+    if cur.is_shortcut() || tgt.is_some_and(|(r, _)| r.is_shortcut()) {
         return DropAction::Ignore;
     }
     let between = tgt.is_some_and(|(_, z)| z != Zone::On);
@@ -115,7 +115,10 @@ pub fn resolve_drop(
     };
     let mut moving = vec![first];
     for &i in selected {
-        if let Some(q) = rows.get(i).filter(|r| !r.in_recent).and_then(Row::entry)
+        if let Some(q) = rows
+            .get(i)
+            .filter(|r| !r.is_shortcut())
+            .and_then(Row::entry)
             && !moving.contains(&q)
         {
             moving.push(q);

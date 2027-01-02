@@ -48,11 +48,16 @@ QQC2.Dialog {
     }
 
     function compare() {
+        if (syncCore.busy)
+            return;
+        invalidate();
         syncCore.compare(localPathField.text, remotePathField.text, directionCombo.currentValue);
     }
 
     // Copies that overwrite existing files are counted and confirmed before the run.
     function synchronize(sure) {
+        if (syncCore.busy)
+            return;
         const rows = checkedRows();
         if (rows.length === 0)
             return;
@@ -68,6 +73,7 @@ QQC2.Dialog {
 
     MessageBox {
         id: confirmBox
+        objectName: "syncConfirm"
 
         buttons: MessageDialog.Yes | MessageDialog.No
         yesText: qsTr("Copy")
@@ -110,7 +116,8 @@ QQC2.Dialog {
         }
         onPlanReady: json => {
             plan.clear();
-            for (const r of JSON.parse(json).rows)
+            const rows = JSON.parse(json).rows;
+            for (const r of rows)
                 plan.append({
                     "opLabel": r.opLabel,
                     "rel": r.rel,
@@ -121,7 +128,7 @@ QQC2.Dialog {
                     "risky": r.risky,
                     "replaces": r.replaces
                 });
-            dlg.runnable = JSON.parse(json).rows.some(r => r.checkable);
+            dlg.runnable = rows.some(r => r.checkable);
         }
         onQueued: {
             plan.clear();
@@ -166,9 +173,12 @@ QQC2.Dialog {
 
                     objectName: "syncLocal"
                     Layout.fillWidth: true
+                    enabled: !syncCore.busy
                     onTextChanged: dlg.invalidate()
                 }
                 QQC2.Button {
+                    objectName: "syncBrowseButton"
+                    enabled: !syncCore.busy
                     text: qsTr("Browse…")
                     onClicked: {
                         browse.currentFolder = dlg.filesPanel.pathToUrl(localPathField.text || helper.homeDir());
@@ -184,6 +194,7 @@ QQC2.Dialog {
                 id: remotePathField
 
                 objectName: "syncRemote"
+                enabled: !syncCore.busy
                 Layout.fillWidth: true
                 onTextChanged: dlg.invalidate()
             }
@@ -195,6 +206,7 @@ QQC2.Dialog {
                 id: directionCombo
 
                 objectName: "syncDirection"
+                enabled: !syncCore.busy
                 Layout.fillWidth: true
                 textRole: "text"
                 valueRole: "value"
@@ -266,6 +278,7 @@ QQC2.Dialog {
             }
 
             objectName: "syncTable"
+            enabled: !syncCore.busy
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -339,7 +352,7 @@ QQC2.Dialog {
 
                 objectName: "syncRun"
                 text: qsTr("Synchronize")
-                enabled: dlg.runnable
+                enabled: dlg.runnable && !syncCore.busy
                 onClicked: dlg.synchronize()
             }
         }
@@ -347,6 +360,7 @@ QQC2.Dialog {
 
     FolderDialog {
         id: browse
+        objectName: "syncBrowsePicker"
 
         title: qsTr("Local folder")
         onAccepted: localPathField.text = dlg.filesPanel.urlToPath(selectedFolder).replace(/\/+$/, "")

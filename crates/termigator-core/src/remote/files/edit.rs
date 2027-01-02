@@ -53,9 +53,15 @@ impl FilesService {
         self.edits.keys().cloned().collect()
     }
 
-    /// The files whose saves are still watched, for the question before closing.
-    pub fn edit_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.edits.values().map(EditSession::shown).collect();
+    /// The open working copies with something the server may not have, for the question before
+    /// closing. `fingerprint` reads them now: a save may be newer than the last poll.
+    pub fn edit_names(&self, fingerprint: impl Fn(&Path) -> Option<Fingerprint>) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .edits
+            .values()
+            .filter(|s| s.unsent(&fingerprint))
+            .map(EditSession::shown)
+            .collect();
         names.sort(); // a HashMap has no order of its own
         names
     }
@@ -114,6 +120,12 @@ impl FilesService {
         let Some(conn) = self.panel.conn().cloned() else {
             return Vec::new();
         };
+        if e.is_link && self.is_container() {
+            return vec![FilesEffect::Say(
+                "This is a link. Open the folder of the file it points to and edit it there."
+                    .to_owned(),
+            )];
+        }
         if e.is_dir {
             return Vec::new();
         }
@@ -251,6 +263,9 @@ impl FilesService {
             display_name(up.remote.rsplit(|b| *b == b'/').next().unwrap_or_default())
         );
         let local = up.local.clone();
+        if let Some(s) = self.edits.get_mut(&local) {
+            s.upload_queued(up.fingerprint);
+        }
         self.save_targets
             .insert(local.clone(), (up.conn.clone(), up.remote.clone()));
         vec![FilesEffect::Enqueue {

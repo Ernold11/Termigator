@@ -16,6 +16,62 @@ use termigator_core::panes::{
 
 const SHELL: &str = "exec bash --norc -i";
 
+#[test]
+fn side_by_side_keeps_the_first_tabs_and_halves_the_splitters_in_open_order() {
+    let mut panes = Panes::new();
+    let first = panes.active();
+    panes.add_tab(first, 1, None).unwrap(); // existing tab
+    panes.add_tab(first, 2, None).unwrap(); // first host
+    panes.set_sizes(&[], vec![800]).unwrap();
+    let size = (800, 600);
+    let json_pane = |id| {
+        let tabs = if id == first {
+            vec![1, 2]
+        } else {
+            vec![id + 2]
+        };
+        serde_json::json!({
+            "type": "pane", "id": id, "main": id == first,
+            "tabs": tabs, "current": tabs.len() - 1
+        })
+    };
+    let column = |top, bottom| {
+        serde_json::json!({
+            "type": "split", "orientation": "v", "sizes": [300, 300],
+            "children": [json_pane(top), json_pane(bottom)]
+        })
+    };
+    let second = panes.split_side_by_side(first, 0, 1, size).unwrap();
+    panes.add_tab(second, 3, None).unwrap();
+    let layout = panes.layout_json();
+    assert_eq!(layout["root"]["orientation"], "h");
+    assert_eq!(layout["root"]["sizes"], serde_json::json!([400, 400]));
+    assert_eq!(
+        layout["root"]["children"],
+        serde_json::json!([json_pane(first), json_pane(second)])
+    );
+
+    let third = panes.split_side_by_side(first, second, 2, size).unwrap();
+    panes.add_tab(third, 4, None).unwrap();
+    assert_eq!(
+        panes.layout_json()["root"]["children"],
+        serde_json::json!([column(first, third), json_pane(second)])
+    );
+
+    let fourth = panes.split_side_by_side(first, second, 3, size).unwrap();
+    panes.add_tab(fourth, 5, None).unwrap();
+    let layout = panes.layout_json();
+    assert_eq!(
+        layout["root"]["children"],
+        serde_json::json!([column(first, third), column(second, fourth)])
+    );
+    assert_eq!(layout["root"]["sizes"], serde_json::json!([400, 400]));
+    assert_eq!(panes.tabs(first).unwrap(), [1, 2]);
+    for (pane, tab) in [(second, 3), (third, 4), (fourth, 5)] {
+        assert_eq!(panes.tabs(pane).unwrap(), [tab]);
+    }
+}
+
 fn from_golden(v: &J) -> Value {
     match v {
         J::Null => Value::Null,
@@ -134,6 +190,7 @@ impl Win {
                 title: self.name(t).to_owned(),
                 conn: self.conns.get(&t).cloned(),
                 inner: SHELL.to_owned(),
+                workload: None,
             })
         })
     }
@@ -224,10 +281,14 @@ fn golden_restore_matches_golden() {
     for case in &cases {
         let name = common::name(case);
         let snap = from_golden(&case["snapshot"]);
-        let Value::Seq(conns) = from_golden(&case["connections"]) else {
+        let cfg = Value::Map(vec![(
+            Value::Str("connections".to_owned()),
+            from_golden(&case["connections"]),
+        )]);
+        let Some(Value::Seq(conns)) = cfg.get("connections") else {
             panic!("{name}: connections");
         };
-        let r = restore(&snap, &conns);
+        let r = restore(&snap, &cfg);
         let mut w = Win {
             p: r.panes,
             names: HashMap::new(),
@@ -483,6 +544,7 @@ fn snapshot_never_holds_a_password_and_skips_foreign_tabs() {
             title: "db".into(),
             conn: w.conns.get(&t).cloned(),
             inner: String::new(),
+            workload: None,
         })
     });
     assert!(!format!("{snap:?}").contains("s3cret"));
@@ -831,7 +893,7 @@ fn the_snapshot_after_moves_restores_to_the_same_shape() {
     let b = id(&w, "b");
     w.p.dock_at_edge(b, Dock::Bottom, 800).unwrap();
     let snap = w.snapshot();
-    let restored = restore(&snap, &[]);
+    let restored = restore(&snap, &Value::Null);
     let titles: Vec<Vec<String>> = restored
         .panes
         .list_panes()

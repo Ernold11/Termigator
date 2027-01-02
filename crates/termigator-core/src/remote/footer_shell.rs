@@ -9,8 +9,9 @@
 //! hold lasts: it would be refused for every tab. The last hold ends the connection.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
+    time::Duration,
 };
 
 use super::as_user::{Shell, Step, stop_in_background};
@@ -34,6 +35,7 @@ struct Machine {
 }
 
 static MACHINES: Mutex<Vec<Machine>> = Mutex::new(Vec::new());
+static SHELL_CHANGED: Condvar = Condvar::new();
 
 fn machines() -> MutexGuard<'static, Vec<Machine>> {
     MACHINES.lock().unwrap_or_else(PoisonError::into_inner)
@@ -87,6 +89,7 @@ impl Drop for Hold {
         all[i].holds -= 1;
         if all[i].holds == 0 {
             all.remove(i).set(State::Idle);
+            SHELL_CHANGED.notify_all();
         }
     }
 }
@@ -145,7 +148,30 @@ fn settle(shell: &Arc<Shell>) {
         } else {
             m.set(State::Idle);
         }
+        SHELL_CHANGED.notify_all();
     }
+}
+
+/// Waits for the shell the footer starts (or is about to) to become ready, without starting or
+/// retrying a login: a session's first request comes before the footer's own first read.
+/// The caller must be on a worker thread.
+pub fn wait_for_shell(key: &str, timeout: Duration) -> Option<Arc<Shell>> {
+    let (all, _) = SHELL_CHANGED
+        .wait_timeout_while(machines(), timeout, |all| {
+            all.iter().any(|m| {
+                m.key == key
+                    && match m.state {
+                        State::Connecting(_) => true,
+                        State::Idle => m.fresh,
+                        State::Ready(_) => false,
+                    }
+            })
+        })
+        .unwrap_or_else(PoisonError::into_inner);
+    all.iter().find_map(|m| match &m.state {
+        State::Ready(shell) if m.key == key => Some(Arc::clone(shell)),
+        _ => None,
+    })
 }
 
 /// The footer was turned off: every connection ends. The holds stay (those sessions are still
@@ -155,6 +181,7 @@ pub fn close_all() {
         m.set(State::Idle);
         m.fresh = !m.refused;
     }
+    SHELL_CHANGED.notify_all();
 }
 
 /// The application is closing: every shell starts ending, [`super::as_user::stop_all`] waits.
@@ -162,4 +189,5 @@ pub(super) fn stop_all() {
     for mut m in std::mem::take(&mut *machines()) {
         m.set(State::Idle);
     }
+    SHELL_CHANGED.notify_all();
 }

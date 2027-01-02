@@ -22,6 +22,7 @@ ColumnLayout {
     property string passphraseText: ""
     property alias text: field.text
     readonly property alias field: field
+    readonly property alias problem: warning.text
     // Expanded paths of the listed keys that are in the agent.
     property var inAgent: []
     readonly property string keyPath: backend ? backend.keyPath(field.text) : ""
@@ -102,6 +103,8 @@ ColumnLayout {
         }
     }
     Kirigami.InlineMessage {
+        id: warning
+
         objectName: "keyProblem"
         Layout.fillWidth: true
         Layout.preferredWidth: Kirigami.Units.gridUnit * 10 // wraps; its one-line width would widen the form

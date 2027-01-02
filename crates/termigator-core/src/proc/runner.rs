@@ -12,7 +12,7 @@
 //!   and discarded so the child never blocks on a full pipe, and the matching `*_truncated`
 //!   flag is set. The cap only protects against runaway output.
 //! * Empty [`Command::stdin`] means `/dev/null`; otherwise the bytes are written
-//!   and the pipe closed.
+//!   and the pipe closed unless [`Command::keep_stdin`] is set.
 //! * A grandchild that keeps stdout/stderr open after the leader
 //!   exits delays completion until it closes them; set a timeout to bound that.
 //! * A spawn failure (missing binary) is an `Err` from [`spawn`], not an outcome.
@@ -59,6 +59,9 @@ pub struct Command {
     pub argv: Vec<OsString>,
     pub env: BTreeMap<OsString, OsString>,
     pub stdin: Vec<u8>,
+    pub keep_stdin: bool,
+    /// Live stdout chunks, in addition to the bounded capture. Ignored on Windows.
+    pub stdout_chunks: Option<mpsc::Sender<Vec<u8>>>,
     pub timeout: Option<Duration>,
     pub max_output: usize,
 }
@@ -73,6 +76,8 @@ impl Command {
             argv: argv.into_iter().map(Into::into).collect(),
             env: BTreeMap::new(),
             stdin: Vec::new(),
+            keep_stdin: false,
+            stdout_chunks: None,
             timeout: None,
             max_output: DEFAULT_MAX_OUTPUT,
         }
@@ -122,6 +127,7 @@ impl CancelHandle {
 pub struct Running {
     cancel: CancelHandle,
     rx: Receiver<Outcome>,
+    stdin_open: Option<mpsc::Sender<()>>,
     /// PID of the process [`Command`] started (the process-group leader), read from the
     /// `Child` right after a successful spawn, before it moves into the supervise thread.
     /// The direct child only: with `sshpass` this is the sshpass wrapper, not the ssh
@@ -145,6 +151,11 @@ impl Running {
         &self.rx
     }
 
+    /// Delivers EOF after the initial input. Dropping `Running` does the same.
+    pub fn close_stdin(&mut self) {
+        self.stdin_open = None;
+    }
+
     /// Block until done (tests, non-GUI callers). `None` only if the supervisor thread died.
     pub fn wait(self) -> Option<Outcome> {
         self.rx.recv().ok()
@@ -161,13 +172,54 @@ pub fn set_spawn_hook(hook: fn(&std::process::Child)) {
     let _ = SPAWN_HOOK.set(hook);
 }
 
+pub(crate) fn notify_spawn(child: &Child) {
+    if let Some(hook) = SPAWN_HOOK.get() {
+        hook(child);
+    }
+}
+
+/// The temporary files a child writes to instead of pipes (Windows only).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+struct OutFiles {
+    out: std::path::PathBuf,
+    err: std::path::PathBuf,
+}
+
+#[cfg(any(windows, test))]
+impl OutFiles {
+    fn attach(c: &mut std::process::Command, dir: &std::path::Path) -> std::io::Result<Self> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = |stream: &str| {
+            dir.join(format!(
+                "termigator-{stream}-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ))
+        };
+        let files = Self {
+            out: path("out"),
+            err: path("err"),
+        };
+        c.stdout(std::fs::File::create(&files.out)?)
+            .stderr(std::fs::File::create(&files.err)?);
+        Ok(files)
+    }
+}
+
+impl Drop for OutFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.out);
+        let _ = std::fs::remove_file(&self.err);
+    }
+}
+
 pub fn spawn(mut cmd: Command) -> Result<Running, RunnerError> {
     let program = cmd.argv.first().ok_or(RunnerError::EmptyArgv)?.clone();
     let mut c = std::process::Command::new(&program);
     c.args(&cmd.argv[1..])
         .env_clear()
         .envs(&cmd.env)
-        .stdin(if cmd.stdin.is_empty() {
+        .stdin(if cmd.stdin.is_empty() && !cmd.keep_stdin {
             Stdio::null()
         } else {
             Stdio::piped()
@@ -178,66 +230,56 @@ pub fn spawn(mut cmd: Command) -> Result<Running, RunnerError> {
     // Win32-OpenSSH never exits while its stdout is a pipe made by std, nor while its stderr is
     // one after a refused login, so on Windows both go to private temp files read after the
     // child exits.
-    // shortcut: no live output on Windows; upgrade if a streaming consumer of `spawn` appears.
+    // Removed when dropped, so on every way out.
     #[cfg(windows)]
-    let out_files = {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let file = |stream: &str| {
-            let p = std::env::temp_dir().join(format!(
-                "termigator-{stream}-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::File::create(&p)
-                .map(|f| (Stdio::from(f), p))
-                .map_err(|source| RunnerError::Spawn {
-                    program: program.clone(),
-                    source,
-                })
-        };
-        let (out, out_path) = file("out")?;
-        let (err, err_path) = match file("err") {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = std::fs::remove_file(&out_path);
-                return Err(e);
-            }
-        };
-        c.stdout(out).stderr(err);
-        Some((out_path, err_path))
+    let out_files = match OutFiles::attach(&mut c, &std::env::temp_dir()) {
+        Ok(files) => Some(files),
+        Err(source) => return Err(RunnerError::Spawn { program, source }),
     };
     #[cfg(not(windows))]
-    let out_files: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
+    let out_files: Option<OutFiles> = None;
     let spawned = c.spawn();
     // shortcut: std::process::Command frees its own copy of the env unwiped, upgrade if std ever
     // offers a zeroizing env.
     drop(c);
     crate::vault::wipe_env(&mut cmd.env);
     let mut child = spawned.map_err(|source| RunnerError::Spawn { program, source })?;
-    if let Some(hook) = SPAWN_HOOK.get() {
-        hook(&child);
-    }
+    notify_spawn(&child);
     // The PID is read while the Child is still here, before the supervise thread takes it.
     let pid = child.id();
 
     let cap = cmd.max_output;
-    let out = match child.stdout.take().map(|r| capture(r, cap)) {
+    let out = match child
+        .stdout
+        .take()
+        .map(|r| capture(r, cap, cmd.stdout_chunks))
+    {
         Some(Ok(handle)) => Some(handle),
         Some(Err(e)) => return Err(thread_failed(child, e)),
         None => None,
     };
-    let err = match child.stderr.take().map(|r| capture(r, cap)) {
+    let err = match child.stderr.take().map(|r| capture(r, cap, None)) {
         Some(Ok(handle)) => Some(handle),
         Some(Err(e)) => return Err(thread_failed(child, e)),
         None => None,
     };
+    let mut stdin_open = None;
     if let Some(mut w) = child.stdin.take() {
+        let keep = cmd.keep_stdin.then(|| {
+            let (tx, rx) = mpsc::channel();
+            stdin_open = Some(tx);
+            rx
+        });
         let data = cmd.stdin;
         // A child that exits without reading gives EPIPE; that is not an error here.
         if let Err(e) = thread::Builder::new()
             .name("termigator-stdin".to_owned())
             .spawn(move || {
-                let _ = w.write_all(&data);
+                if w.write_all(&data).is_ok()
+                    && let Some(keep) = keep
+                {
+                    let _ = keep.recv();
+                }
             })
         {
             return Err(thread_failed(child, e));
@@ -265,7 +307,12 @@ pub fn spawn(mut cmd: Command) -> Result<Running, RunnerError> {
     }
     // The receiver is the thread just started, blocked on this send: it cannot fail.
     let _ = child_tx.send(child);
-    Ok(Running { cancel, rx, pid })
+    Ok(Running {
+        cancel,
+        rx,
+        pid,
+        stdin_open,
+    })
 }
 
 /// A child that already started must not outlive a failed thread: kill its group and reap
@@ -281,6 +328,7 @@ type Captured = (Vec<u8>, bool);
 fn capture<R: Read + Send + 'static>(
     mut r: R,
     cap: usize,
+    mut chunks: Option<mpsc::Sender<Vec<u8>>>,
 ) -> std::io::Result<JoinHandle<Captured>> {
     thread::Builder::new()
         .name("termigator-capture".to_owned())
@@ -294,6 +342,11 @@ fn capture<R: Read + Send + 'static>(
                 let room = cap.saturating_sub(data.len());
                 data.extend_from_slice(&buf[..n.min(room)]);
                 truncated |= n > room;
+                if let Some(tx) = &chunks
+                    && tx.send(buf[..n].to_vec()).is_err()
+                {
+                    chunks = None;
+                }
             }
             (data, truncated)
         })
@@ -302,7 +355,7 @@ fn capture<R: Read + Send + 'static>(
 fn supervise(
     mut child: Child,
     out: Option<JoinHandle<Captured>>,
-    out_files: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    out_files: Option<OutFiles>,
     cap: usize,
     err: Option<JoinHandle<Captured>>,
     cancel: &CancelHandle,
@@ -340,12 +393,11 @@ fn supervise(
     let join = |h: Option<JoinHandle<Captured>>| h.and_then(|h| h.join().ok()).unwrap_or_default();
     let read = |path: &std::path::Path| {
         let data = std::fs::read(path).unwrap_or_default();
-        let _ = std::fs::remove_file(path);
         let truncated = data.len() > cap;
         (data.into_iter().take(cap).collect::<Vec<u8>>(), truncated)
     };
     let ((stdout, stdout_truncated), (stderr, stderr_truncated)) = match out_files {
-        Some((out_path, err_path)) => (read(&out_path), read(&err_path)),
+        Some(files) => (read(&files.out), read(&files.err)),
         None => (join(out), join(err)),
     };
     Outcome {
@@ -356,5 +408,24 @@ fn supervise(
         stderr_truncated,
         timed_out,
         cancelled,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_files_go_when_the_program_does_not_start() {
+        let dir = std::env::temp_dir().join(format!("tg-runner-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = std::process::Command::new(dir.join("no-such-program"));
+        {
+            let _files = OutFiles::attach(&mut c, &dir).unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            assert!(c.spawn().is_err());
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

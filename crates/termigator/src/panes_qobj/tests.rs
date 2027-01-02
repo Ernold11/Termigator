@@ -20,6 +20,7 @@ fn rec(title: &str, inner: &str) -> TabRecord {
         title: title.to_owned(),
         conn: None,
         inner: inner.to_owned(),
+        workload: None,
     }
 }
 
@@ -115,6 +116,7 @@ fn snapshot_saved_only_when_enabled_and_restored() {
             title: "web".to_owned(),
             conn: Some(doc::load("{host: h, user: u, password: secret}").expect("yaml")),
             inner: String::new(),
+            workload: None,
         },
     );
     records.insert(c, rec("", "htop"));
@@ -148,6 +150,23 @@ fn snapshot_saved_only_when_enabled_and_restored() {
     assert_eq!(tabs[2]["detached"], true);
     assert_eq!(restored.panes.list_panes().len(), 2);
     assert_eq!(restored.panes.windows().len(), 1);
+}
+
+#[test]
+fn a_restored_entry_takes_its_folders_label() {
+    let config = cfg(
+        "window: {session_restore: true}\ngroup_environments: {Prod: production}\n\
+         connections:\n- {label: a, host: a, group: Prod}\n\
+         - {label: b, host: b, group: Prod, environment: staging}\n\
+         last_session:\n  tabs:\n  - {conn: {label: a, host: a}}\n  - {conn: {label: b, host: b}}\n  \
+         detached:\n  - {conn: {label: a, host: a}}\n",
+    );
+    let restored = restore_session(&config, false).expect("restore on");
+    let tabs = restore_json(&restored.tabs);
+    assert_eq!(tabs[0]["entry"]["environment"], "production");
+    assert_eq!(tabs[1]["entry"]["environment"], "staging");
+    assert_eq!(tabs[2]["detached"], true);
+    assert_eq!(tabs[2]["entry"]["environment"], "production");
 }
 
 fn entry(yaml: &str) -> Value {
@@ -535,6 +554,7 @@ fn restore_variants() -> (J, J) {
             title: "shell".to_owned(),
             source: RestoreSource::Inner("bash --norc".to_owned()),
             detached: false,
+            workload: None,
         },
         RestoreTab {
             tab: 2,
@@ -545,6 +565,7 @@ fn restore_variants() -> (J, J) {
                 matched: Some(0),
             },
             detached: true,
+            workload: Some(entry("{name: web, runtime: docker, id: web}")),
         },
     ];
     let J::Array(list) = restore_json(&tabs) else {
@@ -618,16 +639,20 @@ fn qml_plan_consumers_read_only_produced_fields() {
     // The shapes `plan_json` hands QML.
     let files = object_keys(&plan_json(&Plan::Files, false));
     let stop = object_keys(&plan_json(&stop_plan(), false));
-    let open = object_keys(&with_ssh_user(
+    let mut open = object_keys(&with_ssh_user(
         plan_json(&open_plan(), false),
         Some("u".to_owned()),
     ));
+    open.insert("viewer".to_owned()); // `connection_plan` adds it for hosts opened side by side
     let rdp_json = plan_json(&rdp_plan(), false);
     let rdp = object_keys(&rdp_json);
 
-    // openConnection: four guards dispatch to `Files`, the unlocked and the locked `Stop`, and
+    // openConnection: the guards dispatch to `Files`, the unlocked and the locked `Stop`, and
     // `Rdp`; what runs after the last guard is the `Open` path.
-    let open_connection = function_body(&opener, "function openConnection(entryJson)");
+    let open_connection = function_body(
+        &opener,
+        "function openConnection(entryJson, workload, addTerminal)",
+    );
     for (condition, produced) in [
         ("p.files", &files),
         ("p.locked && area.unlockVault", &stop),
@@ -720,6 +745,7 @@ fn qml_plan_consumers_read_only_produced_fields() {
 
     // The RDP plan is consumed in `RdpHost.openTab`; `plan.rdp` it hands untouched to
     // `RdpSession.connectTo` (rdp_native.h), so no QML field name of the settings is checked here.
+    let rdp = object_keys(&plan_json(&rdp_plan(), false));
     let rdp_host = qml("rdp/RdpHost.qml");
     let open_tab = function_body(&rdp_host, "function openTab(plan, entryJson)");
     check("qml/rdp/RdpHost.qml: openTab()", open_tab, "plan", &rdp);
@@ -820,6 +846,7 @@ fn tab_login_never_takes_the_password_of_another_target() {
 /// One private address behind two jump hosts is two machines, also once the tab's own entry is gone.
 #[test]
 fn tab_login_never_takes_the_password_of_the_same_address_behind_another_jump_host() {
+    let _open = crate::VAULT_STAYS_OPEN.read();
     let key = vault_key("m");
     let via =
         |jump: &str| format!("{{label: router, host: 10.0.0.1, user: u, proxy_jump: {jump}}}");
@@ -857,6 +884,7 @@ fn tab_login_never_takes_the_password_of_the_same_address_behind_another_gateway
 /// "Open terminal here" with a password typed into Files: the entry has none saved.
 #[test]
 fn tab_login_keeps_a_typed_password_when_none_is_saved() {
+    let _open = crate::VAULT_STAYS_OPEN.read();
     let tab = entry("{label: web, host: h, user: u, password: typed}");
     let c = config(vec![entry(WEB)]);
     let l = login(&c, &tab, None).expect("login");
@@ -866,6 +894,7 @@ fn tab_login_keeps_a_typed_password_when_none_is_saved() {
 /// The tab's command still goes through its jump host: the helper must answer the target only.
 #[test]
 fn tab_login_keeps_the_jump_host_of_the_tab() {
+    let _open = crate::VAULT_STAYS_OPEN.read();
     let key = vault_key("m");
     let tab = entry("{label: web, host: h, user: u, proxy_jump: jump}");
     let c = config(vec![sealed(
@@ -961,6 +990,7 @@ fn tab_login_refuses_a_credential_tab_whose_user_is_unknown() {
 /// Same user, rotated password: still logs in with the new password.
 #[test]
 fn tab_login_follows_a_rotated_credential_password() {
+    let _open = crate::VAULT_STAYS_OPEN.read();
     let tab = entry("{label: web, host: h, user: u, credential: c1}");
     let c = with_credential(
         vec![entry("{label: web, host: h, user: u, credential: c1}")],
@@ -1003,6 +1033,7 @@ fn ssh_user_of_the_plan_is_the_credentials_not_the_stale_raw_user() {
 /// with a rotated password), another one is refused before anything is revealed.
 #[test]
 fn tab_login_compares_the_remembered_user_not_the_raw_copy() {
+    let _open = crate::VAULT_STAYS_OPEN.read();
     let tab = entry("{label: web, host: h, user: stale, credential: c1}");
     let same = with_credential(
         vec![tab.clone()],
@@ -1030,4 +1061,31 @@ fn tab_login_says_locked() {
     assert!(login(&c, &tab, None).is_err_and(|s| s.locked));
     // Nothing sealed: nothing to unlock.
     assert!(login(&c, &entry("{label: x, host: x}"), None).is_ok_and(|l| l.env.is_empty()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_login_returns_the_gateway_error_instead_of_an_empty_rdp_command() {
+    let c = cfg("launch: {rdp_client: /bin/sh}");
+    let tab = entry("{protocol: rdp, host: desk.invalid, user: a, ssh_gateway: absent}");
+    assert_eq!(
+        login(&c, &tab, None),
+        Err(Stop {
+            text: "SSH gateway 'absent' is not a saved SSH entry.".to_owned(),
+            locked: false,
+        })
+    );
+}
+
+#[test]
+fn quick_connect_requires_a_choice_between_two_entries_with_the_same_label() {
+    let c = cfg("connections: [{label: web, host: a.invalid}, {label: WEB, host: b.invalid}]");
+    let Quick::Error(text) = quick_plan(&c, "web") else {
+        panic!("ambiguous label resolved to a single host");
+    };
+    assert!(
+        text.starts_with("Several saved entries are named web. Use one of: "),
+        "{text}"
+    );
+    assert!(text.contains("web") && text.contains("WEB"), "{text}");
 }

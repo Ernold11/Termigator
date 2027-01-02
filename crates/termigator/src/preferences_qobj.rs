@@ -27,7 +27,9 @@ use termigator_core::konsole::{XdgDirs, scheme_dirs};
 use termigator_core::proto::rdp;
 use termigator_core::quick_history;
 use termigator_core::terminal_background::{self, BLUR_KEY, MIN_OPACITY, OPACITY_KEY};
+use termigator_core::theme::{self, THEME_KEY};
 use termigator_core::vault_config;
+use termigator_core::window::LOOK_OFFERED_KEY;
 
 use crate::inject::Injected;
 use crate::shell_qobj::AppState;
@@ -72,15 +74,19 @@ pub fn configured_ui_theme(cfg: &Value) -> String {
     }
 }
 
-/// `window.accent_color`: "#rrggbb" (lower case) chosen in Preferences, or "" (default) for the
-/// desktop's accent. Anything else counts as "".
+/// `window.accent_color`: "#rrggbb" (lower case) chosen in Preferences, "desktop" for the desktop's
+/// accent even where the theme has its own, or "" (default) for the theme's, else the desktop's.
+/// Anything else counts as "".
 pub fn configured_accent(cfg: &Value) -> String {
     accent_color(&text_of(section(cfg, "window"), "accent_color"))
 }
 
-/// `text` as "#rrggbb" in lower case, or "" when it is not such a colour.
+/// `text` as "#rrggbb" in lower case or "desktop", or "" when it is neither.
 fn accent_color(text: &str) -> String {
     let chosen = strip_space(text).to_lowercase();
+    if chosen == "desktop" {
+        return chosen;
+    }
     let hex = chosen.strip_prefix('#').unwrap_or_default();
     if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         chosen
@@ -161,6 +167,13 @@ pub mod qobject {
         #[qinvokable]
         fn running_style(self: &PreferencesController) -> QString;
 
+        /// The themes of the Termigator style (`termigator_core::theme::THEMES`) as a JSON array of
+        /// `{id, name, dark, light, windows}` ([`theme_json`](super::theme_json)): the
+        /// `{window, text, terminal, accent}` of its halves (`light` null: always dark; `accent`
+        /// "": the desktop's) and whether its controls have the shape of Windows 11's.
+        #[qinvokable]
+        fn themes(self: &PreferencesController) -> QString;
+
         /// This process's windows have an alpha channel (on Windows only with a see-through
         /// terminal at start: changing that needs a restart there).
         #[qinvokable]
@@ -217,19 +230,16 @@ impl qobject::PreferencesController {
             return;
         };
         let look = self.with_state(|app| {
-            let before = (configured_ui_theme(&app.cfg), configured_accent(&app.cfg));
+            let before = crate::look::choice(&app.cfg);
             apply_values(&mut app.cfg, &draft);
-            let after = (configured_ui_theme(&app.cfg), configured_accent(&app.cfg));
+            let after = crate::look::choice(&app.cfg);
             (after != before).then_some(after)
         });
-        // Light / Dark and the accent take effect at once (palette, Breeze style, icon theme).
+        // The theme, Light / Dark and the accent take effect at once (palette, Breeze style, icon theme).
         // Automatic inside a Plasma session keeps the look this process already has until a
         // restart, an accent chosen here aside.
-        if let Some((theme, accent)) = look {
-            crate::shell_qobj::qobject::apply_fixed_look(
-                &QString::from(theme.as_str()),
-                &QString::from(accent.as_str()),
-            );
+        if let Some(choice) = look {
+            crate::look::apply(&choice);
         }
     }
 
@@ -257,6 +267,11 @@ impl qobject::PreferencesController {
         cxx_qt_lib::QQuickStyle::name()
     }
 
+    fn themes(&self) -> QString {
+        let all: Vec<_> = theme::THEMES.iter().map(theme_json).collect();
+        QString::from(json!(all).to_string().as_str())
+    }
+
     fn alpha_windows(&self) -> bool {
         crate::alpha_windows()
     }
@@ -270,6 +285,27 @@ impl qobject::PreferencesController {
 }
 
 // ---- Pure logic (unit-tested below) ------------------------------------------------------
+
+/// A theme as the Theme combo needs it.
+fn theme_json(t: &theme::Theme) -> serde_json::Value {
+    let hex = |c: theme::Rgb| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+    let half = |c: &theme::Colors| {
+        json!({
+            "window": hex(c.window),
+            "text": hex(c.text),
+            // Dark in the light half too.
+            "terminal": hex(t.dark.field),
+            "accent": c.accent.map(hex).unwrap_or_default(),
+        })
+    };
+    json!({
+        "id": t.id,
+        "name": t.name,
+        "dark": half(&t.dark),
+        "light": t.light.as_ref().map(half),
+        "windows": t.windows,
+    })
+}
 
 /// The text of `v`, empty when it is missing or falsy.
 fn text_of(sec: &Value, name: &str) -> String {
@@ -365,12 +401,9 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         "sidebar_keep_tab",
         json!(flag_of(w, "sidebar_keep_tab", false)),
     );
-    put(
-        "commander_experimental",
-        json!(flag_of(w, "commander_experimental", false)),
-    );
     put("ui_theme", json!(configured_ui_theme(cfg)));
     put("accent_color", json!(configured_accent(cfg)));
+    put(THEME_KEY, json!(theme::configured(cfg).id));
     put(
         "embedded_pyte_history",
         json!(number_of(
@@ -393,7 +426,8 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         "tab_attention_marks",
         json!(flag_of(l, "tab_attention_marks", true)),
     );
-    let background = terminal_background::configured(l, &XdgDirs::from_env());
+    let background =
+        terminal_background::configured(&crate::look::launch(cfg), &XdgDirs::from_env());
     put(OPACITY_KEY, json!(background.opacity));
     put(BLUR_KEY, json!(background.blur));
     put("bell_sound", json!(flag_of(l, "bell_sound", true)));
@@ -452,6 +486,18 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         "probe_timeout",
         json!(number_of(l, "probe_timeout", 5, 1, 60)),
     );
+    use termigator_core::connectivity::availability as status;
+    put(status::ENABLED, json!(flag_of(l, status::ENABLED, false)));
+    put(
+        status::INTERVAL,
+        json!(number_of(
+            l,
+            status::INTERVAL,
+            status::DEFAULT_SECONDS,
+            status::MIN_SECONDS,
+            status::MAX_SECONDS
+        )),
+    );
     put("rdp_client", json!(text_of(l, "rdp_client")));
     put("rdp_resolution", json!(rdp_resolution_of(l)));
     put(USER_SWITCH_KEY, json!(user_switch_of(l)));
@@ -497,9 +543,20 @@ pub fn page_values(cfg: &Value) -> serde_json::Value {
         json!(flag_of(w, "environment_frame", false)),
     );
     put(
+        "active_pane_line",
+        json!(flag_of(w, "active_pane_line", true)),
+    );
+    put("animations", json!(flag_of(w, "animations", true)));
+    put(
         "resource_footer",
         json!(flag_of(w, "resource_footer", true)),
     );
+    let footer_place = if flag_of(w, "resource_footer_per_pane", false) {
+        "panes"
+    } else {
+        "one"
+    };
+    put("resource_footer_place", json!(footer_place));
     let footer_style = if flag_of(w, "resource_footer_quiet", false) {
         "quiet"
     } else {
@@ -581,10 +638,16 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
     let style = stripped("quick_style");
     if !style.is_empty() && style != configured_style(cfg) {
         store(cfg, "window", "quick_style", Value::Str(style));
+        // Who picks a style here has seen ours in the list: no banner about it afterwards.
+        store(cfg, "window", LOOK_OFFERED_KEY, Value::Bool(true));
     }
     let ui_theme = stripped("ui_theme");
     if !ui_theme.is_empty() && ui_theme != configured_ui_theme(cfg) {
         store(cfg, "window", "ui_theme", Value::Str(ui_theme));
+    }
+    let chosen = theme::find(&stripped(THEME_KEY)).id;
+    if chosen != theme::configured(cfg).id {
+        store(cfg, "window", THEME_KEY, Value::Str(chosen.to_owned()));
     }
     let side = stripped("sidebar_side");
     if matches!(side.as_str(), "left" | "right") && side != sidebar_side(cfg) {
@@ -606,6 +669,15 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         );
     }
     // Not in the defaults table: stored only when changed.
+    let per_pane = text("resource_footer_place") == "panes";
+    if per_pane != flag_of(section(cfg, "window"), "resource_footer_per_pane", false) {
+        store(
+            cfg,
+            "window",
+            "resource_footer_per_pane",
+            Value::Bool(per_pane),
+        );
+    }
     let quiet = text("resource_footer_style") == "quiet";
     if quiet != flag_of(section(cfg, "window"), "resource_footer_quiet", false) {
         store(cfg, "window", "resource_footer_quiet", Value::Bool(quiet));
@@ -659,7 +731,6 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         "tray_icon",
         "show_recent",
         "sidebar_keep_tab",
-        "commander_experimental",
         hosttree::REMEMBER_FOLDERS_KEY,
         "host_list_detailed",
         "confirm_close",
@@ -671,6 +742,8 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         "session_restore",
         "environment_frame",
         "environment_badge",
+        "active_pane_line",
+        "animations",
         "resource_footer",
     ] {
         win(name, Value::Bool(flag(name)));
@@ -678,7 +751,8 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
 
     // Like the history limit: stored only once it differs from what is in effect, so the colour
     // scheme's Opacity / Blur keep applying until the user picks something else.
-    let background = terminal_background::configured(section(cfg, "launch"), &XdgDirs::from_env());
+    let background =
+        terminal_background::configured(&crate::look::launch(cfg), &XdgDirs::from_env());
     let opacity = num(OPACITY_KEY, MIN_OPACITY, 100);
     if opacity != background.opacity {
         store(cfg, "launch", OPACITY_KEY, Value::Int(opacity));
@@ -764,6 +838,16 @@ pub fn apply_values(cfg: &mut Value, draft: &serde_json::Value) {
         launch(USER_SWITCH_KEY, Value::Str(switch));
     }
     launch("probe_timeout", Value::Int(num("probe_timeout", 1, 60)));
+    use termigator_core::connectivity::availability as status;
+    launch(status::ENABLED, Value::Bool(flag(status::ENABLED)));
+    launch(
+        status::INTERVAL,
+        Value::Int(num(
+            status::INTERVAL,
+            status::MIN_SECONDS,
+            status::MAX_SECONDS,
+        )),
+    );
 
     if let Some(list) = draft.get("environments") {
         environments::apply(cfg, list);

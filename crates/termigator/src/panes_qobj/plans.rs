@@ -11,7 +11,7 @@ use termigator_core::config::model::{
 };
 use termigator_core::credentials::{reveal_current, reveal_with_credential};
 use termigator_core::hosts::build_conn_command;
-use termigator_core::hosttree::entry_label;
+use termigator_core::hosttree::{entry_label, with_effective_environment};
 use termigator_core::panes::{Panes, RestoreSource, RestoreTab, TabId, TabRecord, restore};
 use termigator_core::proto::gateway;
 use termigator_core::proto::local_shell::{self, LocalShell};
@@ -24,6 +24,7 @@ use termigator_core::proto::ssh::{
     x11_display_warning,
 };
 use termigator_core::quick_connect::{QuickMatch, quick_match};
+use termigator_core::remote::containers::saved_workload;
 use termigator_core::shell::quote;
 use termigator_core::vault::{self, Revealed, Secret, VaultError};
 use termigator_core::window::window_bool;
@@ -92,7 +93,8 @@ pub(super) fn env_map(invokable: &str, json: &str) -> BTreeMap<OsString, OsStrin
     }
 }
 
-/// `{"<tab id>": {"title", "conn", "inner"}}` from QML; malformed entries are skipped.
+/// `{"<tab id>": {"title", "conn", "inner", "workload"}}` from QML; malformed entries, and a
+/// container that could not be opened again, are skipped.
 pub fn parse_records(invokable: &str, json: &str) -> HashMap<TabId, TabRecord> {
     let Some(J::Object(map)) = crate::qml_json::value(invokable, json) else {
         return HashMap::new();
@@ -104,12 +106,17 @@ pub fn parse_records(invokable: &str, json: &str) -> HashMap<TabId, TabRecord> {
                 .get("conn")
                 .filter(|c| c.is_object())
                 .map(Value::from_json);
+            let workload = match v.get("workload").filter(|w| w.is_object()) {
+                Some(w) => Some(saved_workload(&Value::from_json(w))?),
+                None => None,
+            };
             Some((
                 id.parse().ok()?,
                 TabRecord {
                     title: text(v, "title"),
                     conn,
                     inner: text(v, "inner"),
+                    workload,
                 },
             ))
         })
@@ -150,11 +157,14 @@ pub fn restore_session(cfg: &Value, forced: bool) -> Option<termigator_core::pan
     if !(forced || window_bool(cfg, "session_restore", false)) || !matches!(snap, Value::Map(_)) {
         return None;
     }
-    let connections = match cfg.get("connections") {
-        Some(Value::Seq(c)) => c.as_slice(),
-        _ => &[],
-    };
-    Some(restore(snap, connections))
+    let mut restored = restore(snap, cfg);
+    // As opening does: a label set on the folder goes into the entry.
+    for tab in &mut restored.tabs {
+        if let RestoreSource::Connection { entry, .. } = &mut tab.source {
+            *entry = with_effective_environment(cfg, entry);
+        }
+    }
+    Some(restored)
 }
 
 pub(super) fn parse_entry(invokable: &str, json: &QString) -> Option<Value> {
@@ -744,6 +754,9 @@ pub fn restore_json(tabs: &[RestoreTab]) -> J {
                     o["entry"] = entry.to_json();
                     o["matched"] = json!(matched);
                 }
+            }
+            if let Some(workload) = &t.workload {
+                o["workload"] = workload.to_json();
             }
             o
         })

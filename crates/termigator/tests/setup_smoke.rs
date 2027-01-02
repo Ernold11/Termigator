@@ -45,6 +45,7 @@ fn run(check: &str, config: Option<&str>) -> (String, String) {
 fn opens_until_answered_then_only_from_the_menu() {
     let (config, _) = run("quit", None);
     assert!(config.contains("setup_done: false"), "{config}");
+    assert!(config.contains("quick_style: Termigator.Style"), "{config}");
     let (config, session) = run("skip", Some(&config));
     assert!(config.contains("setup_done: true"), "{config}");
     assert!(config.contains("check_updates: false"), "{config}");
@@ -83,8 +84,32 @@ fn finish_with_the_defaults_stores_only_the_answer() {
 
 #[test]
 fn an_older_config_is_offered_the_setup_once() {
+    if common::styled() {
+        return; // about a config that names no style
+    }
     let (config, _) = run("offer", Some("window: {confirm_close: false}\n"));
     assert!(config.contains("setup_done: true"), "{config}");
+    assert!(
+        !config.contains("quick_style"),
+        "the look changed:\n{config}"
+    );
+}
+
+#[test]
+fn the_termigator_look_is_offered_once_and_taken_from_the_next_start() {
+    if common::styled() {
+        return; // about a config that names no style
+    }
+    let old = "window: {setup_done: true, confirm_close: false}\n";
+    let (config, _) = run("look-no", Some(old));
+    assert!(config.contains("look_offered: true"), "{config}");
+    assert!(
+        !config.contains("quick_style"),
+        "the look changed:\n{config}"
+    );
+    let (config, _) = run("look-yes", Some(old));
+    assert!(config.contains("look_offered: true"), "{config}");
+    assert!(config.contains("quick_style: Termigator.Style"), "{config}");
 }
 
 #[test]

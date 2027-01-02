@@ -165,13 +165,4 @@ PrefPage {
     PrefHint {
         text: qsTr("Idle: no key press or mouse move in Termigator. Running transfers are waited for. Without a master password there is nothing to lock.")
     }
-    Kirigami.Separator {
-        Kirigami.FormData.isSection: true
-        Kirigami.FormData.label: qsTr("Experimental")
-    }
-    PrefCheck {
-        key: "commander_experimental"
-        text: qsTr("Commander tabs (two file columns)")
-        tip: qsTr("Experimental and not finished. While off, New Commander Tab asks before turning it on; on, the host menu also has Open in Commander.")
-    }
 }

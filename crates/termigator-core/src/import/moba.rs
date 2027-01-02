@@ -7,10 +7,7 @@
 //!   and a count of the skipped session types (the GUI path). The session type decides, not
 //!   the icon; `SubRep` becomes the group; entries without a user get `LastUsername`, else
 //!   the local user (both injectable: functions take `local_user`, see [`local_user`]).
-//! - [`merge_moba_connections`]: appends rows whose [`connection_key`] is new.
-//!
-//! Known defect kept 1:1: the key is `(host, user, port)` without the protocol, so a
-//! second RDP/VNC/Telnet entry for the same host and user is dropped.
+//! - [`merge_moba_connections`]: appends rows with a new protocol, endpoint and route combination.
 //!
 //! By design: malformed UTF-16 is an error; `\d` in the
 //! bookmark head is ASCII only; ports and session types beyond 64 bits are not supported.
@@ -19,7 +16,13 @@
 use std::collections::HashSet;
 
 use crate::config::doc::Value;
-use crate::config::model::{strip_space, truthy, value_int, value_str};
+use crate::config::model::{
+    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_TELNET, PROTOCOL_VNC, connection_protocol, proxy_jump,
+    strip_space, truthy, value_int, value_str,
+};
+use crate::proto::rdp::RDP_DEFAULT_PORT;
+use crate::proto::telnet::TELNET_DEFAULT_PORT;
+use crate::proto::vnc::VNC_DEFAULT_PORT;
 
 pub const MOBA_SSH: u64 = 0;
 pub const MOBA_TELNET: u64 = 1;
@@ -612,6 +615,58 @@ pub fn connection_key(c: &Value) -> (String, String, i64) {
     )
 }
 
+/// How the entry gets to its host: jump host, SSH gateway, RD Gateway, `ProxyCommand`. The same
+/// address behind another one is another machine.
+fn route(c: &Value) -> [String; 4] {
+    let command = match c.get("extra_ssh_args") {
+        Some(Value::Seq(args)) => args
+            .iter()
+            .map(value_str)
+            .find(|a| a.to_lowercase().starts_with("proxycommand="))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    [
+        proxy_jump(c).to_lowercase(),
+        strip_space(&field_text(c, "ssh_gateway")).to_owned(),
+        strip_space(&field_text(c, "gateway")).to_lowercase(),
+        command,
+    ]
+    .map(|hop| {
+        if hop == "none" {
+            String::new() // `ProxyJump none`: direct
+        } else {
+            hop
+        }
+    })
+}
+
+fn merge_key(c: &Value) -> (&'static str, String, String, i64, [String; 4]) {
+    let protocol = connection_protocol(c);
+    if protocol == PROTOCOL_SERIAL {
+        let device = strip_space(&field_text(c, "device")).to_owned();
+        return (protocol, device, String::new(), 0, Default::default());
+    }
+    let default_port = match protocol {
+        PROTOCOL_RDP => RDP_DEFAULT_PORT,
+        PROTOCOL_VNC => VNC_DEFAULT_PORT,
+        PROTOCOL_TELNET => TELNET_DEFAULT_PORT,
+        _ => 22,
+    };
+    let port = c
+        .get("port")
+        .map(value_str)
+        .and_then(|port| value_int(&Value::Str(port)))
+        .unwrap_or(default_port);
+    (
+        protocol,
+        strip_space(&field_text(c, "host")).to_lowercase(),
+        strip_space(&field_text(c, "user")).to_lowercase(),
+        port,
+        route(c),
+    )
+}
+
 /// `merge_moba_connections`: *parsed* rows appended to the mappings of *existing*, skipping
 /// duplicate keys; new rows get `terminal` if they have none. Returns `(merged, added)`.
 pub fn merge_moba_connections(
@@ -624,10 +679,10 @@ pub fn merge_moba_connections(
         .filter(|x| matches!(x, Value::Map(_)))
         .cloned()
         .collect();
-    let mut seen: HashSet<_> = merged.iter().map(connection_key).collect();
+    let mut seen: HashSet<_> = merged.iter().map(merge_key).collect();
     let mut added = 0;
     for r in parsed {
-        let key = connection_key(r);
+        let key = merge_key(r);
         if !seen.insert(key) {
             continue;
         }

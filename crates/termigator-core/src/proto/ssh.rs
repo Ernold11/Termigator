@@ -18,6 +18,7 @@
 //! - `str()` of a nested list/mapping inside a value is `<container>`, not a full repr.
 //! - [`quote_repr`] knows the common non-printable characters, not the whole Unicode database.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use regex::Regex;
@@ -382,32 +383,48 @@ pub fn normalize_proxy_jump_hops(conn: &Value) -> Result<Vec<String>, String> {
     } else {
         primary
     };
-    let clean = |s: &str| {
-        let t = strip_space(s);
-        (!t.is_empty()).then(|| t.to_owned())
-    };
+    raw.map_or_else(|| Ok(Vec::new()), parse_proxy_jump_hops)
+}
+
+fn parse_proxy_jump_hops(raw: &Value) -> Result<Vec<String>, String> {
     let hops: Vec<String> = match raw {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Seq(items)) => items.iter().filter_map(|x| clean(&value_str(x))).collect(),
-        Some(v) => value_str(v).split(',').filter_map(clean).collect(),
+        Value::Null => return Ok(Vec::new()),
+        Value::Seq(items) => items
+            .iter()
+            .map(|x| strip_space(&value_str(x)).to_owned())
+            .filter(|hop| !hop.is_empty())
+            .collect(),
+        v => proxy_jump_parts(&value_str(v)).map(str::to_owned).collect(),
     };
-    for h in &hops {
-        if let Some(err) = ssh_arg_injection_guard(h) {
-            return Err(format!("proxy_jump / jumphost {}: {err}", quote_repr(h)));
-        }
-        // A hop is `[user@]host[:port]` and never holds whitespace; with it,
-        // `x -oProxyCommand=…` can turn into an ssh option once mosh's `--ssh=` command (or
-        // the jump command ssh builds from `-J`) is split into words again.
-        if h.chars()
-            .any(|c| c.is_whitespace() || (c as u32) < 32 || c as u32 == 127)
-        {
-            return Err(format!(
-                "proxy_jump / jumphost {}: must not contain spaces or control characters",
-                quote_repr(h)
-            ));
-        }
+    for hop in &hops {
+        validate_jump_hop(hop)?;
     }
     Ok(hops)
+}
+
+pub(crate) fn proxy_jump_parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',')
+        .map(strip_space)
+        .filter(|hop| !hop.is_empty())
+}
+
+pub(crate) fn validate_jump_hop(hop: &str) -> Result<(), String> {
+    if let Some(err) = ssh_arg_injection_guard(hop) {
+        return Err(format!("proxy_jump / jumphost {}: {err}", quote_repr(hop)));
+    }
+    // A hop is `[user@]host[:port]` and never holds whitespace; with it,
+    // `x -oProxyCommand=…` can turn into an ssh option once mosh's `--ssh=` command (or
+    // the jump command ssh builds from `-J`) is split into words again.
+    if hop
+        .chars()
+        .any(|c| c.is_whitespace() || (c as u32) < 32 || c as u32 == 127)
+    {
+        return Err(format!(
+            "proxy_jump / jumphost {}: must not contain spaces or control characters",
+            quote_repr(hop)
+        ));
+    }
+    Ok(())
 }
 
 /// Guard 3: `^[A-Za-z][A-Za-z0-9_.@-]{0,63}$`.
@@ -418,12 +435,44 @@ fn valid_locale(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
 }
 
+pub(crate) fn forward_spec_error(spec: &str) -> Option<String> {
+    ssh_arg_injection_guard(spec).map(|err| format!("{}: {err}", quote_repr(spec)))
+}
+
+pub(crate) enum DynamicForwardError {
+    Port,
+    Spec(String),
+}
+
+pub(crate) fn dynamic_forward_bind(
+    text: &str,
+) -> Result<Option<Cow<'_, str>>, DynamicForwardError> {
+    let text = strip_space(text);
+    if text.is_empty()
+        || ["none", "false", "no", "off"]
+            .iter()
+            .any(|word| text.eq_ignore_ascii_case(word))
+    {
+        return Ok(None);
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return match text.parse::<u64>() {
+            Ok(port @ 1..=65535) => Ok(Some(format!("127.0.0.1:{port}").into())),
+            _ => Err(DynamicForwardError::Port),
+        };
+    }
+    if let Some(err) = forward_spec_error(text) {
+        return Err(DynamicForwardError::Spec(err));
+    }
+    Ok(Some(text.into()))
+}
+
 fn append_devops_flags(conn: &Value, cmd: &mut Vec<String>, env: &Env) -> Result<(), String> {
     cmd.extend(jump_flags(conn, env.home.as_deref())?);
     for (key, flag) in [("local_forwards", "-L"), ("remote_forwards", "-R")] {
         for spec in forward_specs_from_yaml(conn.get(key)) {
-            if let Some(e) = ssh_arg_injection_guard(&spec) {
-                return Err(format!("{key} {}: {e}", quote_repr(&spec)));
+            if let Some(err) = forward_spec_error(&spec) {
+                return Err(format!("{key} {err}"));
             }
             cmd.extend([flag.to_owned(), spec]);
         }
@@ -432,20 +481,13 @@ fn append_devops_flags(conn: &Value, cmd: &mut Vec<String>, env: &Env) -> Result
     if let Some(df) = conn.get("dynamic_forward")
         && !matches!(df, Value::Null | Value::Bool(_))
     {
-        let ds = strip_space(&value_str(df)).to_owned();
-        if !ds.is_empty() && !["none", "false", "no", "off"].contains(&ds.to_lowercase().as_str()) {
-            let bind = if ds.bytes().all(|b| b.is_ascii_digit()) {
-                match ds.parse::<u64>() {
-                    Ok(p @ 1..=65535) => format!("127.0.0.1:{p}"),
-                    _ => return Err("dynamic_forward: port must be 1–65535.".to_owned()),
-                }
-            } else {
-                if let Some(e) = ssh_arg_injection_guard(&ds) {
-                    return Err(format!("dynamic_forward {}: {e}", quote_repr(&ds)));
-                }
-                ds
-            };
-            cmd.extend(["-D".to_owned(), bind]);
+        match dynamic_forward_bind(&value_str(df)) {
+            Ok(Some(bind)) => cmd.extend(["-D".to_owned(), bind.into_owned()]),
+            Ok(None) => {}
+            Err(DynamicForwardError::Port) => {
+                return Err("dynamic_forward: port must be 1–65535.".to_owned());
+            }
+            Err(DynamicForwardError::Spec(err)) => return Err(format!("dynamic_forward {err}")),
         }
     }
 
@@ -653,6 +695,14 @@ pub fn remove_private_key_copies() {
 
 /// `bytes` into `path` (owner only), skipped when it already holds them.
 fn write_private_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_copy(path, bytes, crate::platform::set_private_file)
+}
+
+fn write_copy(
+    path: &Path,
+    bytes: &[u8],
+    restrict: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
@@ -664,8 +714,31 @@ fn write_private_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .truncate(true),
     )
     .open(path)?;
-    f.write_all(bytes)?;
-    crate::platform::set_private_file(path)
+    let done = f.write_all(bytes);
+    drop(f);
+    done.and_then(|()| restrict(path)).inspect_err(|_| {
+        // Left behind, it would pass for a finished copy the next time.
+        let _ = std::fs::remove_file(path);
+    })
+}
+
+#[cfg(test)]
+mod key_copy_tests {
+    /// On Windows `icacls` can run into its time limit; the copy must not pass for a good one later.
+    #[test]
+    fn a_copy_that_could_not_be_made_private_is_not_used_next_time() {
+        let dir = tempfile::tempdir().expect("dir");
+        let copy = dir.path().join("key");
+        let slow = |_: &std::path::Path| Err(std::io::Error::other("timed out"));
+        assert!(super::write_copy(&copy, b"key", slow).is_err());
+        let restricted = std::cell::Cell::new(false);
+        super::write_copy(&copy, b"key", |_| {
+            restricted.set(true);
+            Ok(())
+        })
+        .expect("second try");
+        assert!(restricted.get(), "the unprotected copy was reused");
+    }
 }
 
 /// `-i <key> -o IdentitiesOnly=yes` for a validated `identity_file` (empty when unset).
@@ -1268,17 +1341,16 @@ mod key_copy_windows_tests {
         let flags = identity_flags(&c, None).expect("flags");
         let copy = PathBuf::from(&flags[1]);
         assert_ne!(copy, key);
+        // Exit status only: Win32-OpenSSH may not exit while its output is a pipe.
         let check = Command::new("ssh-keygen")
             .args(["-y", "-P", "", "-f"])
             .arg(&copy)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
             .expect("ssh-keygen -y");
-        assert!(
-            check.status.success(),
-            "OpenSSH still refuses the copy: {}",
-            String::from_utf8_lossy(&check.stderr)
-        );
+        assert!(check.success(), "OpenSSH still refuses the copy: {check}");
         assert!(identity_warning(&c, None).is_some_and(|w| w.contains("private copy")));
         if std::env::var_os("TG_KEY_E2E").is_some() {
             // Exit status only: Win32-OpenSSH may not exit while its output is a pipe.

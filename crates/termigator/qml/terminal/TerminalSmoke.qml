@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Window
 import Termigator.Terminal.Probe
 
@@ -21,7 +22,14 @@ Item {
     property real w0: 0
     property var lastNew: null
     property var held: ({})
-    readonly property string stem: shell.controller.smokeTestShot.replace(/shot\.png$/, "")
+    readonly property bool windows: Qt.platform.os === "windows"
+    readonly property string stem: shell.controller.smokeTestShot.replace(/\\/g, "/").replace(/shot\.png$/, "")
+    readonly property string bash: Qt.application.arguments.find(a => a.startsWith("--smoke-bash="))?.slice("--smoke-bash=".length) ?? ""
+
+    // Windows starts inner as argv, not as shell source.
+    function script(line) {
+        return windows ? bash + " '" + line.replace(/'/g, "'\"'\"'") + "'" : line;
+    }
 
     function fail(reason) {
         failed = true;
@@ -59,6 +67,17 @@ Item {
 
     function key(k, modifiers, text) {
         Probe.key(shell, k, modifiers || Qt.NoModifier, text || "");
+    }
+
+    function control(item, icon, text) {
+        if (item.visible && "clicked" in item && (icon ? "icon" in item && item.icon.name === icon : item.text === text))
+            return item;
+        for (const child of item.children) {
+            const found = control(child, icon, text);
+            if (found)
+                return found;
+        }
+        return null;
     }
 
     // Letters and digits only: their Qt key is the upper-case ASCII code.
@@ -118,10 +137,76 @@ Item {
         shell.shellActions.actions[id].trigger();
     }
 
+    function saveAs(name) {
+        const picker = held.savePicker;
+        if (!picker.visible)
+            return false;
+        picker.selectedFile = (windows ? "file:///" : "file://") + encodeURI(stem + name);
+        picker.accepted();
+        picker.close();
+        // Offscreen, the picker's own window does not hand the keyboard back, as a window
+        // manager would.
+        shell.requestActivate();
+        return true;
+    }
+
+    function tabMenuItem(tab, text) {
+        const pane = area.viewOf(tab);
+        // The pane has a button for every tab: the one of this tab.
+        const walk = item => item.objectName === "tabButton" && item.tab === tab ? item : Array.from(item.children).concat(item.item ? [item.item] : []).reduce((found, c) => found || walk(c), null);
+        const button = walk(pane);
+        const point = button.mapToItem(null, button.width / 3, button.height / 2);
+        Probe.click(button.Window.window, point.x, point.y, Qt.RightButton, 1, Qt.NoModifier);
+        expect(pane.menu.visible, "the tab context menu did not open");
+        for (let i = 0; i < pane.menu.count; ++i) {
+            const item = pane.menu.itemAt(i);
+            if (item.text === text) {
+                item.click();
+                pane.menu.close(); // click() does not: an open menu keeps the keyboard
+                return;
+            }
+        }
+        fail("missing tab menu item " + text);
+    }
+
+    function startBroadcast() {
+        action("session.broadcast");
+        held.broadcastInput = Array.from(host.data).find(o => o.title === "Broadcast to remote sessions");
+        held.broadcastConfirm = Array.from(host.data).find(o => o.title === "Broadcast");
+        expect(held.broadcastInput.visible, "Broadcast did not open the input dialog");
+    }
+
+    function submitBroadcast(text) {
+        const input = held.broadcastInput;
+        const field = find("broadcastField", input.contentItem);
+        if (!input.opened || !field.activeFocus)
+            return false;
+        expect(field.text === "", "Broadcast reused the previous text");
+        field.text = text;
+        key(Qt.Key_Return, Qt.NoModifier, "\r");
+        const confirm = held.broadcastConfirm;
+        expect(confirm.visible && confirm.text.includes(text) && !confirm.targets.includes(held.mx2),
+            "Broadcast did not confirm the requested text and eligible tabs");
+        return true;
+    }
+
+    function stopMultiexec(window, banner, terminal) {
+        const stop = find("multiExecStop", banner);
+        const label = find("multiExecLabel", banner);
+        expect(stop.visible && stop.x + stop.width <= stop.parent.width && stop.width >= stop.implicitWidth, "Stop is clipped");
+        expect(label.elide === Text.ElideRight && label.text.endsWith(shell.multiexecNames), "label lost targets");
+        expect(banner.Accessible.name.includes(shell.multiexecNames) && banner.Accessible.name.includes("new sessions stay out"), "incomplete accessible warning");
+        expect(stop.Accessible.name === "Stop MultiExec" && terminal.activeFocus, "Stop name or initial focus");
+        const p = stop.mapToItem(null, stop.width / 2, stop.height / 2);
+        Probe.click(window, p.x, p.y, Qt.LeftButton, 1, Qt.NoModifier);
+        expect(!host.multiexecOn && shell.multiexecTargets === -1 && !banner.visible, "MultiExec not off");
+        expect(terminal.activeFocus, "Stop took focus from the terminal");
+    }
+
     function open(title, inner, conn, extra) {
         return area.addTab(Object.assign({
             "title": title,
-            "inner": inner,
+            "inner": script(inner),
             "conn": conn || null
         }, extra || {}));
     }
@@ -130,10 +215,14 @@ Item {
         {
             "name": "area",
             "fn": () => {
+                shell.controller.setWindowBool("resource_footer_per_pane", true);
+                shell.controller.persist();
                 area = findArea(shell.contentItem);
                 if (!expect(area !== null, "no PanesArea"))
                     return;
                 host = area.terminalHost;
+                held.savePicker = Array.from(host.data).find(o => o instanceof FileDialog);
+                held.savePicker.options |= FileDialog.DontUseNativeDialog;
                 expect(shell.liveSessions === 0, "live " + shell.liveSessions);
                 shell.requestActivate();
             }
@@ -142,7 +231,7 @@ Item {
         {
             "name": "open",
             "fn": () => {
-                shell.openInner("printf 'READY_%s\\n' ONE; exec cat", "one", "embedded", "");
+                shell.openInner(script("printf 'READY_%s\\n' ONE; echo FINDTAG; exec cat"), "one", "embedded", "");
                 held.one = area.activeTab;
             }
         },
@@ -168,7 +257,7 @@ Item {
                 expect(left && right && Math.abs(left.color.a - 0.7) < 0.01 && left.x + left.width <= termX + 0.5 && right.x >= termX + v.term.width - 0.5, "padding under the terminal " + JSON.stringify([left.x, left.width, termX, v.term.width, right.x]));
                 // The resource footer is the terminal's last row: its background, readable on it.
                 const foot = find("terminalResourceFooter", v);
-                expect(foot && Qt.colorEqual(foot.color, left.color) && Math.abs(foot.ink.hslLightness - v.term.fillColor.hslLightness) > 0.4, "footer " + (foot ? foot.color + " " + foot.ink + " on " + v.term.fillColor : "missing"));
+                expect(foot && foot.visible && Qt.colorEqual(foot.color, left.color) && Math.abs(foot.ink.hslLightness - v.term.fillColor.hslLightness) > 0.4, "footer " + (foot ? foot.color + " " + foot.ink + " on " + v.term.fillColor : "missing"));
                 v.term.backgroundOpacity = t.session.look.opacity;
                 expect(t.iconName === "" && t.toolTip === "", "icon / tip " + t.iconName);
                 v.term.forceActiveFocus();
@@ -245,7 +334,33 @@ Item {
             "fn": () => {
                 if (view(held.one).term.selectedText() !== "READY_ONE")
                     return false;
-                view(held.one).findBar.close();
+                const v = view(held.one);
+                v.findBar.field.text = "ready_one";
+            }
+        },
+        {
+            "name": "find options and match navigation",
+            "fn": () => {
+                const v = view(held.one);
+                const bar = v.findBar;
+                if (v.term.selectedText() !== "READY_ONE" || !has(held.one, "FINDTAG"))
+                    return false;
+                control(bar, "", "Match case").click();
+                expect(bar.notFound, "case-sensitive search matched the wrong case");
+                bar.field.text = "(READY_ONE|FINDTAG)";
+                expect(bar.notFound, "literal search treated parentheses as a pattern");
+                control(bar, "", "Regular expression").click();
+                const first = v.term.selectedText();
+                expect(!bar.notFound && ["READY_ONE", "FINDTAG"].includes(first), "regex did not select a marker");
+                const other = first === "READY_ONE" ? "FINDTAG" : "READY_ONE";
+                control(bar, "go-down-search", "").click();
+                expect(v.term.selectedText() === other, "Next did not select the other marker");
+                control(bar, "go-up-search", "").click();
+                expect(v.term.selectedText() === first, "Previous did not return to the first marker");
+                bar.field.forceActiveFocus();
+                key(Qt.Key_Return, Qt.NoModifier, "\r");
+                expect(v.term.selectedText() === other, "Enter did not select the next marker");
+                control(bar, "window-close", "").click();
             }
         },
         {
@@ -364,12 +479,14 @@ Item {
         // The Files panel follows a local shell: its folder is read from the process.
         {
             "name": "local cwd",
+            "skipOnWindows": "Windows cannot read the working directory of a child process via /proc.",
             "fn": () => {
                 held.lcwd = open("lcwd", "cd /tmp && exec cat");
             }
         },
         {
             "name": "local cwd read",
+            "skipOnWindows": "Windows gets a local shell's working directory from OSC 7 instead.",
             "fn": () => {
                 // The login shell starts in $HOME; the typed "cd /tmp" reaches it a moment later.
                 // Wait for the change instead of failing on the starting directory.
@@ -402,6 +519,42 @@ Item {
                 expect(held.dist.conn.distro === "ubuntu", "distro " + held.dist.conn.distro);
             }
         },
+        // What a command prints is not the host's system (`docker ps` listing an ubuntu image).
+        {
+            "name": "distro of a command",
+            "fn": () => {
+                held.cmdDist = open("cmddist", "echo READY; read x; echo 'api ubuntu:24.04 Up'; read x; echo SECOND; exec cat", {
+                    "label": "cmddist",
+                    "host": "ch"
+                }, {
+                    "detectDistro": true
+                });
+            }
+        },
+        {
+            "name": "distro of a command: typed",
+            "fn": () => {
+                if (!has(held.cmdDist, "READY"))
+                    return false;
+                held.cmdDist.session.ext.sendText("docker ps\n");
+            }
+        },
+        {
+            "name": "distro of a command: printed",
+            "fn": () => {
+                if (!has(held.cmdDist, "ubuntu:24.04"))
+                    return false;
+                held.cmdDist.session.ext.sendText("\n");
+            }
+        },
+        {
+            "name": "distro of a command: ignored",
+            "fn": () => {
+                if (!has(held.cmdDist, "SECOND"))
+                    return false;
+                expect(held.cmdDist.conn.distro === undefined, "distro from a command: " + held.cmdDist.conn.distro);
+            }
+        },
         // Startup commands: typed once the output has been quiet, never into a prompt.
         {
             "name": "startup",
@@ -422,11 +575,24 @@ Item {
             "name": "log",
             "fn": () => {
                 held.lg = open("lg", "exec cat");
-                if (!held.lg.session)
-                    return false;
-                const err = held.lg.session.core.startLog(stem + "u4.log");
-                expect(err === "", "log: " + err);
             }
+        },
+        {
+            "name": "terminal log menu",
+            "fn": () => {
+                const v = view(held.lg);
+                if (!v?.term)
+                    return false;
+                v.showMenu(10, 10);
+                const item = v.menu.itemAt(v.menu.count - 1);
+                expect(item.text === "Log output to file…", "no log command in the terminal menu");
+                item.click();
+                v.menu.close();
+            }
+        },
+        {
+            "name": "select log file",
+            "fn": () => saveAs("u4.log")
         },
         {
             "name": "logging",
@@ -441,9 +607,12 @@ Item {
             "fn": () => {
                 if (!has(held.lg, "LOGGED_TEXT"))
                     return false;
-                const err = held.lg.session.startRecording(stem + "u4.cast", "lg");
-                expect(err === "", "recording: " + err);
+                tabMenuItem(held.lg, "Record (asciinema)…");
             }
+        },
+        {
+            "name": "select recording file",
+            "fn": () => saveAs("u4.cast")
         },
         {
             "name": "recording",
@@ -458,15 +627,17 @@ Item {
             "fn": () => {
                 if (!has(held.lg, "REC_TEXT"))
                     return false;
-                held.lg.session.stopRecording();
-                held.lg.session.core.stopLog();
+                focusTab(held.lg);
+                action("session.record");
+                tabMenuItem(held.lg, "Stop session log");
+                held.lg.session.ext.sendText("AFTER_SINKS_STOPPED\n");
             }
         },
         {
             "name": "stopped",
             "fn": () => {
                 const t = held.lg;
-                if (t.logActive)
+                if (t.logActive || !has(t, "AFTER_SINKS_STOPPED"))
                     return false;
                 expect(!t.recordingActive && t.iconName === "" && t.textColor.a === 0, "markers not cleared");
                 console.info("U4_LOG " + stem + "u4.log");
@@ -744,19 +915,53 @@ Item {
         },
         {
             "name": "excluded",
+            "timeoutDetail": () => "focus " + shell.activeFocusItem + " (mx1 " + view(held.mx1).term.activeFocus + "), window active " + shell.active + ", mx1 " + JSON.stringify(held.mx1.session.ext.history.slice(-200)) + ", mx2 " + JSON.stringify(held.mx2.session.ext.history.slice(-200)) + ", mx3 " + JSON.stringify(held.mx3.session?.ext.history.slice(-200)),
             "fn": () => {
-                if (!has(held.mx1, "afterexcl"))
+                if (!has(held.mx1, "afterexcl")) {
+                    // Git for Windows can drop one key after its console was resized: type again.
+                    if (windows && waited > 0 && waited % 2000 === 0)
+                        type("afterexcl");
                     return false;
+                }
                 expect(!has(held.mx2, "afterexcl"), "an excluded session got the keys");
-                action("session.multiexec");
-                expect(!host.multiexecOn && shell.multiexecTargets === -1, "MultiExec not off");
-                host.broadcastSend(host.broadcastTargets(), "bcastline");
+                stopMultiexec(shell, find("multiExecBanner", shell.contentItem), view(held.mx1).term);
+                startBroadcast();
+            }
+        },
+        {
+            "name": "cancel broadcast",
+            "fn": () => {
+                if (!submitBroadcast("cancelledbcast"))
+                    return false;
+                held.broadcastConfirm.current.click(MessageDialog.Cancel);
+            }
+        },
+        {
+            "name": "reopen broadcast after cancellation",
+            "fn": () => {
+                if (held.broadcastInput.visible || held.broadcastConfirm.visible || !shell.active) {
+                    shell.requestActivate();
+                    return false;
+                }
+                startBroadcast();
+            }
+        },
+        {
+            "name": "confirm broadcast",
+            "fn": () => {
+                if (!submitBroadcast("bcastline"))
+                    return false;
+                held.broadcastConfirm.current.click(MessageDialog.Yes);
             }
         },
         // A window Shortcut still fires with the terminal focused.
         {
             "name": "shortcut beats the terminal",
             "fn": () => {
+                if (held.broadcastInput.visible || held.broadcastConfirm.visible || !shell.active) {
+                    shell.requestActivate();
+                    return false;
+                }
                 focusTab(held.mx1);
                 key(Qt.Key_M, Qt.ControlModifier | Qt.AltModifier, "\r");
                 return host.multiexecOn;
@@ -776,6 +981,32 @@ Item {
                 if (!has(held.mx1, "bcastline") || !has(held.su, "bcastline"))
                     return false;
                 expect(!has(held.mx2, "bcastline"), "an excluded session got the broadcast");
+                expect(!has(held.mx1, "cancelledbcast") && !has(held.su, "cancelledbcast"), "Cancel sent the broadcast");
+            }
+        },
+        {
+            "name": "detach with MultiExec on",
+            "fn": () => {
+                host.setMultiexec(true);
+                area.detachTab(held.mx1);
+                const w = area.windows[area.tabLoc[held.mx1.tabId].window];
+                expect(w !== undefined, "no detached window");
+                w.width = w.minimumWidth;
+                w.height = w.minimumHeight;
+                w.requestActivate();
+            }
+        },
+        {
+            "name": "stop MultiExec from the detached banner",
+            "fn": () => {
+                const w = area.windows[area.tabLoc[held.mx1.tabId].window];
+                const v = view(held.mx1);
+                if (!v || !v.term || w.header.width !== 280)
+                    return false;
+                v.term.forceActiveFocus();
+                stopMultiexec(w, w.header, v.term);
+                area.attachTab(held.mx1);
+                shell.requestActivate();
             }
         },
         // The scroll indicator is a slider (patch 0018) and still auto-hides; the wheel and
@@ -793,7 +1024,7 @@ Item {
             "fn": () => {
                 const v = view(held.scroll);
                 const thumb = v ? find("termScrollThumb", v) : null;
-                if (!v || !v.term || !thumb || v.term.lines <= 0) // not laid out yet
+                if (!v || !v.term || !thumb || !thumb.visible || v.term.lines <= 0) // not laid out yet
                     return false;
                 expect(thumb.visible && thumb.size > 0.99, "no full-length bar without scrollback: " + thumb.visible + " " + thumb.size);
                 held.scrollWidth = v.term.width;
@@ -1226,7 +1457,8 @@ Item {
         {
             "name": "clip open",
             "fn": () => {
-                held.clip = open("clip", "printf 'COPY%s\\n' WORD; printf '\\033]8;;https://example.test/ok\\033\\\\OKLINK\\033]8;; \\033\\\\ \\033]8;;javascript:alert(1)\\033\\\\BADLINK\\033]8;;\\033\\\\\\n'; exec cat");
+                // Octal backslashes preserve the OSC string terminators through Git Bash argv parsing.
+                held.clip = open("clip", "printf 'COPY%s\\n' WORD; printf '\\033]8;;https://example.test/ok\\033\\134OKLINK\\033]8;; \\033\\134 \\033]8;;javascript:alert(1)\\033\\134BADLINK\\033]8;;\\033\\134\\n'; exec cat");
             }
         },
         {
@@ -1393,7 +1625,9 @@ Item {
         {
             "name": "bracketed",
             "fn": () => {
-                held.bp = open("bp", "printf '\\033[?2004hBP_READY\\n'; exec cat");
+                // Read the input bytes visibly rather than depending on Windows console echo.
+                const enable = "printf '\\033[?2004hBP_READY\\n'; exec cat";
+                held.bp = open("bp", windows ? "stty -icanon -echo; " + enable + " -v" : enable);
             }
         },
         {
@@ -1413,7 +1647,8 @@ Item {
                 const t = held.bp, v = view(t);
                 if (!has(t, "BRACKETED"))
                     return false;
-                expect(has(t, "[200~BRACKETED") && has(t, "BRACKETED^[[201~"), "markers missing: " + t.session.ext.history.slice(-80));
+                expect(has(t, "[200~BRACKETED") && has(t, "BRACKETED^[[201~"),
+                    "markers missing (DECSET 2004 received: " + t.session.ext.bracketedPaste() + "): " + t.session.ext.history.slice(-80));
                 v.term.bracketedPasteDisabled = true;
                 host.copyText("PLAINPASTE");
                 action("edit.paste");
@@ -1621,6 +1856,7 @@ Item {
         },
         {
             "name": "flood restart",
+            "timeoutDetail": () => JSON.stringify(held.flood.session?.ext.history.slice(-240)),
             "fn": () => {
                 const t = held.flood;
                 const pids = floodPids(t);
@@ -1652,6 +1888,18 @@ Item {
                     "the restarted tab shows output of the old epoch (pid " + held.floodPid + ")");
                 expect(area.tabList.indexOf(t) >= 0 && area.tabList.indexOf(held.floodOld) < 0, "tab slots");
                 area.closeTab(t);
+            }
+        },
+        {
+            "name": "close with a full feed",
+            "fn": () => {
+                if (Qt.platform.os !== "linux")
+                    return;
+                const t = held.closeFull ?? (held.closeFull = open("close-full", "exec yes"));
+                if (!t.session?.core.isRunning())
+                    return false;
+                expect(Probe.closeWhileFeedFull(t.session.ext.sessionId, () => area.closeTab(t, false, true)),
+                    "closing the tab did not release a reader waiting on its full feed pool");
             }
         },
         // Detaching a tab in the middle of a flood: the session (its pty and scrollback) moves to
@@ -1713,9 +1961,205 @@ Item {
                 expect(Object.keys(area.windows).length === 0, "an extra detached window");
             }
         },
+        {
+            "name": "an empty log",
+            "fn": () => {
+                area.openWorkload(JSON.stringify({host: "logs-test.invalid", user: "test", terminal: "embedded"}),
+                    {runtime: "docker", name: "silent", id: "0123456789ae", logs: true});
+                held.silent = area.logWindows[0];
+                expect(held.silent.tab.connecting, "a new log is not connecting");
+            }
+        },
+        {
+            "name": "an empty log is connected too",
+            "timeout": 10000,
+            "fn": () => {
+                if (held.silent.tab.connecting)
+                    return false;
+                const t = held.silent.tab;
+                expect(t.live && t.session.ext.history.trim() === "", "empty log: live=" + t.live + ", output=" + JSON.stringify(t.session.ext.history));
+                held.silent.requestActivate();
+            }
+        },
+        {
+            "name": "close log with its shortcut",
+            "fn": () => {
+                if (!held.silent.active)
+                    return false;
+                Probe.key(held.silent, Qt.Key_W, Qt.ControlModifier | Qt.ShiftModifier, "");
+            }
+        },
+        {
+            "name": "container logs",
+            "fn": () => {
+                if (area.logWindows.length !== 0)
+                    return false;
+                shell.controller.setWindowBool("notify_on_disconnect", true);
+                shell.controller.setWindowBool("resource_footer", false);
+                held.notice = area.disconnectNotice;
+                held.logNotices = [];
+                area.disconnectNotice = (tab, label, lived) => held.logNotices.push(label);
+                held.workload = { runtime: "docker", name: "test-container", id: "0123456789ab", available: false, logs: true };
+                held.workloadConn = JSON.stringify({host: "logs-test.invalid", user: "test", terminal: "embedded"});
+                // Followed in its window, joined to the tabs while it runs: the same session goes on.
+                area.openWorkload(held.workloadConn, Object.assign({}, held.workload, {id: "0123456789ad", name: "live"}));
+                held.liveWindow = area.logWindows[0];
+                held.liveLog = held.liveWindow.tab;
+            }
+        },
+        {
+            "name": "log window scrolls and joins the tabs",
+            "fn": () => {
+                const w = held.liveWindow;
+                if (!has(held.liveLog, "LOG_FIRST") || w.term.scrollbarMaximum === 0)
+                    return false;
+                if (!held.scrolledUp) {
+                    expect(!w.latest.visible, "Latest at the newest line");
+                    w.view.scrollToValue(0);
+                    held.scrolledUp = true;
+                    return false;
+                }
+                if (!w.latest.visible)
+                    return false;
+                w.latest.clicked();
+                expect(!w.latest.visible && w.term.scrollbarCurrentValue === w.term.scrollbarMaximum, "Latest did not go to the end");
+                find("logFind", w.header).click();
+                const bar = w.view.findBar;
+                expect(bar.visible, "no find bar in the log window");
+                bar.field.text = "LOG_FIRST";
+                expect(w.term.selectedText() === "LOG_FIRST", "Find did not select the log marker");
+                expect(!has(held.liveLog, "LOG_LATER"), "the check was too slow for this log");
+                find("logSave", w.header).click();
+                expect(saveAs("live-log.log"), "Save to File did not open its picker");
+                find("logToTab", w.header).click();
+            }
+        },
+        {
+            "name": "Open as Tab preserves the running log",
+            "fn": () => {
+                if (area.logWindows.length !== 0)
+                    return false;
+                expect(area.activeTab === held.liveLog, "the log did not become the active tab");
+            }
+        },
+        {
+            "name": "the log goes on in its tab",
+            "timeout": 10000,
+            "fn": () => {
+                const t = held.liveLog;
+                if (!has(t, "LOG_LATER"))
+                    return false;
+                expect(has(t, "LOG_FIRST") && t.live && view(t)?.term, "the log was cut by the move");
+                area.closeTab(t);
+                area.openWorkload(held.workloadConn, held.workload);
+                const w = area.logWindows[0];
+                const t2 = w.tab;
+                held.containerLog = t2;
+                expect(t2.title === "test-container logs" && t2.workload.logs, "stopped container did not open its log");
+                expect(t2.multiexecExcluded && !host.broadcastTargets().includes(t2), "log included in broadcast");
+                shell.controller.setWindowBool("confirm_close_tab", true);
+                const second = area.duplicateTab(t2);
+                expect(second !== t2 && second.live, "no second running log tab");
+                area.closeTab(second);
+                expect(!area.questionBox.visible && !area.tabList.includes(second), "closing a log asked first");
+                shell.controller.setWindowBool("confirm_close_tab", false);
+            }
+        },
+        {
+            "name": "completed logs stay visible",
+            "fn": () => {
+                const t = held.containerLog;
+                if (!t.session.finished || !has(t, "CONTAINER_LOG_SAMPLE"))
+                    return false;
+                expect(!t.transportLost && !t.session.overlayActive && held.logNotices.length === 0,
+                    "successful log exit treated as a disconnect");
+                const w = area.logWindows[0];
+                expect(w.ended === "The log has ended.", "the end of the log: " + w.ended);
+                held.followWindow = w;
+                w.endedChanged.connect(() => {
+                    if (w.ended === "")
+                        held.followReset = true;
+                });
+                find("logFollow", w.footer).click();
+            }
+        },
+        {
+            "name": "Follow Again resets the end banner and gets fresh output",
+            "fn": () => {
+                const w = area.logWindows[0];
+                if (!w?.tab?.session || !held.followReset)
+                    return false;
+                expect(area.logWindows.length === 1 && w === held.followWindow && w.tab === lastNew,
+                    "Follow Again left the window");
+                if (!w.tab.session.finished || !has(w.tab, "CONTAINER_LOG_SAMPLE"))
+                    return false;
+                expect(!w.tab.transportLost && !w.tab.session.overlayActive && held.logNotices.length === 0, "followed log treated as a disconnect");
+            }
+        },
+        {
+            "name": "followed log can be duplicated and reconnected as a tab",
+            "fn": () => {
+                const w = area.logWindows[0];
+                const t = w.tab;
+                area.logToTab(w);
+                const duplicate = area.duplicateTab(t);
+                expect(duplicate?.workload.logs && duplicate.multiexecExcluded, "Duplicate lost the log tab kind");
+                held.containerLogDuplicate = duplicate;
+                area.reconnectTab(t, true);
+                const reconnected = lastNew;
+                expect(reconnected?.workload.logs && reconnected.multiexecExcluded, "Reconnect lost the log tab kind");
+                held.containerLog = reconnected;
+                area.openWorkload(held.workloadConn, Object.assign({}, held.workload, {id: "0123456789ac", name: "failed-container"}));
+                held.failedLog = area.logWindows[0].tab;
+            }
+        },
+        {
+            "name": "failed logs still notify",
+            "fn": () => {
+                if (![held.containerLog, held.containerLogDuplicate, held.failedLog].every(t => t.session.finished))
+                    return false;
+                expect(held.logNotices.join() === "failed-container logs" && held.failedLog.session.overlayActive,
+                    "failed log exit did not notify, or a successful duplicate or reconnect did");
+                expect(area.logWindows[0].ended === "The connection to the host failed or was lost.", "the failed log's window: " + area.logWindows[0].ended);
+                area.closeLog(area.logWindows[0]);
+                expect(has(held.containerLog, "CONTAINER_LOG_SAMPLE") && has(held.containerLogDuplicate, "CONTAINER_LOG_SAMPLE"),
+                    "Duplicate or Reconnect ran a container shell instead of logs");
+                area.disconnectNotice = held.notice;
+                shell.controller.setWindowBool("notify_on_disconnect", false);
+                held.footerTest = area.addTab({
+                    title: "Footer test",
+                    inner: "ssh footer-test.invalid",
+                    conn: {host: "footer-test.invalid", user: "test"}
+                });
+            }
+        },
+        {
+            "name": "Windows-style discovery with the footer off answers without waiting for it",
+            "timeout": 5000,
+            "fn": () => {
+                const result = held.footerTest.workloadResult;
+                if (!result)
+                    return false;
+                expect(result.rows.length === 0 && result.issues[0]?.code === "no_connection",
+                    "footer transport should report no_connection without a footer shell");
+                area.closeTab(held.footerTest, false, true);
+            }
+        },
         // A terminal follows its pane when the splitter moves and when the window resizes.
         {
             "name": "split resize",
+            "timeoutDetail": () => {
+                const pv = area.viewOf(held.one);
+                return JSON.stringify({
+                    windowBefore: held.resizeWindowWidth,
+                    windowAfter: shell.width,
+                    terminalBefore: check.w0,
+                    terminalAfter: view(held.one)?.term?.width,
+                    paneWidth: pv?.width,
+                    paneFills: pv?.fill,
+                    paneCount: area.paneCount
+                });
+            },
             "fn": () => {
                 const pv = area.viewOf(held.one);
                 const v = view(held.one);
@@ -1727,6 +2171,7 @@ Item {
                 const w0 = check.w0;
                 if (!check.grown) {
                     check.grown = true;
+                    held.resizeWindowWidth = shell.width;
                     shell.width += 200;
                 }
                 if (v.term.width <= w0)
@@ -1734,7 +2179,10 @@ Item {
                 expect(fits(), "terminal wider than its pane after the splitter moved");
                 expect(v.term.x + v.term.width <= v.width, "terminal wider than its view");
                 console.info("U4_DONE");
+                // A production session is still open: Quit asks although confirm_close is off.
                 shell.requestQuit();
+                expect(shell.closeBox.visible && shell.closeBox.text.includes("Labelled Production: "), "Quit did not name the production session");
+                shell.closeBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
             }
         }
     ]
@@ -1754,6 +2202,11 @@ Item {
         running: !check.failed && check.step < check.steps.length
         onTriggered: {
             const s = check.steps[check.step];
+            if (check.windows && s.skipOnWindows) {
+                console.info("Skipping " + s.name + ": " + s.skipOnWindows);
+                ++check.step;
+                return;
+            }
             let r;
             try {
                 r = s.fn();
@@ -1765,8 +2218,8 @@ Item {
                 return;
             if (r === false) {
                 check.waited += 100;
-                if (check.waited > 10000)
-                    check.fail("timed out waiting");
+                if (check.waited > (s.timeout ?? 10000))
+                    check.fail("timed out waiting" + (s.timeoutDetail ? ": " + s.timeoutDetail() : ""));
                 return;
             }
             check.waited = 0;

@@ -263,5 +263,6 @@ pub fn session_spec(
             .unwrap_or(0),
         log_path: None,
         plain_inner: plain_inner.filter(|_| !plain_seen),
+        watch_login: false,
     }
 }

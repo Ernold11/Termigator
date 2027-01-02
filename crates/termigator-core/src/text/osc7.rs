@@ -59,6 +59,9 @@ pub fn tracking_local_argv() -> Vec<String> {
 /// so the Files panel can see who runs the terminal after `sudo su` ([`crate::remote::terminal_user`]).
 const PID_START: &str = "\x1b]1337;TermigatorPid=";
 
+/// The bootstrap's other report: `ID` and `ID_LIKE` of the host's os-release.
+const OS_START: &str = "\x1b]1337;TermigatorOs=";
+
 /// Streaming scanner; keep one per terminal.
 #[derive(Default)]
 pub struct Osc7Scanner {
@@ -79,6 +82,19 @@ impl PidScanner {
             .iter()
             .rev()
             .find_map(|b| b.parse().ok())
+    }
+}
+
+/// Streaming scanner of the bootstrap's system report ([`OS_START`]); keep one per terminal.
+#[derive(Default)]
+pub struct OsScanner {
+    bodies: Bodies,
+}
+
+impl OsScanner {
+    /// The first report completed in `chunk`: the os-release names, space separated.
+    pub fn feed(&mut self, chunk: &str) -> Option<String> {
+        self.bodies.feed(OS_START, chunk).into_iter().next()
     }
 }
 

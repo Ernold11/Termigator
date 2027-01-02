@@ -16,11 +16,12 @@ use crate::config::model::{
     value_str,
 };
 use crate::connectivity::ProbeReport;
-use crate::hosttree::{all_group_names, environment_of};
+use crate::hosttree::{TOP_LEVEL, all_group_names, environment_of};
 use crate::proto::rdp::{RDP_DEFAULT_PORT, RDP_DIALOG_MANAGED_KEYS};
 use crate::proto::serial::{BAUD_RATES, serial_access_problem};
 use crate::proto::ssh::{
-    SSH_DIALOG_MANAGED_KEYS, format_proxy_jump_for_ui, forward_specs_from_yaml,
+    DynamicForwardError, SSH_DIALOG_MANAGED_KEYS, dynamic_forward_bind, format_proxy_jump_for_ui,
+    forward_spec_error, forward_specs_from_yaml, proxy_jump_parts, validate_jump_hop,
 };
 use crate::proto::telnet::TELNET_DEFAULT_PORT;
 use crate::proto::vnc::VNC_DEFAULT_PORT;
@@ -115,6 +116,27 @@ pub fn user_problem(user: &str) -> String {
         return String::new();
     }
     crate::proto::ssh::ssh_target_guard(user, "host").unwrap_or_default()
+}
+
+/// The warnings under the SSH routing fields ("" = fine or empty).
+pub fn jump_problem(text: &str) -> String {
+    proxy_jump_parts(text)
+        .find_map(|hop| validate_jump_hop(hop).err())
+        .unwrap_or_default()
+}
+
+pub fn forwards_problem(text: &str) -> String {
+    form_lines(text)
+        .find_map(forward_spec_error)
+        .unwrap_or_default()
+}
+
+pub fn socks_problem(text: &str) -> String {
+    match dynamic_forward_bind(text) {
+        Ok(_) => String::new(),
+        Err(DynamicForwardError::Port) => "Port must be 1–65535.".to_owned(),
+        Err(DynamicForwardError::Spec(err)) => err,
+    }
 }
 
 /// A key path with `~` expanded ("" when blank).
@@ -632,13 +654,14 @@ fn store_vnc_display(out: &mut Dict, form: &J) {
     }
 }
 
-/// `[ln.strip() for ln in text.splitlines() if ln.strip()]`.
-fn lines_of(text: &str) -> Vec<Value> {
+fn form_lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\n', '\r'])
         .map(strip_space)
         .filter(|l| !l.is_empty())
-        .map(|l| Value::Str(l.to_owned()))
-        .collect()
+}
+
+fn lines_of(text: &str) -> Vec<Value> {
+    form_lines(text).map(|l| Value::Str(l.to_owned())).collect()
 }
 
 /// `shlex.split`, or the raw text when it has an unbalanced quote.
@@ -657,9 +680,21 @@ fn int_or_text(text: String) -> Value {
     }
 }
 
-/// Folder (canonical path), terminal; shared by every dialog.
-fn store_group(out: &mut Dict, form: &J) {
+/// The dialog's folder. Typing the pickers' top choice must not create a folder of that name;
+/// an entry already in an old one stays there.
+fn form_group(initial: Option<&Value>, form: &J) -> String {
     let group = normalize_group_path(&fs(form, "group"));
+    let old = || normalize_group_path(&sx(initial, "group"));
+    if group == TOP_LEVEL && old() != TOP_LEVEL {
+        String::new()
+    } else {
+        group
+    }
+}
+
+/// Folder (canonical path), terminal; shared by every dialog.
+fn store_group(out: &mut Dict, initial: Option<&Value>, form: &J) {
+    let group = form_group(initial, form);
     if group.is_empty() {
         out.pop("group");
     } else {
@@ -755,7 +790,7 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
             if !extra.is_empty() {
                 out.set("extra_vnc_args", split_args(&extra));
             }
-            store_group(&mut out, form);
+            store_group(&mut out, initial, form);
             out.set_str("terminal", &fs(form, "terminal"));
             if !fs(form, "sshGateway").is_empty() {
                 out.set_str("ssh_gateway", &fs(form, "sshGateway"));
@@ -778,7 +813,7 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
             if !ft(form, "user").is_empty() {
                 out.set_str("user", &ft(form, "user"));
             }
-            store_common(&mut out, form);
+            store_common(&mut out, initial, form);
         }
         Kind::Serial => {
             out.pop_managed(
@@ -816,7 +851,7 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
                     out.set_str(key, &v);
                 }
             }
-            store_common(&mut out, form);
+            store_common(&mut out, initial, form);
         }
         Kind::Favorite => {
             let (label, command) = (ft(form, "label"), ft(form, "command"));
@@ -828,7 +863,7 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
             fav.set_str("label", &label);
             fav.set_str("command", &command);
             fav.set_str("terminal", &fs(form, "terminal"));
-            let group = normalize_group_path(&fs(form, "group"));
+            let group = form_group(initial, form);
             if !group.is_empty() {
                 fav.set_str("group", &group);
             }
@@ -839,9 +874,9 @@ pub fn build(kind: Kind, initial: Option<&Value>, form: &J) -> Option<Value> {
 }
 
 /// `_store_common`: label, folder, terminal.
-fn store_common(out: &mut Dict, form: &J) {
+fn store_common(out: &mut Dict, initial: Option<&Value>, form: &J) {
     out.set_str("label", &ft(form, "label"));
-    store_group(out, form);
+    store_group(out, initial, form);
     out.set_str("terminal", &fs(form, "terminal"));
 }
 
@@ -856,7 +891,7 @@ fn build_ssh(out: &mut Dict, initial: Option<&Value>, form: &J) {
         out.set("extra_ssh_args", split_args(&extra));
     }
     out.set_str("terminal", &fs(form, "terminal"));
-    store_group(out, form);
+    store_group(out, initial, form);
     let local = lines_of(&fs(form, "localFwd"));
     if !local.is_empty() {
         out.set("local_forwards", Value::Seq(local));
@@ -980,7 +1015,7 @@ fn build_rdp(out: &mut Dict, initial: Option<&Value>, form: &J) {
     if !extra.is_empty() {
         out.set("extra_rdp_args", split_args(&extra));
     }
-    store_group(out, form);
+    store_group(out, initial, form);
     out.set_str("terminal", &fs(form, "terminal"));
     if !fs(form, "sshGateway").is_empty() {
         out.set_str("ssh_gateway", &fs(form, "sshGateway"));

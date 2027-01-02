@@ -93,6 +93,13 @@ bool hasSystemSound(const wchar_t *name)
 }
 #endif
 
+// The smoke tests open many boxes and ring the bell: no sound on the developer's desktop, except
+// for SoundCheck.qml, which runs with this category's log on.
+bool muted()
+{
+    return qEnvironmentVariableIsSet("TERMIGATOR_SMOKE_TEST") && !lcSound().isDebugEnabled();
+}
+
 // The sound KDE plays for its own message boxes (plasma-integration does it, and the AppImage ships
 // no platform theme): the Plasma event of the icon, whose notifyrc action is just Sound|Taskbar.
 void playSoundFor(const QString &icon)
@@ -103,7 +110,7 @@ void playSoundFor(const QString &icon)
         : icon == QLatin1String("critical")                 ? "messageCritical"
         : icon == QLatin1String("information")              ? "messageInformation"
                                                             : nullptr;
-    if (!event)
+    if (!event || muted())
         return;
 #ifdef _WIN32
     // Windows' own sounds for these boxes (Control Panel -> Sound): no Plasma events there. The
@@ -128,6 +135,8 @@ void playSoundFor(const QString &icon)
 
 void playBell()
 {
+    if (muted())
+        return;
 #ifdef _WIN32
     const BOOL ok = MessageBeep(MB_OK); // the "Default Beep" system sound
     qCDebug(lcSound) << "bell MessageBeep(MB_OK) ->" << ok;

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 
 // Creating, closing, moving and detaching terminal tabs. PanesArea keeps the state and forwards
 // its tab functions here; every change goes through `area.controller` and `area.sync()`.
@@ -9,11 +10,16 @@ Item {
 
     visible: false
 
-    function makeTab(id, props) {
-        const tab = area.tabComponent.createObject(area, Object.assign({
+    function newTab(id, props) {
+        return area.tabComponent.createObject(area, Object.assign({
             "tabId": id,
+            "controller": area.shell.controller,
             "text": area.shortTitle(props.title || "")
         }, props));
+    }
+
+    function makeTab(id, props) {
+        const tab = newTab(id, props);
         area.tabList = area.tabList.concat([tab]);
         return tab;
     }
@@ -25,16 +31,77 @@ Item {
         if (where.window !== undefined && area.windows[where.window])
             id = area.controller.addWindowTab(where.window, pos);
         if (id === 0) {
-            // A pane gone by now means the active one, at the end.
-            const pane = where.pane !== undefined && area.paneViews[where.pane] ? where.pane : area.activePane;
-            if (pane !== where.pane)
-                pos = -1;
-            id = area.controller.addTab(pane, pos);
+            // A new split need not have a view yet; a pane gone by now means the active one.
+            if (where.pane !== undefined)
+                id = area.controller.addTab(where.pane, pos);
+            if (id === 0)
+                id = area.controller.addTab(area.activePane, -1);
         }
         const tab = makeTab(id, props);
         area.sync();
         area.viewOf(tab).focusCurrent();
         return tab;
+    }
+
+    // ---- a container's log in its own window (LogWindow.qml)
+
+    function openLog(props) {
+        const v = area.paneViews[area.activePane];
+        const w = area.logWindowComponent.createObject(area, {
+            "area": area,
+            "width": Math.min(900, Math.max(480, v.width)),
+            "height": Math.min(500, Math.max(320, v.height))
+        });
+        area.logWindows = area.logWindows.concat([w]);
+        w.follow(newTab(0, props));
+        w.showNormal();
+        reveal(w.tab);
+    }
+
+    // For good: ends the session.
+    function closeLog(w) {
+        area.logWindows = area.logWindows.filter(x => x !== w);
+        w.hide();
+        endLog(w.tab);
+        w.destroy();
+    }
+
+    function endLog(tab) {
+        tab.closingByUser = true;
+        tab.closing();
+        tab.destroy(); // after its view, like finishClose
+    }
+
+    // The same tab object, now one of the active pane's: its session goes on.
+    function logToTab(w) {
+        const tab = w.tab;
+        area.syncSizes();
+        area.logWindows = area.logWindows.filter(x => x !== w);
+        tab.tabId = area.controller.addTab(area.activePane, -1);
+        area.tabList = area.tabList.concat([tab]);
+        area.sync();
+        w.hide();
+        w.destroy();
+        reveal(tab);
+    }
+
+    // Brings a tab to the front, with its window.
+    function reveal(tab) {
+        const view = area.viewOf(tab);
+        const w = area.logWindowOf(tab) ?? (view.windowId > 0 ? area.windows[view.windowId] : area.shell);
+        if (w.visibility === Window.Minimized)
+            w.showNormal();
+        w.raise();
+        w.requestActivate();
+        if (!view)
+            return w.view.forceActiveFocus();
+        if (view.windowId === 0)
+            setActive(view.paneId);
+        select(view, view.tabIds.indexOf(tab.tabId));
+    }
+
+    function isOpen(tab) {
+        return area.tabList.indexOf(tab) >= 0 || area.logWindowOf(tab) !== null;
     }
 
     function select(view, index) {
@@ -54,12 +121,17 @@ Item {
     }
 
     function closeTab(tab, keepPane, sure) {
+        const log = area.logWindowOf(tab);
+        if (log)
+            return closeLog(log);
         if (!tab || area.tabList.indexOf(tab) < 0)
             return;
         let q = tab.closeQuestion ? tab.closeQuestion() : "";
-        // User's decision 2026-11-12: a live session asks, under window.confirm_close_tab.
-        if (!q && !sure && tab.embedded)
-            q = area.controller.closeTabQuestion(tab.live);
+        if (!sure) {
+            const sessionQuestion = area.controller.closeTabQuestion(tab.working, tab.embedded && !q, tab.title, tab.environment);
+            if (sessionQuestion !== "" && sessionQuestion !== q)
+                q = [q, sessionQuestion].filter(s => s !== "").join("\n\n");
+        }
         if (q)
             area.ask(q, qsTr("Close Tab"), () => finishClose(tab, keepPane));
         else
@@ -94,12 +166,12 @@ Item {
 
     function closePane(sure) {
         const closing = area.paneViews[area.activePane].tabIds.map(area.tabById).filter(t => t);
-        const live = closing.filter(t => t.embedded && t.live).length;
+        const live = closing.filter(t => t.embedded && t.working).length;
         // One chord must not end running sessions unasked (window.confirm_close_tab), nor drop
         // what a tab of its own says it would lose (transfers, edits still watched).
         if (!sure) {
             const q = closing.filter(t => !(t.embedded && t.live)).map(t => t.closeQuestion ? t.closeQuestion() : "")
-                .concat(live > 0 ? area.controller.closePaneQuestion(live) : "").filter(s => s !== "").join("\n\n");
+                .concat(area.controller.closePaneQuestion(live, area.runningLabels(closing))).filter(s => s !== "").join("\n\n");
             if (q !== "") {
                 area.ask(q, qsTr("Close Pane"), () => closePane(true));
                 return;
@@ -124,6 +196,15 @@ Item {
         area.controller.split(dock, Math.round(horizontal ? v.width : v.height));
         area.sync();
         area.paneViews[area.activePane].focusCurrent();
+    }
+
+    function focusPaneToward(dock) {
+        area.syncSizes();
+        const pane = area.controller.neighbour(dock);
+        if (pane < 0)
+            return;
+        area.setActive(pane);
+        area.paneViews[pane].focusCurrent();
     }
 
     // Ctrl+Shift+arrows: the current tab into the neighbour on that side, else a split there.
@@ -183,7 +264,7 @@ Item {
         const login = loginOf(tab, () => duplicateTab(tab));
         if (!login)
             return null;
-        const l = area.tabLoc[tab.tabId];
+        const l = area.tabLoc[tab.tabId] ?? {}; // none: a log in its own window
         return addTab(Object.assign(copyOf(tab), login), l.window !== undefined ? {
             "window": l.window
         } : {
@@ -219,7 +300,7 @@ Item {
             return p;
         if (p.locked && area.unlockVault)
             area.unlockVault(() => {
-                if (area.tabList.indexOf(tab) >= 0)
+                if (isOpen(tab))
                     again();
             });
         else
@@ -232,6 +313,7 @@ Item {
             "title": tab.title || "Session",
             "cwd": tab.cwd,
             "conn": tab.conn,
+            "workload": tab.workload,
             "sshUser": tab.sshUser,
             "content": tab.content,
             "zoom": tab.zoom
@@ -247,7 +329,7 @@ Item {
         }
         // Reconnecting ends the running session first.
         if (!sure) {
-            const q = area.controller.reconnectQuestion(tab.live);
+            const q = area.controller.reconnectQuestion(tab.working, tab.title, tab.environment);
             if (q !== "") {
                 area.ask(q, qsTr("Reconnect"), () => reconnectTab(tab, true));
                 return null;
@@ -258,7 +340,7 @@ Item {
 
     // `login`: readLogin's answer when the caller has it (TabSession.replace).
     function restartTab(tab, login) {
-        return tab && area.tabList.indexOf(tab) >= 0 ? reopen(tab, true, login) : null;
+        return tab && isOpen(tab) ? reopen(tab, true, login) : null;
     }
 
     function reopen(tab, keepPane, known) {
@@ -267,8 +349,16 @@ Item {
         const login = known || loginOf(tab, () => reopen(tab, keepPane));
         if (!login)
             return null;
-        const l = area.tabLoc[tab.tabId];
         const props = Object.assign(copyOf(tab), login);
+        const w = area.logWindowOf(tab);
+        if (w) {
+            const next = newTab(0, props);
+            w.follow(next);
+            endLog(tab);
+            area.tabReopened(tab, next);
+            return next;
+        }
+        const l = area.tabLoc[tab.tabId];
         finishClose(tab, keepPane);
         const fresh = addTab(props, l.window !== undefined ? {
             "window": l.window
@@ -309,14 +399,13 @@ Item {
 
     function closeWindow(id) {
         const w = area.windows[id];
-        const live = w.view.tabIds.map(area.tabById).filter(t => t && t.embedded && t.live).length;
-        if (live > 0) {
-            const q = area.controller.closeWindowQuestion(live);
-            if (q !== "") {
-                w.closeBox.text = q;
-                w.closeBox.open();
-                return;
-            }
+        const closing = w.view.tabIds.map(area.tabById).filter(t => t);
+        const live = closing.filter(t => t.embedded && t.working).length;
+        const q = area.controller.closeWindowQuestion(live, area.runningLabels(closing));
+        if (q !== "") {
+            w.closeBox.text = q;
+            w.closeBox.open();
+            return;
         }
         closeWindowTabs(id);
     }

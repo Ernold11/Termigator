@@ -137,6 +137,10 @@ impl PtyEvents for Router {
                 c.warn("The session is not reading its input; typed text is being dropped.")
             });
         }
+        if data.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            // Queued like the output, so it stays behind what was printed before it.
+            self.route(id, epoch, |c| c.sink.entered());
+        }
     }
 }
 

@@ -27,6 +27,8 @@ region = "4"
 scrypt = "0.12"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha1 = "0.11.0"
+tar = "0.4.46"
+tempfile = "3.27.0"
 thiserror = "2"
 yaml-edit = { version = "0.3.6", default-features = false }
 zeroize = "1"
@@ -35,7 +37,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["fs", "hostname", "process", "signal", "user"] }
 # termios: IUTF8 on new ptys (proc::pty); tests/pty.rs also reads the window size back (TIOCGWINSZ).
-rustix = { version = "1.1.6", features = ["fs", "process", "termios"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 # AF_UNIX sockets (Windows 10 1803+) with std's API: same path-based IPC as on Unix, no unsafe here.

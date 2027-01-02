@@ -21,7 +21,7 @@
 //! prefix unless an SSH gateway is set, and an error never shows as subtitle. The tooltip is not
 //! produced here. Golden fixtures: `compat/golden/hosttree_*.json`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::config::doc::Value;
 use crate::config::groups::{
@@ -29,7 +29,7 @@ use crate::config::groups::{
     normalize_group_value,
 };
 use crate::config::model::{
-    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_TELNET, PROTOCOL_VNC, TERMINAL_EXTERNAL,
+    PROTOCOL_RDP, PROTOCOL_SERIAL, PROTOCOL_SSH, PROTOCOL_TELNET, PROTOCOL_VNC, TERMINAL_EXTERNAL,
     connection_protocol, proxy_jump_value, section, strip_space, terminal_mode_for_entry, truthy,
     value_str,
 };
@@ -119,6 +119,8 @@ pub struct Row {
     pub folder: String,
     /// The Recent row and its children: neither a drag source nor a drop target.
     pub in_recent: bool,
+    /// A shortcut above the tree; the original row remains in its folder.
+    pub in_pinned: bool,
     pub label: String,
     pub subtitle: String,
     /// Folder: entry count of the subtree; entry: protocol, `ext` or `""`; Recent: count.
@@ -133,6 +135,10 @@ pub struct Row {
 }
 
 impl Row {
+    pub fn is_shortcut(&self) -> bool {
+        self.in_recent || self.in_pinned
+    }
+
     pub fn entry(&self) -> Option<EntryRef> {
         let kind = match self.kind {
             RowKind::Connection => EntryKind::Connection,
@@ -191,6 +197,11 @@ pub trait Hooks {
     /// `index` = the entry's place in `connections`.
     fn build_error(&self, _index: usize, _conn: &Value) -> Option<String> {
         None
+    }
+
+    /// The names of the containers and guests listed under the entry, for the search.
+    fn workload_names(&self, _index: usize) -> &str {
+        ""
     }
 
     /// `serial_summary(conn)`.
@@ -538,8 +549,7 @@ pub fn entry_label(c: &Value) -> String {
     }
 }
 
-/// Key of a connection in `recent`: `host|user|port`, lowercase.
-pub fn recent_key(c: &Value) -> String {
+fn legacy_recent_key(c: &Value) -> String {
     let mut host = text(c, "host");
     if host.is_empty() {
         host = text(c, "device");
@@ -552,6 +562,28 @@ pub fn recent_key(c: &Value) -> String {
     )
 }
 
+fn extended_recent_key(c: &Value, legacy: &str) -> Option<String> {
+    let proto = connection_protocol(c);
+    let route = from_tab::entry_route(c);
+    if route.iter().all(String::is_empty)
+        && (proto == PROTOCOL_SSH
+            || (proto == PROTOCOL_SERIAL
+                && !text(c, "device").is_empty()
+                && ["host", "user", "port"]
+                    .iter()
+                    .all(|key| text(c, key).is_empty())))
+    {
+        return None;
+    }
+    Some(format!("{legacy}|{}", serde_json::json!([proto, route])))
+}
+
+/// Key of a connection in `recent`, with the protocol and route where needed.
+pub fn recent_key(c: &Value) -> String {
+    let legacy = legacy_recent_key(c);
+    extended_recent_key(c, &legacy).unwrap_or(legacy)
+}
+
 /// `_touch_recent` without the persist: the connection becomes the newest Recent key.
 pub fn touch_recent(cfg: &mut Value, conn: &Value) {
     let key = recent_key(conn);
@@ -562,6 +594,45 @@ pub fn touch_recent(cfg: &mut Value, conn: &Value) {
     rec.insert(0, Value::Str(key));
     rec.truncate(RECENT_KEEP);
     set_list(cfg, "recent", rec);
+}
+
+/// Saved connections in recent order, regardless of the sidebar's search and collapse state.
+pub fn recent_connections(cfg: &Value) -> Vec<(usize, &Value)> {
+    if !section(cfg, "window").get("show_recent").is_none_or(truthy) {
+        return Vec::new();
+    }
+    let (Some(Value::Seq(conns)), Some(Value::Seq(recent))) =
+        (cfg.get("connections"), cfg.get("recent"))
+    else {
+        return Vec::new();
+    };
+    let mut by_key = HashMap::new();
+    let mut by_legacy = HashMap::new();
+    for (index, conn) in conns.iter().enumerate().filter(|(_, c)| is_dict(c)) {
+        let legacy = legacy_recent_key(conn);
+        let key = if let Some(key) = extended_recent_key(conn, &legacy) {
+            by_legacy.entry(legacy).or_insert(index);
+            key
+        } else {
+            legacy
+        };
+        by_key.entry(key).or_insert(index);
+    }
+    let mut seen = BTreeSet::new();
+    recent
+        .iter()
+        .filter_map(|key| match key {
+            Value::Str(key) => by_key.get(key).or_else(|| by_legacy.get(key)).copied(),
+            _ => None,
+        })
+        .filter(|&index| seen.insert(index))
+        .take(RECENT_SHOWN)
+        .map(|index| (index, &conns[index]))
+        .collect()
+}
+
+pub fn is_pinned(conn: &Value) -> bool {
+    conn.get("pinned").is_some_and(truthy)
 }
 
 /// `_forward_specs_from_yaml`.
@@ -632,6 +703,7 @@ fn blank_row(kind: RowKind) -> Row {
         path: String::new(),
         folder: String::new(),
         in_recent: false,
+        in_pinned: false,
         label: String::new(),
         subtitle: String::new(),
         badge: String::new(),
@@ -850,7 +922,14 @@ pub fn with_effective_environment(cfg: &Value, c: &Value) -> Value {
     v
 }
 
-fn connection_matches(needle: &str, c: &Value, label: &str, err: Option<&str>, env: &str) -> bool {
+fn connection_matches(
+    needle: &str,
+    c: &Value,
+    label: &str,
+    err: Option<&str>,
+    env: &str,
+    workloads: &str,
+) -> bool {
     let host = text(c, "host");
     let user = text(c, "user");
     let port = match c.get("port") {
@@ -882,6 +961,7 @@ fn connection_matches(needle: &str, c: &Value, label: &str, err: Option<&str>, e
         text(c, "strict_host_key_checking"),
         tags,
         env.to_owned(),
+        workloads.to_owned(),
     ];
     matches_filter(needle, &parts)
 }
@@ -959,7 +1039,8 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
             None
         };
         let env = environments.of_entry(c);
-        if !connection_matches(&needle, c, &entry_label(c), err.as_deref(), &env) {
+        let workloads = hooks.workload_names(i);
+        if !connection_matches(&needle, c, &entry_label(c), err.as_deref(), &env, workloads) {
             continue;
         }
         stash.push(Entry {
@@ -985,21 +1066,20 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
 
     let mut rows: Vec<Row> = Vec::new();
 
-    // Recent: shown above the folders, not while searching.
-    let show_recent = section(cfg, "window").get("show_recent").is_none_or(truthy);
-    if needle.is_empty() && show_recent {
-        let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
-        for (i, c) in conns.iter().enumerate().filter(|(_, c)| is_dict(c)) {
-            by_key.entry(recent_key(c)).or_insert(i);
+    // Pinned copies are shortcuts to the saved entries, above Recent and the normal tree.
+    if needle.is_empty() {
+        for (i, conn) in conns.iter().enumerate().filter(|(_, c)| is_pinned(c)) {
+            let err = hooks.build_error(i, conn);
+            rows.push(Row {
+                in_pinned: true,
+                ..connection_row(cfg, conn, i, err.as_deref(), hooks)
+            });
         }
-        let recent: Vec<usize> = list(cfg, "recent")
-            .iter()
-            .filter_map(|k| match k {
-                Value::Str(s) => by_key.get(s).copied(),
-                _ => None,
-            })
-            .take(RECENT_SHOWN)
-            .collect();
+    }
+
+    // Recent: shown above the folders, not while searching.
+    if needle.is_empty() {
+        let recent = recent_connections(cfg);
         if !recent.is_empty() {
             rows.push(Row {
                 in_recent: true,
@@ -1011,8 +1091,7 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
                 ..blank_row(RowKind::Recent)
             });
             if state.recent_expanded {
-                for i in recent {
-                    let c = &conns[i];
+                for (i, c) in recent {
                     let err = hooks.build_error(i, c);
                     rows.push(Row {
                         depth: 1,
@@ -1075,7 +1154,7 @@ pub fn build(cfg: &Value, state: &TreeState, filter: &str, hooks: &dyn Hooks) ->
     if !searching {
         for r in rows
             .iter_mut()
-            .filter(|r| r.kind == RowKind::Connection && !r.in_recent)
+            .filter(|r| r.kind == RowKind::Connection && !r.is_shortcut())
         {
             let c = &conns[r.index];
             if let Some(err) = hooks.build_error(r.index, c) {

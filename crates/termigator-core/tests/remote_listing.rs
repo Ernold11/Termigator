@@ -21,6 +21,7 @@ use termigator_core::remote::listing::{
     human_size, is_auth_failure, machine_key, mode_bits, parse_ls_output, quote_bytes, remote_join,
     remote_parent,
 };
+use termigator_core::remote::transfers::{HOST_ITEM_LINE, HostOperation, TransferJob, retried};
 
 fn fix_dir() -> String {
     common::repo_root()
@@ -603,6 +604,359 @@ fn quote_bytes_keeps_a_backslash_name_data_under_fish() {
     }
 }
 
+fn queued_shell(shell: &[&str], argv: &[Vec<u8>]) -> termigator_core::proc::runner::Command {
+    let mut cmd = termigator_core::proc::runner::Command::new(shell.iter().copied());
+    cmd.argv
+        .extend(["-c".into(), os(argv.last().expect("remote command"))]);
+    cmd.env = termigator_core::platform::process_env();
+    cmd.timeout = Some(std::time::Duration::from_secs(3));
+    cmd
+}
+
+fn queued_ops<T>(f: impl FnOnce(RemoteOps<'_>) -> T) -> T {
+    f(RemoteOps {
+        conn: &conn(),
+        launch: &Value::Null,
+        env: &ops_env(),
+    })
+}
+
+fn item_lines(output: &[u8]) -> usize {
+    output
+        .split(|&b| b == b'\n')
+        .filter(|line| *line == HOST_ITEM_LINE)
+        .count()
+}
+
+#[test]
+fn folder_copy_refuses_conflicts_before_writing_any_entry() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use termigator_core::proc::runner::spawn;
+    for shell in [&["sh"][..], &["bash"], &["dash"], &["busybox", "sh"]] {
+        if Command::new(shell[0])
+            .args(&shell[1..])
+            .args(["-c", "true"])
+            .status()
+            .is_err()
+        {
+            eprintln!("{shell:?} not installed: skipped");
+            continue;
+        }
+        let root = tempfile::tempdir().expect("root");
+        let p = |name| path_bytes(root.path(), name);
+        let source = p(b"-project");
+        let target = p(b"target");
+        let original = p(b"outside");
+        let diff = p(b"target/-project/.nested/-settings\n ini");
+        let input = p(b"-project/.nested/-settings\n ini");
+        let touched = p(b"target/-project/ordinary");
+        fs::create_dir_all(os(&p(b"-project/.nested"))).expect("source");
+        fs::create_dir_all(os(&p(b"target/-project/.nested"))).expect("destination");
+        fs::write(os(&original), b"outside").expect("outside");
+        fs::write(os(&p(b"-project/ordinary")), b"new").expect("ordinary");
+        fs::write(os(&input), b"secret").expect("settings");
+        symlink(os(&original), os(&diff)).expect("link");
+        for conflict in ["link", "file over folder", "folder over file"] {
+            for queued in [true, false] {
+                let argv = queued_ops(|ops| {
+                    if queued {
+                        ops.host_copy_argv(
+                            HostOperation::Copy,
+                            std::slice::from_ref(&source),
+                            &target,
+                            false,
+                        )
+                    } else {
+                        ops.copy_many_argv(std::slice::from_ref(&source), &target)
+                    }
+                    .expect("argv")
+                });
+                let out = spawn(queued_shell(shell, &argv))
+                    .expect("spawn")
+                    .wait()
+                    .expect("outcome");
+                assert_ne!(out.code(), 0, "{shell:?} {queued} {conflict}: {out:?}");
+                assert!(out.stderr.windows(diff.len()).any(|s| s == diff), "{out:?}");
+                assert!(
+                    !Path::new(&os(&touched)).exists(),
+                    "{conflict}: wrote another entry"
+                );
+                assert_eq!(fs::read(os(&original)).expect("outside"), b"outside");
+            }
+            if conflict == "link" {
+                assert!(fs::symlink_metadata(os(&diff)).expect("link").is_symlink());
+                fs::remove_file(os(&diff)).expect("unlink");
+                fs::create_dir(os(&diff)).expect("folder");
+            } else if conflict == "file over folder" {
+                fs::remove_dir(os(&diff)).expect("remove target folder");
+                fs::write(os(&diff), b"old").expect("target file");
+                fs::remove_file(os(&input)).expect("remove source file");
+                fs::create_dir(os(&input)).expect("source folder");
+            }
+        }
+        assert_eq!(fs::read(os(&diff)).expect("target file"), b"old");
+        fs::remove_file(os(&diff)).expect("remove clash");
+        let argv = queued_ops(|ops| ops.copy_many_argv(std::slice::from_ref(&source), &target))
+            .expect("argv");
+        let out = spawn(queued_shell(shell, &argv))
+            .expect("spawn")
+            .wait()
+            .expect("outcome");
+        assert_eq!(out.code(), 0, "{out:?}");
+        assert!(Path::new(&os(&diff)).is_dir());
+        assert_eq!(fs::read(os(&touched)).expect("ordinary"), b"new");
+    }
+}
+#[test]
+fn queued_host_commands_copy_move_and_retry_under_login_shells() {
+    use HostOperation::{Copy, CopyAs, Move};
+    use std::fs;
+    use termigator_core::proc::runner::spawn;
+    for shell in [
+        &["sh"][..],
+        &["dash"],
+        &["busybox", "sh"],
+        &["tcsh", "-f"],
+        &["csh", "-f"],
+    ] {
+        if shell[0] != "sh"
+            && Command::new(shell[0])
+                .args(&shell[1..])
+                .args(["-c", "true"])
+                .status()
+                .is_err()
+        {
+            continue;
+        }
+        let d = scratch(shell[0]);
+        let p = |name| path_bytes(&d, name);
+        let source = p(b"it's spaced");
+        let later = p(b"later");
+        let dst = p(b"target dir");
+        fs::create_dir(os(&dst)).expect("destination");
+        fs::write(os(&source), "first").expect("first");
+        fs::write(os(&later), "last").expect("last");
+        let run = |argv: &[Vec<u8>], armed: bool| {
+            let mut cmd = queued_shell(shell, argv);
+            if armed {
+                cmd.stdin = b"start\n".to_vec();
+                cmd.keep_stdin = true;
+            }
+            spawn(cmd).expect("spawn").wait().expect("outcome")
+        };
+        let build = |op, sources: &[Vec<u8>], target: &[u8]| {
+            queued_ops(|ops| {
+                ops.host_copy_argv(op, sources, target, false)
+                    .expect("argv")
+            })
+        };
+        let argv = build(Copy, &[source.clone(), p(b"missing"), later.clone()], &dst);
+        let out = run(&argv, true);
+        assert_eq!(out.code(), 1, "{shell:?}: {out:?}");
+        assert_eq!(item_lines(&out.stdout), 3, "{shell:?}: {out:?}");
+        assert_eq!(
+            fs::read(os(&p(b"target dir/it's spaced"))).expect("first"),
+            b"first"
+        );
+        assert_eq!(
+            fs::read(os(&p(b"target dir/later"))).expect("last"),
+            b"last"
+        );
+
+        let argv = build(
+            CopyAs,
+            std::slice::from_ref(&source),
+            &p(b"target dir/later"),
+        );
+        let out = run(&argv, true);
+        assert_eq!(out.code(), 17, "{shell:?}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("'later' already exists"));
+        assert_eq!(
+            fs::read(os(&p(b"target dir/later"))).expect("last"),
+            b"last"
+        );
+        let out = run(
+            &build(
+                CopyAs,
+                std::slice::from_ref(&source),
+                &p(b"target dir/new name"),
+            ),
+            false,
+        );
+        assert_eq!(out.code(), 0, "{shell:?}: {out:?}");
+        assert_eq!(
+            fs::read(os(&p(b"target dir/new name"))).expect("new name"),
+            b"first"
+        );
+
+        fs::create_dir(os(&p(b"merge dir"))).expect("source folder");
+        fs::create_dir(os(&p(b"target dir/merge dir"))).expect("target folder");
+        fs::write(os(&p(b"merge dir/.hidden")), "new").expect("new");
+        fs::write(os(&p(b"target dir/merge dir/keep")), "keep").expect("keep");
+        let job = queued_ops(|ops| {
+            TransferJob::on_host(&ops, Move, vec![p(b"merge dir"), later], dst, Vec::new())
+                .expect("move job")
+        });
+        let out = run(&job.argv, true);
+        assert_eq!(out.code(), 0, "{shell:?}: {out:?}");
+        assert_eq!(item_lines(&out.stdout), 2);
+        assert!(!Path::new(&os(&p(b"merge dir"))).exists());
+        assert_eq!(
+            fs::read(os(&p(b"target dir/merge dir/.hidden"))).expect("merged"),
+            b"new"
+        );
+        assert_eq!(
+            fs::read(os(&p(b"target dir/merge dir/keep"))).expect("kept"),
+            b"keep"
+        );
+        assert_eq!(
+            run(&job.argv, false).code(),
+            1,
+            "only Retry skips moved sources"
+        );
+        let again = retried(&job);
+        assert_eq!(run(&again.argv, true).code(), 0, "{shell:?} retry");
+        fs::remove_file(os(&p(b"target dir/later"))).expect("remove destination");
+        assert_eq!(
+            run(&again.argv, true).code(),
+            1,
+            "{shell:?} missing on both sides"
+        );
+        fs::remove_dir_all(d).expect("cleanup");
+    }
+}
+
+#[test]
+fn queued_host_eof_kills_cp_but_no_handshake_does_not() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use termigator_core::proc::runner::spawn;
+    let d = scratch("host-copy-cancel");
+    let cp = d.join("cp");
+    fs::write(&cp, "#!/bin/sh\nprintf '%s\\n' \"$$\"; exec sleep 30\n").expect("stub cp");
+    fs::set_permissions(&cp, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let argv = queued_ops(|ops| {
+        ops.host_copy_argv(
+            HostOperation::Copy,
+            &[b"/source".to_vec()],
+            b"/target",
+            false,
+        )
+        .expect("argv")
+    });
+    let mut cmd = queued_shell(&["sh"], &argv);
+    cmd.env.insert(
+        "PATH".into(),
+        std::env::join_paths([d.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+            .expect("PATH"),
+    );
+    let (tx, rx) = mpsc::channel();
+    cmd.stdout_chunks = Some(tx);
+    cmd.stdin = b"start\n".to_vec();
+    cmd.keep_stdin = true;
+    let mut r = spawn(cmd.clone()).expect("spawn");
+    let mut stdout = Vec::new();
+    while !stdout.ends_with(b"\n") {
+        stdout.extend(rx.recv_timeout(Duration::from_secs(1)).expect("cp started"));
+    }
+    let pid = std::str::from_utf8(&stdout).expect("pid").trim();
+    r.close_stdin();
+    let out = r.wait().expect("outcome");
+    assert_eq!(out.code(), 143, "{out:?}");
+    assert!(!out.timed_out);
+    assert!(
+        !Command::new("sh")
+            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+            .status()
+            .expect("kill -0")
+            .success()
+    );
+
+    fs::write(&cp, "#!/bin/sh\nsleep 0.1; printf 'completed\\n'\n").expect("stub cp");
+    cmd.stdout_chunks = None;
+    cmd.stdin.clear();
+    cmd.keep_stdin = false;
+    let out = spawn(cmd).expect("spawn").wait().expect("outcome");
+    assert_eq!(out.code(), 0, "{out:?}");
+    assert!(out.stdout.starts_with(b"completed\n"));
+    fs::remove_dir_all(d).expect("cleanup");
+}
+
+#[test]
+fn queued_host_move_finishes_its_current_item_on_eof() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use termigator_core::proc::runner::spawn;
+    let d = scratch("host-move-cancel");
+    let gate = d.join("gate");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let mv = d.join("mv");
+    fs::write(&mv, "#!/bin/sh\nprintf 'moving\\n'; read -r line < \"$GATE\"; PATH=/usr/bin:/bin exec mv \"$@\"\n").expect("stub mv");
+    fs::set_permissions(&mv, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let first = d.join("first");
+    let second = d.join("second");
+    let dst = d.join("destination");
+    fs::write(&first, "first").expect("first");
+    fs::write(&second, "second").expect("second");
+    fs::create_dir(&dst).expect("destination");
+    let argv = queued_ops(|ops| {
+        ops.host_copy_argv(
+            HostOperation::Move,
+            &[
+                first.as_os_str().as_bytes().to_vec(),
+                second.as_os_str().as_bytes().to_vec(),
+            ],
+            dst.as_os_str().as_bytes(),
+            false,
+        )
+        .expect("argv")
+    });
+    let (tx, rx) = mpsc::channel();
+    let mut cmd = queued_shell(&["sh"], &argv);
+    cmd.env.insert("GATE".into(), gate.clone().into_os_string());
+    cmd.env.insert(
+        "PATH".into(),
+        std::env::join_paths([d.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+            .expect("PATH"),
+    );
+    cmd.stdout_chunks = Some(tx);
+    cmd.stdin = b"start\n".to_vec();
+    cmd.keep_stdin = true;
+    let mut r = spawn(cmd).expect("spawn");
+    let mut stdout = Vec::new();
+    while !stdout.ends_with(b"\n") {
+        stdout.extend(rx.recv_timeout(Duration::from_secs(1)).expect("mv started"));
+    }
+    assert_eq!(stdout, b"moving\n");
+    r.close_stdin();
+    assert!(matches!(
+        r.receiver().recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    fs::write(gate, b"finish\n").expect("release mv");
+    let out = r.wait().expect("outcome");
+    assert_eq!(out.code(), 143, "{out:?}");
+    assert_eq!(
+        fs::read(dst.join("first")).expect("finished first"),
+        b"first"
+    );
+    assert!(!first.exists());
+    assert_eq!(fs::read(second).expect("second kept"), b"second");
+    assert!(!dst.join("second").exists());
+    fs::remove_dir_all(d).expect("cleanup");
+}
+
 #[test]
 fn delete_guard_refuses_placeholders() {
     let (conn, launch, env) = (conn(), Value::Null, ops_env());
@@ -648,10 +1002,7 @@ fn copy_and_move_many_argv_quote_and_guard() {
     let copy = ops
         .copy_many_argv(&[b"/t/a b".as_slice(), b"/t/it's".as_slice()], b"/t/dst")
         .expect("copy");
-    assert_eq!(
-        last(copy),
-        b"cp -R -p -- '/t/a b' '/t/it'\"'\"'s' /t/dst/".to_vec()
-    );
+    assert!(last(copy).ends_with(b" sh /t/dst 0 '/t/a b' '/t/it'\"'\"'s'"));
     let mv = ops
         .move_many_argv(&[b"/t/a".as_slice()], b"/t/it's dir")
         .expect("move");
@@ -666,7 +1017,7 @@ fn copy_and_move_many_argv_quote_and_guard() {
         "{cmd_s}"
     );
     assert!(cmd.starts_with(b"exec sh -c "), "{cmd_s}");
-    assert!(cmd.ends_with(b" sh '/t/it'\"'\"'s dir' /t/a"), "{cmd_s}");
+    assert!(cmd.ends_with(b" sh '/t/it'\"'\"'s dir' 0 /t/a"), "{cmd_s}");
     // Refused sources and empty targets.
     for bad in [&b""[..], b"/", b"//", b".", b"./", b"..", b"../"] {
         assert!(
@@ -1010,7 +1361,7 @@ fn a_typed_password_lifts_batch_mode() {
     let launch = Value::Null;
     let env = Env {
         which: Box::new(|n| (n == "sshpass").then(|| "/usr/bin/sshpass".to_owned())),
-        control_dir: None,
+        control_dir: Some("/run/user/1000/termigator".into()),
         home: None,
     };
     let text = |argv: Vec<Vec<u8>>| {
@@ -1047,6 +1398,24 @@ fn a_typed_password_lifts_batch_mode() {
             && !after.contains("s3cret"),
         "{after}"
     );
+    let prefix = ops
+        .resume_prefix_argv(b"/file with spaces", 7)
+        .expect("prefix check");
+    let plain = text(prefix.clone());
+    assert!(plain.starts_with("sshpass -e ssh -T"), "{plain}");
+    assert!(
+        plain.contains("ControlMaster=auto") && plain.contains("ControlPath="),
+        "{plain}"
+    );
+    assert!(
+        !plain.contains("BatchMode") && !plain.contains("s3cret"),
+        "{plain}"
+    );
+    let ungated = text(termigator_core::remote::transfers::ungated_argv(&prefix));
+    assert!(
+        ungated.contains("ControlMaster=no") && !ungated.contains("ControlMaster=auto"),
+        "{ungated}"
+    );
 }
 
 /// The terminal-user probe runs only over the shared connection, and its script lists processes.
@@ -1082,7 +1451,7 @@ fn user_probe_needs_the_control_master() {
         launch: &off,
         env: &shared,
     };
-    assert!(ops.user_probe_argv().is_err());
+    assert_eq!(ops.user_probe_argv(), Err(String::new()), "said to nobody");
     let none = ops_env(); // no ControlPath directory (Windows)
     let ops = RemoteOps {
         conn: &conn,

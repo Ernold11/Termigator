@@ -22,7 +22,6 @@ FocusScope {
     readonly property alias saveQuestion: dialogs.saveQuestionBox
     readonly property alias prompt: dialogs.promptDialog
     readonly property alias deleteFolderDialog: dialogs.deleteFolder
-    readonly property alias testDialog: dialogs.connectionTestDialog
     // Selected rows (sorted) and the current row; both reset with the model.
     property var selection: []
     property int currentRow: -1
@@ -40,6 +39,64 @@ FocusScope {
     property QQC2.Menu shellMenu: null
     readonly property var tools: hostModel.tools()
     readonly property var iconChoices: hostModel.iconChoices()
+    // The registry includes background tabs and tabs in detached windows.
+    readonly property var sessionConnections: {
+        const area = shell.panesArea;
+        const running = [];
+        const lost = [];
+        for (const tab of area ? area.tabList : []) {
+            if (!tab.conn || tab.closingByUser)
+                continue;
+            // Still logging in: neither.
+            if (tab.live && !tab.connecting)
+                running.push(tab.conn);
+            // (A container's shell may end with ssh's code for a failed connection.)
+            else if (tab.transportLost || tab.connectionFailed && !tab.workload)
+                lost.push(tab.conn);
+        }
+        return {running, lost};
+    }
+    property var openHostIndices: []
+    property var lostHostIndices: []
+    readonly property alias workloadDiscovery: discovery
+    property var availabilityByHost: ({})
+    property bool availabilityEnabled: false
+    property double availabilityNow: Date.now()
+
+    onSessionConnectionsChanged: updateHostSessions()
+    onOpenHostIndicesChanged: Qt.callLater(updateAvailability)
+    onVisibleChanged: Qt.callLater(updateAvailability)
+
+    function updateAvailability() {
+        hostModel.watchAvailability(visible && shell.sidebarVisible && shell.sideTabBar.currentIndex === 0,
+            JSON.stringify(openHostIndices));
+    }
+
+    Timer {
+        interval: 30000
+        repeat: true
+        running: panel.availabilityEnabled
+        onTriggered: panel.availabilityNow = Date.now()
+    }
+
+    function updateHostSessions() {
+        openHostIndices = hostModel.openHostIndices(JSON.stringify(sessionConnections.running));
+        lostHostIndices = hostModel.openHostIndices(JSON.stringify(sessionConnections.lost));
+    }
+
+    function refreshWorkloads(index) {
+        discovery.refreshManually(index);
+    }
+
+    HostsWorkloads {
+        id: discovery
+        sidebar: panel
+        Component.onCompleted: {
+            panel.shell.workloadTargets = () => discovery.targets();
+            panel.shell.workloadRow = (conn, workload) => discovery.rowOf(conn, workload);
+            panel.shell.refreshWorkload = conn => discovery.refresh(discovery.keyOf(conn), false);
+        }
+    }
 
     objectName: "hostsPanel"
 
@@ -83,6 +140,11 @@ FocusScope {
 
     function toggle(row) {
         return selectionOps.toggle(row);
+    }
+
+    // Called before anything that needs the list as it will be.
+    function finishFold() {
+        selectionOps.finishFold(-1);
     }
 
     function reveal(kind, index) {
@@ -137,9 +199,7 @@ FocusScope {
             shell.openEditor(kind, hostModel.entryJson(i.kind, i.index), "", data => store(hostModel.storeEntry(kind, i.kind, i.index, data)));
     }
 
-    // "Add to Hosts…" on a tab (shell.saveToHosts): the editor with the tab's connection, without
-    // its secrets. One that is saved already (same name, or same protocol, host, port and user)
-    // asks first: Yes edits that entry (it keeps its own password), No adds a new one.
+    // Offer Update only for the same target and route, so the entry keeps only its own secrets.
     function saveFromTab(conn) {
         if (!shell.openEditor)
             return;
@@ -192,6 +252,7 @@ FocusScope {
 
     // F2 / Rename: the name in place in the row, for entries and folders (not Recent).
     function startRename(row) {
+        row = selectionOps.finishFold(row);
         const i = info(row);
         if (!i || i.kind === "recent")
             return;
@@ -271,6 +332,19 @@ FocusScope {
             openEntry({ kind: "connection", index: i });
     }
 
+    function connectSideBySide(indices) {
+        // The regular bulk actions use config order. This layout follows the visible list
+        // instead, counting a connection selected in both Recent and its folder only once.
+        const remaining = new Set(indices);
+        const entries = [];
+        for (const row of selection) {
+            const i = info(row);
+            if (i && i.kind === "connection" && remaining.delete(i.index))
+                entries.push(hostModel.openJson(i.kind, i.index));
+        }
+        Qt.callLater(shell.panesArea.connectSideBySide, entries);
+    }
+
     function bulkApply(indices, changes) {
         finish(hostModel.bulkApply(indices, JSON.stringify(changes)));
     }
@@ -283,7 +357,7 @@ FocusScope {
     function bulkMove(indices) {
         const choices = ["(top level)"].concat(hostModel.groupNames());
         prompt.ask(qsTr("Move to folder"), qsTr("Folder for %1 entries (type a new name to create it):").arg(indices.length), "", choices, 0, name => bulkApply(indices, {
-            "group": name === "(top level)" ? "" : name
+            "group": name
         }));
     }
 
@@ -304,7 +378,7 @@ FocusScope {
     }
 
     function testConnection(index) {
-        testDialog.test(hostModel.entryJson("connection", index));
+        shell.panes.testConnection(hostModel.entryJson("connection", index));
     }
 
     function runNettool(key, index) {
@@ -349,13 +423,6 @@ FocusScope {
 
     // ---- keys: forwarded to HostsKeys.qml ----------------------------------------------
 
-    function deleteKey() { return keys.deleteKey(); }
-    function cancelKey() { return keys.cancelKey(); }
-    function parentRow(row) { return keys.parentRow(row); }
-    function sideKey(right) { return keys.sideKey(right); }
-    function moveKey(delta) { return keys.moveKey(delta); }
-    function menuKey() { return keys.menuKey(); }
-    function navigate(row, modifiers) { return keys.navigate(row, modifiers); }
     function listKey(event) { return keys.listKey(event); }
 
     // ---- menus: forwarded to HostsMenus.qml ---------------------------------------------
@@ -373,8 +440,8 @@ FocusScope {
 
     function dropTarget(x, y) {
         const row = listView.indexAt(x, y + listView.contentY);
-        const item = row >= 0 ? listView.itemAtIndex(row) : null;
-        const fraction = item ? (y + listView.contentY - item.y) / item.height : 0;
+        const item = row >= 0 ? (listView.itemAtIndex(row) as HostRow) : null;
+        const fraction = item ? Math.min(1, (y + listView.contentY - item.y) / item.bodyHeight) : 0;
         return {
             "row": row,
             "fraction": fraction
@@ -410,6 +477,9 @@ FocusScope {
         hostModel.refresh();
         shell.listSummary = Qt.binding(() => hostModel.status);
         shell.saveToHosts = conn => panel.saveFromTab(conn);
+        shell.recentHosts = hostModel.recentHosts();
+        shell.openRecentHost = index => panel.openEntry({kind: "connection", index: index});
+        Qt.callLater(updateAvailability);
         const a = shell.shellActions;
         const live = (id, hook) => {
             const act = a.actions[id];
@@ -472,10 +542,12 @@ FocusScope {
         property string keptFilter: ""
 
         onModelAboutToBeReset: {
+            selectionOps.dropFold();
             keptY = listView.contentY - listView.originY;
             keptFilter = panel.search.text;
         }
         onModelReset: {
+            Qt.callLater(panel.updateAvailability);
             panel.selection = [];
             panel.currentRow = -1;
             panel.anchorRow = -1;
@@ -497,7 +569,28 @@ FocusScope {
         target: panel.shell.controller
 
         function onConfigChanged() {
+            panel.finishFold();
+            panel.updateHostSessions();
+            discovery.sync();
             hostModel.refresh();
+            panel.shell.recentHosts = hostModel.recentHosts();
+            Qt.callLater(panel.updateAvailability);
+        }
+    }
+
+    Connections {
+        target: panel.shell.sideTabBar
+        function onCurrentIndexChanged() {
+            Qt.callLater(panel.updateAvailability);
+        }
+    }
+
+    Connections {
+        target: hostModel
+        function onAvailabilityChanged(statuses, enabled) {
+            panel.availabilityByHost = statuses;
+            panel.availabilityEnabled = enabled;
+            panel.availabilityNow = Date.now();
         }
     }
 
@@ -515,7 +608,6 @@ FocusScope {
         panel: panel
         Layout.fillWidth: true
     }
-
 
         QQC2.Frame {
             Layout.fillWidth: true
@@ -578,6 +670,7 @@ FocusScope {
                         preventStealing: true
                         onPressed: mouse => {
                             listView.forceActiveFocus(Qt.MouseFocusReason);
+                            panel.finishFold();
                             if (!(mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
                                 panel.setCurrent(-1, true);
                             if (mouse.button === Qt.RightButton)
@@ -614,6 +707,22 @@ FocusScope {
                     delegate: HostRow {
                         id: rowItem
 
+                        required property int connectionIndex
+
+                        fold: index > selectionOps.foldHeader && index <= selectionOps.foldLast ? selectionOps.fold : 1
+                        turn: index === selectionOps.foldHeader ? selectionOps.fold : expanded ? 1 : 0
+
+                        sessionOpen: panel.openHostIndices.includes(connectionIndex)
+                        sessionLost: !sessionOpen && panel.lostHostIndices.includes(connectionIndex)
+                        availabilityEnabled: panel.availabilityEnabled && connectionIndex >= 0
+                        availability: {
+                            const result = panel.availabilityByHost[connectionIndex];
+                            return result && (!result.expires || result.expires > panel.availabilityNow) ? result : null;
+                        }
+                        readonly property string workloadHost: draggable ? discovery.hostKeys[connectionIndex] ?? "" : ""
+                        workloadInfo: discovery.results[workloadHost] ?? null
+                        workloadNeedle: discovery.needle
+                        workloadsExpanded: foundWorkloads.length > 0 || discovery.expanded(workloadHost)
                         compact: !panel.detailed
                         labelBadge: panel.labelBadges
                         selected: panel.selection.includes(index)
@@ -630,6 +739,26 @@ FocusScope {
                                 rowItem.renameError = err;
                         }
                         onCancelRequested: panel.cancelRename(false)
+                        onWorkloadsToggled: expanded => discovery.setExpanded(workloadHost, expanded)
+                        onWorkloadsRefresh: panel.refreshWorkloads(connectionIndex)
+                        onWorkloadCopy: text => panel.shell.panesArea?.copyText(text)
+                        onWorkloadNavigate: delta => {
+                            listView.forceActiveFocus(Qt.ShortcutFocusReason);
+                            panel.setCurrent(Math.min(index + delta, listView.count - 1), true);
+                        }
+                        onWorkloadFocused: child => {
+                            panel.currentRow = index;
+                            const p = child.mapToItem(listView, 0, 0);
+                            if (p.y < 0)
+                                listView.contentY += p.y;
+                            else if (p.y + child.height > listView.height)
+                                listView.contentY += p.y + child.height - listView.height;
+                        }
+                        onWorkloadRequested: workload => {
+                            const entry = hostModel.openJson("connection", connectionIndex);
+                            if (entry !== "" && panel.shell.panesArea)
+                                panel.shell.panesArea.openWorkload(entry, workload);
+                        }
 
                         MouseArea {
                             id: rowMouse
@@ -638,7 +767,8 @@ FocusScope {
                             property bool dragging: false
                             property bool pendingSingle: false
 
-                            anchors.fill: parent
+                            width: rowItem.width
+                            height: rowItem.bodyHeight
                             enabled: !rowItem.editing // clicks go to the rename field
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             // The list is interactive only for the wheel: it must not take a fast drag.
@@ -653,6 +783,10 @@ FocusScope {
                                 const shift = mouse.modifiers & Qt.ShiftModifier;
                                 if (mouse.button === Qt.LeftButton && rowItem.arrowHit(mouse.x)) {
                                     panel.toggle(rowItem.index);
+                                    return;
+                                }
+                                if (selectionOps.foldHeader >= 0) {
+                                    selectionOps.pressDuringFold(rowItem.index, mouse.button, mouse.modifiers, mapToItem(listView, mouse.x, mouse.y));
                                     return;
                                 }
                                 if (shift && panel.anchorRow >= 0) {

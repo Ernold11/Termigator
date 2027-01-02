@@ -44,6 +44,7 @@ Item {
     readonly property int pointSize: Math.max(1, fontSize + tab.zoom)
     property string scheme: look.scheme
     property bool finished: false
+    property bool logsCompleted: false
     property string overlayText: ""
     property string stateIcon: ""
     property string stateTip: ""
@@ -105,11 +106,17 @@ Item {
     }
 
     function saveOutput() {
-        host.askSave(qsTr("Save terminal output"), core.homeFile("termigator-terminal-output.txt"), [qsTr("Text files (*.txt)"), qsTr("All files (*)")], path => {
+        const log = tab.workload?.logs === true;
+        host.askSave(log ? qsTr("Save the log") : qsTr("Save terminal output"), core.homeFile(log ? tab.workload.name + ".log" : "termigator-terminal-output.txt"),
+            [log ? qsTr("Log files (*.log)") : qsTr("Text files (*.txt)"), qsTr("All files (*)")], path => {
             const err = core.saveOutputText(path, ext.history);
             if (err !== "")
-                area.message(err);
-        });
+                message(err);
+        }, area.logWindowOf(tab));
+    }
+
+    function message(text) {
+        (area.logWindowOf(tab) ?? area).message(text);
     }
 
     // Replaces this tab by a fresh session in the same slot (the R key, auto-reconnect). The
@@ -155,16 +162,19 @@ Item {
             tab.text = e.v;
             break;
         case "tip":
-            stateTip = e.v;
+            stateTip = logsCompleted ? "" : e.v;
             break;
         case "icon":
-            stateIcon = e.v;
+            stateIcon = logsCompleted ? "" : e.v;
+            break;
+        case "connecting":
+            tab.connecting = e.v;
             break;
         case "logmarker":
             logOn = e.v;
             break;
         case "overlay":
-            overlayText = e.v;
+            overlayText = logsCompleted ? "" : e.v;
             break;
         case "overlay_hide":
             overlayText = "";
@@ -200,11 +210,11 @@ Item {
             ext.monitorActivity = true; // Konsole reports activity once per arming
             break;
         case "notify":
-            if (!tab.closingByUser && area.disconnectNotice)
+            if (!logsCompleted && !tab.closingByUser && area.disconnectNotice)
                 area.disconnectNotice(tab, e.label, e.lived);
             break;
         case "warn":
-            area.message(e.v);
+            message(e.v);
             break;
         }
     }
@@ -218,6 +228,10 @@ Item {
     }
 
     function begin() {
+        if (tab.workload?.logs === true)
+            tab.multiexecExcluded = true;
+        tab.workloadHost = "";
+        tab.workloadResult = null;
         const c = host.carry;
         host.carry = null;
         look = readLook();
@@ -250,6 +264,8 @@ Item {
     }
 
     function teardown() {
+        tab.workloadHost = "";
+        tab.workloadResult = null;
         pollTimer.stop();
         deadline.stop();
         core.stopLog();
@@ -262,7 +278,8 @@ Item {
     ExternalSession {
         id: ext
 
-        clipboardWriteAllowed: s.look.clipboard_write ?? true
+        // A log holds what others wrote: opening it must not change the clipboard.
+        clipboardWriteAllowed: (s.look.clipboard_write ?? true) && s.tab.workload?.logs !== true
     }
 
     TerminalCore {
@@ -275,7 +292,14 @@ Item {
         // A parked start failed after the gate let it through: like a
         // synchronous error from start().
         onStartFailed: err => s.failStart(err)
-        onExited: {
+        onExited: transportLost => {
+            // The end of a container's log is no lost session; an error of the engine is in the tab.
+            s.logsCompleted = s.tab.workload?.logs === true && !core.sshFailed();
+            s.tab.workloadHost = "";
+            s.tab.workloadResult = null;
+            s.tab.transportLost = transportLost;
+            s.tab.connecting = false;
+            s.tab.connectionFailed = core.sshFailed();
             s.finished = true;
             pollTimer.stop();
             host.refreshMultiexec();
@@ -292,6 +316,8 @@ Item {
             s.remoteCwd = path;
             s.remoteDirectoryChanged(path);
         }
+        onWorkloadsReady: machine => s.tab.workloadHost = machine
+        onWorkloadsDiscovered: workloads => s.tab.workloadResult = workloads
         // _on_distro_detected: only for SSH entries opened from the list.
         onDistroDetected: id => {
             if (!s.tab.detectDistro || typeof s.tab.conn !== "object" || s.tab.conn === null)

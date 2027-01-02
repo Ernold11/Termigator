@@ -15,7 +15,7 @@ import Termigator.Terminal
 //   viewFor(tab)         the tab's TerminalView where it is shown, or null
 //   toggleLog / toggleRecording / broadcast / setMultiexec   Session menu, tab menu
 //   copyText(text)       the clipboard
-//   askSave(title, path, filters, fn)   a save dialog; fn(localPath) once accepted
+//   askSave(title, path, filters, fn, window)   a save dialog; fn(localPath) once accepted
 //
 // It registers the handlers of Edit → Copy / Paste / Find, View → Zoom, Session → Log / Record /
 // MultiExec / Broadcast on the shell's actions, and keeps `shell.multiexecTargets` and the
@@ -82,8 +82,9 @@ Item {
         return "file://" + s.split("/").map(x => /^[A-Za-z]:$/.test(x) ? x : encodeURIComponent(x)).join("/");
     }
 
-    function askSave(title, path, filters, fn) {
+    function askSave(title, path, filters, fn, parentWindow) {
         saveHandler = fn;
+        saveDialog.parentWindow = parentWindow || shell;
         saveDialog.title = title;
         saveDialog.nameFilters = filters;
         saveDialog.currentFile = fileUrl(path);
@@ -312,6 +313,8 @@ Item {
             QQC2.TextField {
                 id: broadcastField
 
+                objectName: "broadcastField"
+
                 Layout.fillWidth: true
                 Layout.minimumWidth: 420
                 Accessible.name: qsTr("Text to send")
@@ -338,6 +341,8 @@ Item {
     }
 
     Component.onCompleted: {
+        // Live while tabs open, connect, close or are excluded; MultiExec.targets stays empty while off.
+        shell.multiexecEligible = Qt.binding(() => thost.multiexecTargets().length);
         const a = shell.shellActions;
         a.handle("edit.copy", () => withView(v => v.copy()));
         a.handle("edit.paste", () => withView(v => v.paste()));

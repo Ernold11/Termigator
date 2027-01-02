@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use cxx_qt_lib::QString;
 use serde_json::Value as J;
 use termigator_core::config::doc::Value;
-use termigator_core::config::model::{section, value_str};
+use termigator_core::config::model::value_str;
 use termigator_core::text::session_log::LocalTime;
 
 use crate::shell_qobj::AppState;
@@ -29,7 +29,7 @@ pub(super) fn local_time() -> LocalTime {
 
 /// The `launch` mapping of the shared config (one borrow, taken by the caller).
 pub(super) fn launch_options(app: &mut AppState) -> Value {
-    section(&app.cfg, "launch").clone()
+    crate::look::launch(&app.cfg)
 }
 
 pub(super) fn home_dir() -> PathBuf {

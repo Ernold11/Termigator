@@ -30,6 +30,8 @@ pub struct TabRecord {
     pub conn: Option<Value>,
     /// The inner shell command, used when there is no connection.
     pub inner: String,
+    /// The container or guest the tab is open in, on the host of `conn`.
+    pub workload: Option<Value>,
 }
 
 impl TabRecord {
@@ -50,6 +52,9 @@ impl TabRecord {
                 pairs.push(("conn", Value::Map(kept)));
             }
             _ => pairs.push(("inner", Value::Str(self.inner.clone()))),
+        }
+        if let Some(workload) = &self.workload {
+            pairs.push(("workload", workload.clone()));
         }
         map(pairs)
     }
@@ -79,6 +84,8 @@ pub struct RestoreTab {
     pub title: String,
     /// How to build the command: a connection entry or an inner shell command.
     pub source: RestoreSource,
+    /// The container or guest to open on the host of `source`, checked.
+    pub workload: Option<Value>,
     /// Already moved into a window of its own.
     pub detached: bool,
 }
@@ -94,8 +101,8 @@ pub struct Restored {
 }
 
 /// Rebuild the layout of `snap` and list the tabs to open, in this order:
-/// pane by pane depth-first, then the detached ones. `connections` are the saved entries.
-pub fn restore(snap: &Value, connections: &[Value]) -> Restored {
+/// pane by pane depth-first, then the detached ones. `cfg` holds the saved entries and credentials.
+pub fn restore(snap: &Value, cfg: &Value) -> Restored {
     let mut panes = Panes::new();
     let mut tabs = Vec::new();
     if !matches!(snap, Value::Map(_)) {
@@ -117,7 +124,7 @@ pub fn restore(snap: &Value, connections: &[Value]) -> Restored {
     let mut cx = Build {
         panes: &mut panes,
         tabs: &mut tabs,
-        connections,
+        cfg,
         placed_main: &mut placed_main,
     };
     cx.node(snap, &mut root, true);
@@ -137,7 +144,7 @@ pub fn restore(snap: &Value, connections: &[Value]) -> Restored {
     panes.active = 0;
     if let Some(Value::Seq(det)) = snap.get("detached") {
         for r in det {
-            if let Some(t) = reopen(&mut panes, r, 0, connections)
+            if let Some(t) = reopen(&mut panes, r, 0, cfg)
                 && panes.detach_tab(t.tab).is_ok()
             {
                 tabs.push(RestoreTab {
@@ -153,7 +160,7 @@ pub fn restore(snap: &Value, connections: &[Value]) -> Restored {
 struct Build<'a> {
     panes: &'a mut Panes,
     tabs: &'a mut Vec<RestoreTab>,
-    connections: &'a [Value],
+    cfg: &'a Value,
     placed_main: &'a mut bool,
 }
 
@@ -208,7 +215,7 @@ impl Build<'_> {
         into.sizes.push(0);
         if let Some(Value::Seq(recs)) = node.get("tabs") {
             for r in recs {
-                if let Some(t) = reopen(self.panes, r, id, self.connections) {
+                if let Some(t) = reopen(self.panes, r, id, self.cfg) {
                     self.tabs.push(t);
                 }
             }
@@ -245,13 +252,8 @@ fn apply_sizes(node: &Value, split: &mut Split) {
 
 /// Reopen one `tabs`/`detached` record: a tab added to `pane`, or `None` when the record is not
 /// a mapping, has neither a usable connection nor an inner command, or names a protocol that has
-/// no embedded tab (RDP, VNC).
-fn reopen(
-    panes: &mut Panes,
-    rec: &Value,
-    pane: PaneId,
-    connections: &[Value],
-) -> Option<RestoreTab> {
+/// no embedded tab (RDP, VNC) or a container that cannot be opened (never the host instead).
+fn reopen(panes: &mut Panes, rec: &Value, pane: PaneId, cfg: &Value) -> Option<RestoreTab> {
     if !matches!(rec, Value::Map(_)) {
         return None;
     }
@@ -259,19 +261,17 @@ fn reopen(
         Some(t) if truthy(t) => value_str(t),
         _ => "Session".to_owned(),
     };
+    let workload = match rec.get("workload") {
+        Some(w) => Some(crate::remote::containers::saved_workload(w)?),
+        None => None,
+    };
     let source = match rec.get("conn") {
         Some(conn @ Value::Map(_)) => {
-            let key = |c: &Value| ["host", "user", "port", "label"].map(|k| c.get(k).cloned());
-            let want = key(conn);
-            let matched = connections.iter().position(|c| {
-                matches!(c, Value::Map(_))
-                    && key(c).iter().zip(&want).all(|(a, b)| match (a, b) {
-                        (Some(a), Some(b)) => a.loose_eq(b),
-                        (None, None) => true,
-                        (Some(v), None) | (None, Some(v)) => matches!(v, Value::Null),
-                    })
-            });
-            let entry = matched.map_or_else(|| conn.clone(), |i| connections[i].clone());
+            let matched = crate::hosttree::current_entry_index(cfg, conn);
+            let entry = match (matched, cfg.get("connections")) {
+                (Some(i), Some(Value::Seq(entries))) => entries[i].clone(),
+                _ => conn.clone(),
+            };
             if ![PROTOCOL_SSH, PROTOCOL_TELNET, PROTOCOL_SERIAL]
                 .contains(&connection_protocol(&entry))
             {
@@ -279,6 +279,7 @@ fn reopen(
             }
             RestoreSource::Connection { entry, matched }
         }
+        _ if workload.is_some() => return None,
         _ => {
             let inner = rec
                 .get("inner")
@@ -298,6 +299,7 @@ fn reopen(
         pane,
         title,
         source,
+        workload,
         detached: false,
     })
 }

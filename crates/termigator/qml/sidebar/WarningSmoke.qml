@@ -1,10 +1,10 @@
 import QtQuick
 
 // Offscreen check of the warning crocodile (tests/warning_smoke.rs). The config holds "silent",
-// a local port that accepts and sends nothing (no SSH greeting): both connection tests (the host
-// list's and the editor's) show croc-warning instead of the pass, a refused port still shows the
+// a local port that accepts and sends nothing (no SSH greeting): the connection test (opened from the
+// host list and from the editor) show croc-warning instead of the pass, a refused port still shows the
 // failure, and the warning message box and the import question carry croc-warning too. Grabs the
-// two test windows next to the smoke shot (probe-list.png, probe-editor.png); quits with 0.
+// test window next to the smoke shot (probe-editor.png); quits with 0.
 Item {
     id: check
 
@@ -13,6 +13,7 @@ Item {
     property var panel: null
     property var editor: null
     property var test: null
+    property var tools: null
 
     function fail(reason) {
         console.error("termigator warning smoke: FAILED at step " + step + ": " + reason);
@@ -49,34 +50,38 @@ Item {
         item.grabToImage(r => console.log("termigator warning smoke: grab " + file, r.saveToFile(path)));
     }
 
+    function silentRow() {
+        for (let r = 0; r < panel.list.count; ++r)
+            if (panel.hosts.row(r).label === "silent")
+                return r;
+        return -1;
+    }
+
     function silentJson() {
-        for (let r = 0; r < panel.list.count; ++r) {
-            const row = panel.hosts.row(r);
-            if (row.label === "silent")
-                return panel.hosts.entryJson("connection", row.index);
-        }
-        return "";
+        return panel.hosts.entryJson("connection", panel.hosts.row(silentRow()).index);
     }
 
     readonly property var steps: [
         () => {
             panel = all(shell.contentItem, i => i.objectName === "hostsPanel")[0];
-            expect(panel && silentJson() !== "", "no host list or no 'silent' host");
-            panel.testDialog.test(silentJson());
+            expect(panel && silentRow() >= 0, "no host list or no 'silent' host");
+            tools = all(shell.contentItem, i => "lastNotice" in i)[0];
+            panel.testConnection(panel.hosts.row(silentRow()).index);
+            test = tools.lastTest;
+            expect(test && test.visible && test.title === "Test connection — silent", "the host list opened " + (test && test.title));
         },
         // The host list's test: reachable, no greeting -> the warning; the steps are icons, not glyphs.
         () => {
-            const r = panel.testDialog.report;
-            if (r === null)
+            if (test.running)
                 return false;
-            expect(r.ok === true && r.warn === true && r.headline.includes("is reachable"), "report " + JSON.stringify(r));
-            shows(panel.testDialog.contentItem, "warning");
-            const marks = all(panel.testDialog.contentItem, i => i.objectName === "stepMark").map(i => String(i.source)).filter(s => s !== "");
-            expect(marks.length === r.steps.length && marks.includes("emblem-success") && marks.includes("emblem-information"), "step icons " + JSON.stringify(marks));
-            grab(panel.testDialog.contentItem.parent, "probe-list.png"); // the popup with its frame
+            expect(test.outcome === true && test.doubtful === true && test.headline.includes("is reachable"), "report " + test.headline);
+            shows(test.contentItem, "warning");
+            const marks = all(test.contentItem, i => i.objectName === "stepMark").map(i => String(i.source)).filter(s => s !== "");
+            expect(marks.length === test.steps.length && marks.includes("emblem-success") && marks.includes("emblem-information"), "step icons " + JSON.stringify(marks));
+            test.close();
         },
         () => {
-            panel.testDialog.test(JSON.stringify({
+            test = tools.testConnection(JSON.stringify({
                 "label": "refused",
                 "host": "127.0.0.1",
                 "port": 1,
@@ -84,12 +89,11 @@ Item {
             }));
         },
         () => {
-            const r = panel.testDialog.report;
-            if (r === null)
+            if (test.running)
                 return false;
-            expect(r.ok === false && r.warn === false, "refused report " + JSON.stringify(r));
-            shows(panel.testDialog.contentItem, "failed");
-            panel.testDialog.close();
+            expect(test.outcome === false && !test.doubtful, "refused report " + test.headline);
+            shows(test.contentItem, "failed");
+            test.close();
             // The editor's own test of the same host.
             editor = shell.openEditor("ssh", silentJson(), "", () => {});
             const button = all(editor.contentItem, i => "clicked" in i && "text" in i && String(i.text).replace("&", "") === "Test connection…")[0];

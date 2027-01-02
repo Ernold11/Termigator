@@ -98,17 +98,21 @@ fn toggle_and_show_round_trip() {
     assert!(socket_alive(&p));
     let mode = std::fs::metadata(&p).expect("md").permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    let p2 = p.clone();
-    let t = std::thread::spawn(move || {
-        (
-            send(&p2, "toggle", "tok-1"),
-            send(&p2, "show", ""),
-            send(&p2, "toggle", ""),
-        )
+    let target = |key: &str| (key == "TERMIGATOR_CONTROL_SOCKET").then(|| p.as_os_str().to_owned());
+    let seen = std::thread::scope(|s| {
+        let client = s.spawn(|| {
+            (
+                send_command(&target, "toggle", "tok-1"),
+                send(&p, "show", ""),
+                send(&p, "toggle", ""),
+            )
+        });
+        let seen = answer(&server, 3, true);
+        let (a, b, c) = client.join().expect("join");
+        assert!(a.expect("a") && b.expect("b") && c.expect("c"));
+        seen
     });
-    let seen = answer(&server, 3, true);
-    let (a, b, c) = t.join().expect("join");
-    assert!(a.expect("a") && b.expect("b") && c.expect("c"));
+    assert_eq!(seen[2], (Command::Toggle, String::new()));
     assert_eq!(seen[0], (Command::Toggle, "tok-1".into()));
     assert_eq!(seen[1], (Command::Show, String::new()));
 }

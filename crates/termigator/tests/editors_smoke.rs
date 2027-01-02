@@ -23,7 +23,16 @@ fn connection_editors_work_offscreen() {
     .expect("jump key");
     // Owner only, like a real key (else the field warns that OpenSSH would refuse it).
     termigator_core::platform::set_private_file(&keys.join("jump_key")).expect("chmod");
-    let log = common::run_check("u5-editors", config, "editors/EditorsSmoke.qml");
+    let home = keys.to_str().expect("UTF-8 test home");
+    let mut run = common::launch_env(
+        "u5-editors",
+        config,
+        &["--smoke-check=editors/EditorsSmoke.qml"],
+        &[("HOME", home), ("USERPROFILE", home), ("SSH_AUTH_SOCK", "")],
+    );
+    let status = run.wait(60, |_| {});
+    let log = run.log();
+    assert!(status.success(), "exit {status}, stderr:\n{log}");
     assert!(
         log.contains("termigator editors smoke: ok"),
         "stderr:\n{log}"

@@ -10,9 +10,11 @@ Rectangle {
     required property bool dark
     required property color accent
     required property bool panelRight
-    // Breeze Dark / Breeze Light: window, text.
-    readonly property color base: dark ? "#202326" : "#eff0f1"
-    readonly property color ink: dark ? "#fcfcfc" : "#232629"
+    // {window, text, terminal} of the Termigator style's theme (PreferencesController.themes), null
+    // with another style: Breeze Dark / Breeze Light.
+    property var own: null
+    readonly property color base: own ? own.window : dark ? "#202326" : "#eff0f1"
+    readonly property color ink: own ? own.text : dark ? "#fcfcfc" : "#232629"
 
     implicitWidth: Kirigami.Units.gridUnit * 9
     implicitHeight: Kirigami.Units.gridUnit * 6
@@ -50,13 +52,14 @@ Rectangle {
         y: 14
         width: preview.width - panel.width - 2
         height: preview.height - y - 1
-        color: "#232627"
+        color: preview.own ? preview.own.terminal : "#232627"
 
-        // The active tab's line.
+        // The active tab: its line, filled in the Termigator style.
         Rectangle {
-            y: -14
+            y: preview.own ? -12 : -14
             width: parent.width / 2
-            height: 3
+            height: preview.own ? 10 : 3
+            radius: preview.own ? 3 : 0
             color: preview.accent
         }
         Text {

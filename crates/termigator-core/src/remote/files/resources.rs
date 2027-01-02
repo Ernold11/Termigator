@@ -299,7 +299,7 @@ impl FilesService {
     /// Asks for the active target's resource metrics: this computer's through the adapter, off
     /// the window thread, a host's through one side command or the footer's own shell. One request is in flight at a time; no target clears them.
     pub fn refresh_resources(&mut self, ctx: &FilesCtx<'_>) -> Vec<FilesEffect> {
-        if self.resources_off || !self.panel.has_target() {
+        if self.resources_off || !self.panel.has_target() || self.is_container() {
             return self.reset_resources();
         }
         if self.resources_inflight || self.resources_failures >= RESOURCE_TRIES {

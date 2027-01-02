@@ -6,12 +6,16 @@ use crate::config::environments;
 /// Launch errors by entry index, kept while one search runs (see [`HostList::rebuild`]).
 pub(super) type LaunchErrors = std::collections::HashMap<usize, Option<String>>;
 
+/// See [`HostList::set_workload_names`].
+pub(super) type WorkloadNames = std::collections::HashMap<usize, String>;
+
 /// The command builders and the serial summary for [`hosttree::build`].
 struct SidebarHooks<'a> {
     cfg: &'a Value,
     /// A search asks every entry for its launch error at each key (the slow part of a search):
     /// the answers of the earlier keys, when the config is still the same.
     memo: Option<&'a std::cell::RefCell<LaunchErrors>>,
+    workloads: Option<&'a WorkloadNames>,
 }
 
 impl Hooks for SidebarHooks<'_> {
@@ -30,6 +34,12 @@ impl Hooks for SidebarHooks<'_> {
         let err = build();
         memo.borrow_mut().insert(index, err.clone());
         err
+    }
+
+    fn workload_names(&self, index: usize) -> &str {
+        self.workloads
+            .and_then(|names| names.get(&index))
+            .map_or("", String::as_str)
     }
 
     fn serial_summary(&self, conn: &Value) -> String {
@@ -133,12 +143,12 @@ fn row_view(cfg: &Value, folders: &hosttree::FolderEnvironments, row: Row) -> Ro
     let environment_name = environments::name(cfg, &environment);
     let environment_color = environments::color(cfg, &environment);
     let mut tooltip = tooltip;
-    // Inherited = its folder shows the label right above it. A Recent copy has no folder above it,
+    // Inherited = its folder shows the label right above it. A shortcut has no folder above it,
     // so it shows the name itself.
     let environment_inherited = !environment.is_empty()
         && !from.is_empty()
         && !(row.kind == RowKind::Group && from == row.path)
-        && !row.in_recent;
+        && !row.is_shortcut();
     if !environment.is_empty() {
         let line = if !environment_inherited {
             format!("Label: {environment_name}")
@@ -190,8 +200,14 @@ pub(super) fn build_views(
     filter: &str,
     filter_collapsed: &BTreeSet<String>,
     memo: Option<&std::cell::RefCell<LaunchErrors>>,
+    workloads: &WorkloadNames,
 ) -> (Vec<RowView>, String, String) {
-    let tree = hosttree::build(cfg, state, filter, &SidebarHooks { cfg, memo });
+    let hooks = SidebarHooks {
+        cfg,
+        memo,
+        workloads: Some(workloads),
+    };
+    let tree = hosttree::build(cfg, state, filter, &hooks);
     let rows = if strip_space(filter).is_empty() {
         tree.rows
     } else {
@@ -215,7 +231,16 @@ pub fn reveal_entry(cfg: &Value, state: &mut TreeState, filter: &str, entry: Ent
     let filtering = !strip_space(filter).is_empty();
     // Without a search the rows do not depend on the builders' errors.
     let tree = if filtering {
-        hosttree::build(cfg, &all, filter, &SidebarHooks { cfg, memo: None })
+        hosttree::build(
+            cfg,
+            &all,
+            filter,
+            &SidebarHooks {
+                cfg,
+                memo: None,
+                workloads: None,
+            },
+        )
     } else {
         hosttree::build(cfg, &all, filter, &())
     };
@@ -264,7 +289,11 @@ pub fn drop_blocked(rows: &[Row], current: usize, selected: &[usize], target: us
 /// Where the rows `keep` of `old` are in `new` (by kind, index, folder path and Recent).
 pub fn remap_rows(old: &[Row], new: &[Row], keep: &[usize]) -> Vec<Option<usize>> {
     let same = |a: &Row, b: &Row| {
-        a.kind == b.kind && a.index == b.index && a.path == b.path && a.in_recent == b.in_recent
+        a.kind == b.kind
+            && a.index == b.index
+            && a.path == b.path
+            && a.in_recent == b.in_recent
+            && a.in_pinned == b.in_pinned
     };
     keep.iter()
         .map(|&k| {

@@ -2,6 +2,8 @@
 //! duplicates.
 
 use super::*;
+use crate::config::environments;
+use crate::config::groups::normalize_group_value;
 use crate::config::model::proxy_jump;
 use crate::config::model::value_int;
 use crate::credentials::apply_credential;
@@ -9,6 +11,7 @@ use crate::proto::rdp::RDP_DEFAULT_PORT;
 use crate::proto::ssh::normalize_proxy_jump_hops;
 use crate::proto::telnet::TELNET_DEFAULT_PORT;
 use crate::proto::vnc::VNC_DEFAULT_PORT;
+use crate::remote::listing::route_options;
 use crate::vault::is_sealed;
 
 /// Keys holding secrets, dropped at any depth (gateway hops, tunnels). `password_env` names a
@@ -62,59 +65,111 @@ pub(crate) fn entry_target(c: &Value) -> Option<(&'static str, String, i64, Stri
     Some((proto, host, port, user))
 }
 
-/// The saved connection `entry` would duplicate: the first in config order with the same label
-/// (case-folded) or the same target (protocol, host, port, user; serial: device).
+/// The saved connection with the same target and route, preferring label, then credential.
 pub fn matching_connection(cfg: &Value, entry: &Value) -> Option<usize> {
-    let label = casefold(&entry_label(entry));
-    let want = entry_target(entry);
-    let Some(Value::Seq(list)) = cfg.get("connections") else {
-        return None;
-    };
-    list.iter().position(|c| {
-        is_dict(c)
-            && (casefold(&entry_label(c)) == label || (want.is_some() && entry_target(c) == want))
-    })
+    matching_entry_index(cfg, entry, false)
 }
 
 /// The way to the target: one private address behind two jump hosts is two machines.
-fn entry_route(c: &Value) -> [String; 3] {
+pub(super) fn entry_route(c: &Value) -> [String; 3] {
     let hops = normalize_proxy_jump_hops(c).map_or_else(|_| proxy_jump(c), |hops| hops.join(","));
     let stripped = |key| strip_space(&text(c, key)).to_owned();
     [hops, stripped("ssh_gateway"), stripped("gateway")]
 }
 
 /// The saved connection a tab was opened from, as it is now: the same label, target **and** way
-/// there. Unlike [`matching_connection`] an edited host is no match, so a password saved for
-/// another server is never taken for the tab's. Of several, the one with the tab's credential.
+/// there. An edited host is no match, so a password saved for another server is never taken for
+/// the tab's.
 pub fn current_entry<'a>(cfg: &'a Value, tab: &Value) -> Option<&'a Value> {
-    let Some(Value::Seq(list)) = cfg.get("connections") else {
+    let Value::Seq(list) = cfg.get("connections")? else {
         return None;
+    };
+    current_entry_index(cfg, tab).and_then(|index| list.get(index))
+}
+
+/// The label a tab shows now: that of the saved entry it was opened from (`""` once removed);
+/// without one (quick connect, a deleted or edited target) that of the only saved entry with the
+/// tab's target and route (the host was renamed), if it has a label, else the tab's own. That entry
+/// may also be another host, its own deleted: a label that asks before closing stays then.
+pub fn tab_environment(cfg: &Value, tab: &Value) -> String {
+    if let Some(entry) = current_entry(cfg, tab) {
+        return effective_environment(cfg, entry);
+    }
+    let own = environment_of(tab);
+    let asks = |label: &str| environments::find(cfg, label).is_some_and(|e| e.ask_close);
+    let mut same = matching_entries(cfg, tab);
+    match (same.next(), same.next()) {
+        (Some((_, entry)), None) => Some(effective_environment(cfg, entry)),
+        _ => None,
+    }
+    .filter(|label| !label.is_empty() && (asks(label) || !asks(&own)))
+    .unwrap_or(own)
+}
+
+/// The config index of [`current_entry`], also used by both copies of a host in the sidebar.
+pub fn current_entry_index(cfg: &Value, tab: &Value) -> Option<usize> {
+    matching_entry_index(cfg, tab, true)
+}
+
+/// The saved connections with the tab's target and route, whatever their names.
+fn matching_entries<'a>(cfg: &'a Value, tab: &Value) -> impl Iterator<Item = (usize, &'a Value)> {
+    let list = match cfg.get("connections") {
+        Some(Value::Seq(list)) => list.as_slice(),
+        _ => &[],
     };
     // The user may come from the credential, and the tab's copy may have it applied already.
     let creds = match cfg.get("credentials") {
         Some(Value::Seq(s)) => s.as_slice(),
         _ => &[],
     };
-    let target = |c: &Value| entry_target(&apply_credential(c, creds));
-    let label = entry_label(tab);
-    let want = target(tab)?;
-    let route = entry_route(tab);
-    let mut same = list
-        .iter()
-        .filter(|c| {
-            is_dict(c)
-                && entry_label(c) == label
-                && target(c).as_ref() == Some(&want)
-                && entry_route(c) == route
-        })
-        .peekable();
-    let first = same.peek().copied();
+    let target = |c: &Value| {
+        if c.get("credential").is_some() {
+            entry_target(&apply_credential(c, creds))
+        } else {
+            entry_target(c)
+        }
+    };
+    let want = target(tab);
+    let (route, options) = (entry_route(tab), route_options(tab));
+    list.iter().enumerate().filter(move |(_, c)| {
+        is_dict(c)
+            && want.is_some()
+            && target(c) == want
+            && entry_route(c) == route
+            && route_options(c) == options
+    })
+}
+
+fn matching_entry_index(cfg: &Value, tab: &Value, require_label: bool) -> Option<usize> {
+    let label = |c| {
+        let name = entry_label(c);
+        if require_label { name } else { casefold(&name) }
+    };
+    let name = label(tab);
     let credential = text(tab, "credential");
-    same.find(|c| text(c, "credential") == credential).or(first)
+    let folder = |c: &Value| {
+        c.get("group")
+            .map(normalize_group_value)
+            .unwrap_or_default()
+    };
+    let group = folder(tab);
+    // The first of the best: `min_by_key` keeps the earlier one of equals.
+    matching_entries(cfg, tab)
+        .map(|(index, c)| {
+            let rank = (
+                label(c) != name,
+                text(c, "credential") != credential,
+                folder(c) != group,
+            );
+            (rank, index)
+        })
+        .filter(|(rank, _)| !(require_label && rank.0))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, index)| index)
 }
 
 /// The stored entry with the tab's connection layered on: each key of `tab` (secrets dropped)
-/// replaces the stored one, except `label` and `group`, which stay the entry's own; keys only
+/// replaces the stored one, except `label`, `group` and `pinned`, which stay the entry's own; keys only
 /// the stored entry has (its password, its other settings) are kept.
 pub fn merged_with_tab(stored: &Value, tab: &Value) -> Value {
     let mut out = stored.clone();
@@ -123,6 +178,7 @@ pub fn merged_with_tab(stored: &Value, tab: &Value) -> Value {
             if let Value::Str(key) = &k
                 && key != "label"
                 && key != "group"
+                && key != "pinned"
             {
                 set_key(&mut out, key, v);
             }

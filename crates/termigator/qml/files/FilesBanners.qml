@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // The Files panel's two notices above the listing: the terminal runs as another user (SFTP cannot
 // switch users) and the experimental "browse as another user" session. FilesPanel places it in its
@@ -27,7 +28,7 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: userSwitchBox.implicitHeight + 12
         visible: u !== null && !host.panel.localMode && host.panel.files.terminalUser !== host.panel.dismissedUserSwitch && !(host.panel.asUser !== null && host.panel.asUser.state === "ready" && host.panel.asUser.user === u.user)
-        color: Kirigami.Theme.neutralBackgroundColor
+        color: Look.notice(Kirigami.Theme.neutralTextColor)
         border.color: Kirigami.Theme.neutralTextColor
         border.width: 1
         radius: 3
@@ -113,6 +114,7 @@ ColumnLayout {
                     onClicked: host.panel.files.startAsUser()
                 }
                 QQC2.Button {
+                    objectName: "filesUserSwitchDismiss"
                     text: qsTr("Dismiss")
                     onClicked: host.panel.dismissedUserSwitch = host.panel.files.terminalUser
                 }
@@ -131,7 +133,7 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: asUserBox.implicitHeight + 12
         visible: state_ !== "off" && !host.panel.localMode
-        color: state_ === "failed" ? Kirigami.Theme.negativeBackgroundColor : Kirigami.Theme.neutralBackgroundColor
+        color: state_ === "failed" ? Look.notice(Kirigami.Theme.negativeTextColor) : Look.notice(Kirigami.Theme.neutralTextColor)
         border.color: state_ === "failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
         border.width: 1
         radius: 3

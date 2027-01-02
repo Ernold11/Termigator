@@ -178,10 +178,68 @@ fn merge_and_key_match_golden() {
 }
 
 #[test]
-fn k2_rdp_and_ssh_for_one_host_collide() {
+fn k2_rdp_and_ssh_for_one_host_are_both_kept() {
     let (rows, _) = parse_moba_export("[Bookmarks]\nA=#1#4%h%3389%u\nC=#109#0%h%22%u%\n", "me");
-    let (_, added) = merge_moba_connections(&[], &rows, "embedded");
-    assert_eq!(added, 1);
+    let (merged, added) = merge_moba_connections(&[], &rows, "embedded");
+    assert_eq!(added, 2);
+    assert_eq!(
+        merged
+            .iter()
+            .map(|row| field(row, "label"))
+            .collect::<Vec<_>>(),
+        ["C", "A"]
+    );
+}
+
+#[test]
+fn merge_uses_the_protocol_default_and_distinguishes_serial_devices() {
+    let Value::Seq(rows) = yaml_load(
+        "- {label: desk, protocol: rdp, host: ' H ', user: ' U '}\n\
+         - {label: same-port, protocol: rdp, host: h, user: u, port: 3389}\n\
+         - {label: invalid-port, protocol: rdp, host: h, user: u, port: unknown}\n\
+         - {label: console-a, protocol: serial, device: /dev/ttyUSB0}\n\
+         - {label: console-b, protocol: serial, device: /dev/ttyUSB1}",
+    )
+    .expect("yaml") else {
+        panic!("rows")
+    };
+    let (merged, added) = merge_moba_connections(&rows[..1], &rows[1..], "embedded");
+    assert_eq!(added, 2);
+    assert_eq!(
+        merged
+            .iter()
+            .map(|row| field(row, "label"))
+            .collect::<Vec<_>>(),
+        ["desk", "console-a", "console-b"]
+    );
+}
+
+#[test]
+fn merge_keeps_one_address_behind_two_routes() {
+    let Value::Seq(rows) = yaml_load(
+        "- {label: a, host: 10.0.0.5, user: u, jumphost: ' Bastion-A '}\n\
+         - {label: a-again, host: 10.0.0.5, user: u, proxy_jump: bastion-a}\n\
+         - {label: b, host: 10.0.0.5, user: u, proxy_jump: bastion-b}\n\
+         - {label: direct, host: 10.0.0.5, user: u}\n\
+         - {label: direct-again, host: 10.0.0.5, user: u, proxy_jump: none}\n\
+         - {label: command, host: 10.0.0.5, user: u, extra_ssh_args: [-o, ProxyCommand=nc %h %p]}\n\
+         - {label: rdp-a, protocol: rdp, host: w, user: u, gateway: gw-a}\n\
+         - {label: rdp-b, protocol: rdp, host: w, user: u, gateway: gw-b}\n\
+         - {label: vnc-a, protocol: vnc, host: w, ssh_gateway: one}\n\
+         - {label: vnc-b, protocol: vnc, host: w, ssh_gateway: two}",
+    )
+    .expect("yaml") else {
+        panic!("rows")
+    };
+    let (merged, _) = merge_moba_connections(&rows[..1], &rows[1..], "embedded");
+    let labels: Vec<_> = merged.iter().map(|row| field(row, "label")).collect();
+    assert_eq!(
+        labels,
+        [
+            "a", "b", "direct", "command", "rdp-a", "rdp-b", "vnc-a", "vnc-b"
+        ]
+    );
+    assert_eq!(merge_moba_connections(&merged, &rows, "embedded").1, 0);
 }
 
 fn field(v: &Value, key: &str) -> String {

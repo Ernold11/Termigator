@@ -349,3 +349,115 @@ fn every_builtin_scheme_defines_all_colours_and_applies() {
     }
     assert!(count >= 17, "only {count} schemes");
 }
+
+#[test]
+fn qt_function_insert_and_arrow_keys_send_their_own_sequences() {
+    let mut engine = SessionEngine::new(20, 3, None).expect("engine");
+    let f = 0x0100_0030;
+    for (key, want) in [
+        (f, "\x1bOP"),
+        (f + 1, "\x1bOQ"),
+        (f + 2, "\x1bOR"),
+        (f + 3, "\x1bOS"),
+        (f + 4, "\x1b[15~"),
+        (f + 5, "\x1b[17~"),
+        (f + 6, "\x1b[18~"),
+        (f + 7, "\x1b[19~"),
+        (f + 8, "\x1b[20~"),
+        (f + 9, "\x1b[21~"),
+        (f + 10, "\x1b[23~"),
+        (f + 11, "\x1b[24~"),
+        (0x0100_0006, "\x1b[2~"),
+        (0x0100_0014, "\x1b[C"),
+        (0x0100_0015, "\x1b[B"),
+    ] {
+        let got = engine.encode_qt_key(key, 0, "");
+        assert_eq!(String::from_utf8_lossy(&got), want, "{key:#x}");
+    }
+}
+
+#[test]
+fn wheel_buttons_are_reported_and_unknown_buttons_are_not() {
+    let mut engine = SessionEngine::new(20, 3, None).expect("engine");
+    engine.feed(b"\x1b[?1000h\x1b[?1006h");
+    let cell = 8 << 16 | 16;
+    assert_eq!(engine.encode_mouse(0, 0, 8, 0, 0, cell), b"\x1b[<64;1;1M");
+    assert_eq!(engine.encode_mouse(0, 0, 16, 0, 0, cell), b"\x1b[<65;1;1M");
+    // The view passes 0 for the side buttons: nothing goes to the program.
+    assert_eq!(engine.encode_mouse(1, 0, 0, 0, 0, cell), b"");
+    assert_eq!(engine.encode_mouse(1, 0, 0, 1, 0, cell), b"");
+}
+
+#[test]
+fn a_paste_follows_the_mode_and_shows_the_bottom() {
+    let mut engine = SessionEngine::new(20, 3, None).expect("engine");
+    for _ in 0..10 {
+        engine.feed(b"line\r\n");
+    }
+    engine.scroll(-5);
+    let scrolled = engine.scrollbar_offset();
+    assert_eq!(engine.paste("a\nb"), b"a\rb");
+    assert!(engine.scrollbar_offset() > scrolled);
+    assert_eq!(
+        engine.scrollbar_offset() + engine.scrollbar_len(),
+        engine.scrollbar_total()
+    );
+    engine.feed(b"\x1b[?2004h");
+    assert!(engine.bracketed_paste());
+    assert_eq!(engine.paste("a\nb"), b"\x1b[200~a\nb\x1b[201~");
+    assert!(SessionEngine::paste_is_safe("ls"));
+    assert!(!SessionEngine::paste_is_safe("ls\nrm x"));
+}
+
+#[test]
+fn scrollbar_json_follows_the_engine() {
+    let mut engine = SessionEngine::new(20, 3, Some(100)).expect("engine");
+    for _ in 0..10 {
+        engine.feed(b"line\r\n");
+    }
+    let bar: Value = serde_json::from_str(&engine.scrollbar_json()).expect("json");
+    assert_eq!(bar["len"], 3);
+    assert_eq!(bar["total"], engine.scrollbar_total());
+    assert_eq!(bar["offset"], engine.scrollbar_offset());
+}
+
+#[test]
+fn clipboard_and_notification_events_reach_qml_as_json() {
+    let mut engine = SessionEngine::new(20, 3, None).expect("engine");
+    engine.feed(b"\x1b]52;c;aGVsbG8=\x07\x1b]777;notify;Build;done\x07");
+    let events: Value = serde_json::from_str(&engine.events_json()).expect("json");
+    assert_eq!(
+        events,
+        json!([
+            {"t": "clip", "sel": false, "v": "hello"},
+            {"t": "notify", "v": "Build\ndone"},
+        ])
+    );
+}
+
+#[test]
+fn snapshots_carry_the_cursor_shape_and_cell_colours() {
+    let mut engine = SessionEngine::new(10, 2, None).expect("engine");
+    engine.feed(b"\x1b[38;2;1;2;3m\x1b[48;2;4;5;6mx");
+    let snapshot: Value = serde_json::from_str(&engine.snapshot_json()).expect("json");
+    let cell = &snapshot["rows_data"][0]["c"][0];
+    assert_eq!(
+        (&cell["f"], &cell["b"]),
+        (&json!([1, 2, 3]), &json!([4, 5, 6]))
+    );
+    // DECSCUSR 2, 4, 6: block, underline, bar.
+    for (decscusr, shape) in [(2, 0), (4, 2), (6, 1)] {
+        engine.feed(format!("\x1b[{decscusr} q").as_bytes());
+        let snapshot: Value = serde_json::from_str(&engine.snapshot_json()).expect("json");
+        assert_eq!(snapshot["cursor"]["shape"], shape);
+        // Byte 13 of the binary header is the cursor shape.
+        assert_eq!(engine.snapshot_binary()[13], shape);
+    }
+}
+
+#[test]
+fn a_missing_or_colourless_scheme_is_refused() {
+    let mut engine = SessionEngine::new(10, 2, None).expect("engine");
+    assert!(!engine.set_scheme("no-such-scheme-tg"));
+    assert!(!engine.set_scheme_text("[General]\nDescription=x\n"));
+}

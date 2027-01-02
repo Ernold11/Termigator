@@ -12,15 +12,17 @@ fn file_url(path: &Path) -> String {
     format!("file://{}{p}", if p.starts_with('/') { "" } else { "/" })
 }
 
-fn run(name: &str, config_yaml: &str) -> (String, std::path::PathBuf) {
+fn run(name: &str, config_yaml: &str, args: &[&str]) -> (String, std::path::PathBuf) {
     let file =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-latest.json"));
     std::fs::write(&file, LATEST).expect("latest.json");
     let url = file_url(&file);
+    let mut smoke_args = vec!["--smoke-check=shell/UpdateCheck.qml"];
+    smoke_args.extend_from_slice(args);
     let mut run = common::launch_env(
         name,
         config_yaml,
-        &["--smoke-check=shell/UpdateCheck.qml"],
+        &smoke_args,
         &[
             ("TERMIGATOR_UPDATE_URL", &url),
             ("QML_XHR_ALLOW_FILE_READ", "1"),
@@ -34,7 +36,7 @@ fn run(name: &str, config_yaml: &str) -> (String, std::path::PathBuf) {
 
 #[test]
 fn newer_release_shows_the_banner_and_skip_is_remembered() {
-    let (log, config) = run("update-on", "window: {confirm_close: false}\n");
+    let (log, config) = run("update-on", "window: {confirm_close: false}\n", &[]);
     assert!(log.contains("update: shown 9.9.9"), "{log}");
     assert!(log.contains("update: checkbox ok"), "{log}");
     let state = std::fs::read_to_string(config.join("update-check.json")).expect("state");
@@ -47,10 +49,22 @@ fn newer_release_shows_the_banner_and_skip_is_remembered() {
 }
 
 #[test]
+fn release_details_can_remind_later_and_then_skip() {
+    let (_, config) = run(
+        "update-dialog",
+        "window: {confirm_close: false}\n",
+        &["--skip-from-dialog"],
+    );
+    let state = std::fs::read_to_string(config.join("update-check.json")).expect("state");
+    assert!(state.contains(r#""skipped":"9.9.9""#), "{state}");
+}
+
+#[test]
 fn switched_off_asks_nothing() {
     let (log, config) = run(
         "update-off",
         "window: {confirm_close: false, check_updates: false}\n",
+        &[],
     );
     assert!(log.contains("update: none"), "{log}");
     assert!(

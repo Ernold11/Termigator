@@ -3,9 +3,6 @@
 //! tunnel, or exits with ssh's own words when the forward is `fail:1`. Afterwards: what ended up
 //! in `config.yaml`, which keys the stub was given, and that no stub process outlived the
 //! application.
-// The stub ssh is a /bin/sh script.
-#![cfg(unix)]
-
 mod common;
 
 use std::fs;
@@ -38,34 +35,18 @@ snippets:
 - {name: logs, command: 'journalctl -u {?Service} -f on {host}', enter: false}
 ";
 
-fn stub_ssh(dir: &Path, pids: &Path, args: &Path) {
-    fs::create_dir_all(dir).expect("stub dir");
-    fs::create_dir_all(pids).expect("pid dir");
-    fs::create_dir_all(args).expect("args dir");
-    let script = format!(
-        "#!/bin/sh\n\
-         echo $$ > '{pids}'/$$\n\
-         printf '%s\\n' \"$@\" > '{args}'/$$\n\
-         case \"$*\" in '-O check '*) echo 'Control socket connect(x): No such file or directory' >&2; exit 255;; esac\n\
-         case \"$*\" in *fail:1*) echo 'Could not request local forwarding.' >&2; exit 255;; esac\n\
-         exec sleep 60\n",
-        pids = pids.display(),
-        args = args.display()
-    );
-    let path = dir.join("ssh");
-    common::write_executable(&path, &script);
-}
-
-/// A private key file (owner only, so ssh is given the file itself) whose header says it has a
-/// passphrase; the stub ssh never reads it.
+/// A private key file whose header says it has a passphrase; the stub ssh never reads it.
 fn locked_key(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     fs::write(
         path,
         "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIE\n-----END ENCRYPTED PRIVATE KEY-----\n",
     )
     .expect("key");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod");
+    }
 }
 
 /// The `-i` arguments of every stub ssh started with `forward`.
@@ -90,25 +71,30 @@ fn keys_given(args: &Path, forward: &str) -> Vec<Vec<String>> {
 fn tools_run_offscreen() {
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("termigator-u8-stub");
     let _ = fs::remove_dir_all(&base);
-    let (bin, pids, args) = (base.join("bin"), base.join("pids"), base.join("args"));
-    stub_ssh(&bin, &pids, &args);
+    let (pids, args) = (base.join("pids"), base.join("args"));
+    let bin = common::tunnel_ssh_stub(&base);
     let (entry_key, tunnel_key) = (base.join("entry_key"), base.join("tunnel_key"));
     locked_key(&entry_key);
     locked_key(&tunnel_key);
     let config = CONFIG
         .replace("{entry_key}", &entry_key.to_string_lossy())
         .replace("{tunnel_key}", &tunnel_key.to_string_lossy());
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = common::prepend_path(&[&bin]);
+    let home = base.to_str().expect("UTF-8 test home");
+    let mut env = vec![
+        ("PATH", path.to_str().expect("UTF-8 PATH")),
+        ("HOME", home),
+        ("SSH_AUTH_SOCK", ""),
+    ];
+    if cfg!(windows) {
+        env.extend([("TERMIGATOR_TEST_SSH_LOG_DIR", home), ("USERPROFILE", home)]);
+    }
 
     let mut run = common::launch_env(
         "u8-tools",
         &config,
         &["--smoke-check=tools/ToolsSmoke.qml"],
-        &[("PATH", path.as_str())],
+        &env,
     );
     let status = run.wait(90, |_| {});
     let log = run.log();
@@ -146,7 +132,7 @@ fn tools_run_offscreen() {
         snippets,
         serde_json::json!([
             {"name": "logs", "command": "journalctl -u {?Service} -f on {host}", "enter": false},
-            {"name": "disk", "command": "df -h {host}", "enter": true},
+            {"name": "disk", "command": "df -h {host}", "enter": false},
         ]),
         "{saved}"
     );
@@ -171,15 +157,34 @@ fn tools_run_offscreen() {
     // Quitting stopped every tunnel: no stub is left running.
     let started: Vec<_> = fs::read_dir(&pids).expect("pids").flatten().collect();
     assert!(started.len() >= 4, "stubs started: {}", started.len());
-    for pid in started {
-        let proc = Path::new("/proc").join(pid.file_name());
-        let alive = fs::read_to_string(proc.join("stat"))
-            .map(|s| !s.contains(") Z "))
-            .unwrap_or(false);
+    let process_list = if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH", "/FI", "IMAGENAME eq ssh.exe"])
+            .output()
+            .expect("list SSH processes");
         assert!(
-            !alive,
-            "stub {:?} outlived the application",
-            pid.file_name()
+            out.status.success(),
+            "tasklist: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    } else {
+        String::new()
+    };
+    for pid in started {
+        let name = pid.file_name();
+        let alive = if cfg!(windows) {
+            process_list.lines().any(|line| {
+                line.split("\",\"")
+                    .nth(1)
+                    .is_some_and(|field| Some(field) == name.to_str())
+            })
+        } else {
+            let proc = Path::new("/proc").join(&name);
+            fs::read_to_string(proc.join("stat"))
+                .map(|s| !s.contains(") Z "))
+                .unwrap_or(false)
+        };
+        assert!(!alive, "stub {name:?} outlived the application");
     }
 }

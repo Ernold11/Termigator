@@ -935,3 +935,70 @@ fn a_replaced_tab_ignores_a_late_refusal() {
     s.handle(secs(2), Event::UserClosed);
     assert!(refuse(&mut s, true).is_empty() && s.is_gone());
 }
+
+fn login() -> Session {
+    let mut s = Session::new(SessionSpec {
+        watch_login: true,
+        ..spec()
+    });
+    assert_eq!(
+        s.handle(Duration::ZERO, Event::Spawned),
+        [Effect::SetConnecting(true)]
+    );
+    s
+}
+
+/// Runs the clock to the session's next deadline.
+fn next_tick(s: &mut Session) -> (Duration, Vec<Effect>) {
+    let at = s.next_deadline().expect("a deadline");
+    (at, s.handle(at, Event::Tick))
+}
+
+const CONNECTED: [Effect; 1] = [Effect::SetConnecting(false)];
+
+#[test]
+fn login_ends_with_the_folder_report_or_a_quiet_prompt() {
+    let mut s = login();
+    assert_eq!(s.next_deadline(), None); // ssh may be silent as long as it likes
+    assert_eq!(
+        s.handle(secs(1), Event::Output(b"\x1b]7;file://box/\x07$ ")),
+        CONNECTED
+    );
+    // A router that reports no folder.
+    let mut s = login();
+    assert!(s.handle(secs(1), Event::Output(b"router> ")).is_empty());
+    assert_eq!(
+        next_tick(&mut s),
+        (secs(1) + STARTUP_QUIET, CONNECTED.into())
+    );
+    assert_eq!(s.next_deadline(), None);
+}
+
+#[test]
+fn login_waits_for_the_password() {
+    let mut s = login();
+    s.handle(secs(1), Event::Output(b"u@box's password: "));
+    assert!(next_tick(&mut s).1.is_empty());
+    assert_eq!(s.next_deadline(), None);
+    // Answered long after LOGIN_BUSY: the line break of the answer alone proves nothing yet.
+    s.handle(secs(60), Event::Output(b"\r\n"));
+    assert_eq!(s.next_deadline(), Some(secs(60) + LOGIN_LINE_QUIET));
+    s.handle(secs(61), Event::Output(b"$ "));
+    assert_eq!(
+        next_tick(&mut s),
+        (secs(61) + STARTUP_QUIET, CONNECTED.into())
+    );
+}
+
+#[test]
+fn login_of_a_session_that_never_pauses_and_of_a_failed_one() {
+    let mut s = login();
+    for i in 0..=20 {
+        s.handle(ms(500 * i), Event::Output(b"line\r\n"));
+    }
+    assert_eq!(next_tick(&mut s), (LOGIN_BUSY, CONNECTED.into()));
+    let mut s = login();
+    s.handle(secs(1), Event::Output(b"** WARNING\r\n"));
+    exit_code(&mut s, secs(2), Some(255));
+    assert_eq!(s.next_deadline(), None);
+}

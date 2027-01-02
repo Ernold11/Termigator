@@ -132,16 +132,18 @@ impl FollowBook {
     }
 
     /// The active tab's terminal reported `path` (every prompt reports it, changed or not):
-    /// the folder is remembered, a different one ends a pause, and when following is on the
+    /// the folder is remembered, a different one than before ends a pause, and when following is on the
     /// answer is the folder to follow to.
     pub fn terminal_reported(&mut self, path: &str) -> Option<String> {
         if path.is_empty() {
             return None;
         }
         let e = self.entry_mut();
-        let changed = path != e.terminal_dir;
+        // The first report is where the shell started, not a cd: a slow shell (PowerShell) sends it
+        // after the user has gone elsewhere in Files.
+        let cd = !e.terminal_dir.is_empty() && path != e.terminal_dir;
         e.terminal_dir = path.to_owned();
-        if changed {
+        if cd {
             e.paused = false;
         }
         (e.follow && !e.paused).then(|| path.to_owned())
@@ -168,6 +170,17 @@ impl FollowBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_report_keeps_a_pause() {
+        let mut book = FollowBook::default();
+        book.activate(1, None);
+        book.user_navigated();
+        assert_eq!(book.terminal_reported("/home/u"), None);
+        assert!(book.follow_paused());
+        assert_eq!(book.terminal_reported("/srv").as_deref(), Some("/srv"));
+        assert!(!book.follow_paused());
+    }
 
     /// The R21 scenario: two tabs on one folder; browsing elsewhere pauses tab A, tab B goes
     /// to its own terminal folder, back to A goes to the folder Files showed there and keeps

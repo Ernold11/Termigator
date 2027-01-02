@@ -48,13 +48,27 @@ pub fn classify(prompt: &str) -> PromptKind {
         PromptKind::Confirm
     } else if p.contains("passphrase") || p.contains("pin for") {
         PromptKind::Passphrase
-    } else if p.contains("verification code") || p.contains("one-time") || p.contains("otp") {
+    } else if changes_password(&p)
+        || p.contains("verification code")
+        || p.contains("one-time")
+        || p.contains("otp")
+    {
         PromptKind::Other
     } else if p.ends_with("password:") || p.ends_with("password: ") || p.contains("'s password") {
         PromptKind::Password
     } else {
         PromptKind::Other
     }
+}
+
+/// A question of a password change (old, new, retype): the saved password must not answer it.
+/// Words with `@` are the user and host, which may be called anything.
+fn changes_password(lowercase: &str) -> bool {
+    lowercase
+        .split_whitespace()
+        .filter(|w| !w.contains('@'))
+        .flat_map(|w| w.split(|c: char| !c.is_alphanumeric()))
+        .any(|w| matches!(w, "new" | "old" | "current" | "retype"))
 }
 
 /// Whose password a saved secret is. Through a jump host every ssh in the chain inherits the
@@ -302,12 +316,7 @@ static BROKER: OnceLock<Option<Server>> = OnceLock::new();
 fn broker_path() -> Option<PathBuf> {
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).ok()?;
-    let name = channel_name(
-        &platform::env_var("USERNAME")
-            .or_else(|| platform::env_var("USER"))
-            .unwrap_or_default(),
-        u64::from_le_bytes(nonce),
-    );
+    let name = channel_name(u64::from_le_bytes(nonce));
     // %TEMP% is already per-user on Windows; the socket is an AF_UNIX file there too.
     crate::paths::private_runtime_dir(&["askpass"]).map(|d| d.join(name))
 }
@@ -316,7 +325,20 @@ fn broker_path() -> Option<PathBuf> {
 /// directory, no socket support); the caller then reports that password logins are unavailable.
 pub fn broker() -> Option<&'static Server> {
     BROKER
-        .get_or_init(|| Server::start(&broker_path()?).ok())
+        .get_or_init(|| {
+            let Some(path) = broker_path() else {
+                eprintln!("termigator: password logins are off: no private runtime directory");
+                return None;
+            };
+            Server::start(&path)
+                .inspect_err(|e| {
+                    eprintln!(
+                        "termigator: password logins are off: {}: {e}",
+                        path.display()
+                    );
+                })
+                .ok()
+        })
         .as_ref()
 }
 
@@ -365,14 +387,10 @@ pub fn fetch(path: &Path, token: &str, prompt: &str) -> io::Result<Option<Vec<u8
     })
 }
 
-/// Channel name for one connection: unique per user and per attempt so another local process
-/// cannot guess it, e.g. `termigator-askpass-<user>-<nonce>`.
-pub fn channel_name(user: &str, nonce: u64) -> String {
-    let safe: String = user
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    format!("termigator-askpass-{safe}-{nonce:016x}")
+/// The socket's file name: random, so another local process cannot guess it. Kept short, without
+/// the user name: a socket path holds at most 107 bytes and `%TEMP%` already has the user name.
+pub fn channel_name(nonce: u64) -> String {
+    format!("{nonce:016x}")
 }
 
 #[cfg(test)]
@@ -398,6 +416,31 @@ mod tests {
         );
         assert_eq!(classify("Verification code: "), PromptKind::Other);
         assert_eq!(classify(""), PromptKind::Other);
+    }
+
+    #[test]
+    fn password_change_prompts_are_never_answered() {
+        for p in [
+            "New password:",
+            "Retype new password: ",
+            "(current) UNIX password: ",
+            "Current password:",
+            "(u@h) Current password: ",
+            "(u@h) New password: ",
+            "Enter u@h's old password: ",
+            "Enter u@h's new password: ",
+            "Retype u@h's new password: ",
+        ] {
+            assert_eq!(classify(p), PromptKind::Other, "{p}");
+        }
+        for p in [
+            "new@current.example's password: ",
+            "(old@new.example) Password: ",
+            "(current@new) Password: ",
+            "newton's password: ",
+        ] {
+            assert_eq!(classify(p), PromptKind::Password, "{p}");
+        }
     }
 
     #[test]
@@ -534,9 +577,13 @@ mod tests {
     }
 
     #[test]
-    fn channel_names_are_safe_and_unique() {
-        let a = channel_name("Domain\\User name", 1);
-        assert_eq!(a, "termigator-askpass-Domain_User_name-0000000000000001");
-        assert_ne!(a, channel_name("Domain\\User name", 2));
+    fn channel_names_are_unique_and_fit_a_socket_path() {
+        assert_ne!(channel_name(1), channel_name(2));
+        // The longest Windows account name (20) in the default %TEMP%.
+        let dir = format!(
+            r"C:\Users\{}\AppData\Local\Temp\termigator-0\askpass\",
+            "x".repeat(20)
+        );
+        assert!((dir + &channel_name(u64::MAX)).len() < 108);
     }
 }

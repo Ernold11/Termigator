@@ -4,6 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 
 // The transfer queue under the file list:
 // File · Progress · Speed · State, Cancel / Clear finished, a context menu per job (Resume,
@@ -25,6 +26,11 @@ ColumnLayout {
     // Ids of the selected jobs (ExtendedSelection).
     property var selection: []
     property int anchorId: -1
+    // The sidebar at its usual width: the file name needs the room of the speed column, and a
+    // running job shows its speed as its state.
+    readonly property bool narrow: width < 380
+    readonly property int barWidth: narrow ? 60 : 80
+    readonly property int stateWidth: narrow ? 80 : 110
 
     // Whole view is hidden while the queue is empty.
     visible: jobs.count > 0
@@ -112,7 +118,7 @@ ColumnLayout {
         while (contextMenu.count > 0)
             contextMenu.takeItem(0).destroy();
         const add = (text, fn) => {
-            const it = itemComponent.createObject(null, {
+            const it = itemComponent.createObject(contextMenu.contentItem, {
                 "text": text,
                 "run": fn
             });
@@ -186,7 +192,8 @@ ColumnLayout {
 
         QQC2.Button {
             objectName: "transfersClear"
-            text: qsTr("Clear finished")
+            text: view.narrow ? qsTr("Clear") : qsTr("Clear finished")
+            Accessible.name: qsTr("Clear finished")
             onClicked: view.transfers.clearFinished()
         }
     }
@@ -202,17 +209,19 @@ ColumnLayout {
             opacity: 0.7
         }
         QQC2.Label {
-            Layout.preferredWidth: 80
+            Layout.preferredWidth: view.barWidth
             text: qsTr("Progress")
+            elide: Text.ElideRight
             opacity: 0.7
         }
         QQC2.Label {
+            visible: !view.narrow
             Layout.preferredWidth: 70
             text: qsTr("Speed")
             opacity: 0.7
         }
         QQC2.Label {
-            Layout.preferredWidth: 110
+            Layout.preferredWidth: view.stateWidth
             text: qsTr("State")
             opacity: 0.7
         }
@@ -247,47 +256,51 @@ ColumnLayout {
             required property string stateText
 
             readonly property bool selected: view.selection.includes(id)
+            readonly property color ink: Look.styled ? Look.text : selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
 
             width: ListView.view.width
             height: Math.max(22, rowLayout.implicitHeight + 4)
-            color: selected ? Kirigami.Theme.highlightColor : "transparent"
+            color: !selected ? "transparent" : Look.styled ? Look.selected : Kirigami.Theme.highlightColor
 
             RowLayout {
                 id: rowLayout
 
                 anchors.fill: parent
-                anchors.leftMargin: 2
-                anchors.rightMargin: 2
+                anchors.leftMargin: 4
+                anchors.rightMargin: 4
                 spacing: 6
 
                 QQC2.Label {
+                    objectName: "transferName"
                     Layout.fillWidth: true
                     text: item.label
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
-                    color: item.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                    color: item.ink
                 }
                 QQC2.ProgressBar {
                     objectName: "transferBar"
-                    Layout.preferredWidth: 80
+                    Layout.preferredWidth: view.barWidth
                     Layout.preferredHeight: 16
                     from: 0
                     to: 100
-                    value: item.percent
+                    indeterminate: item.percent < 0 && item.jobState === "running"
+                    value: Math.max(0, item.percent)
                 }
                 QQC2.Label {
+                    visible: !view.narrow
                     Layout.preferredWidth: 70
                     text: item.speed
                     elide: Text.ElideRight
-                    color: item.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                    color: item.ink
                 }
                 QQC2.Label {
                     objectName: "transferState"
-                    Layout.preferredWidth: 110
-                    text: item.stateText
+                    Layout.preferredWidth: view.stateWidth
+                    text: view.narrow && item.jobState === "running" && item.speed ? item.speed : item.stateText
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: item.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                    color: item.ink
                 }
             }
 
@@ -304,7 +317,7 @@ ColumnLayout {
                         view.menu(item.id);
                 }
                 QQC2.ToolTip.visible: containsMouse
-                QQC2.ToolTip.text: view.plainTip(item.tooltip + (item.jobState === "failed" ? "\n" + item.stateText : ""))
+                QQC2.ToolTip.text: view.plainTip(item.tooltip + (item.jobState === "failed" || item.jobState === "cancelled" ? "\n" + item.stateText : ""))
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
         }
@@ -329,6 +342,7 @@ ColumnLayout {
 
     MessageBox {
         id: cancelAllBox
+        objectName: "cancelAllTransfers"
 
         buttons: MessageDialog.Yes | MessageDialog.No
         // Not "Cancel" for the button that cancels nothing.

@@ -19,7 +19,7 @@ use live::{Daemon, have, map, s, wait_until};
 use termigator_core::{
     config::doc::Value,
     proto::{
-        rdp::{build_rdp_command, rdp_password_env},
+        rdp::{build_rdp_command, rdp_password_env, without_sample_realm},
         ssh::{self, Env},
     },
     shell,
@@ -117,9 +117,15 @@ fn display(test: &str) -> Option<(String, Option<Daemon>)> {
         eprintln!("{test}: no $DISPLAY and no Xvfb — only the command line parse is checked");
         return None;
     }
+    let (screen, x) = xvfb();
+    Some((screen, Some(x)))
+}
+
+/// A private X server and its display.
+fn xvfb() -> (String, Daemon) {
     let mut x = Daemon::spawn(
         Command::new("Xvfb")
-            .args(["-displayfd", "1", "-nolisten", "tcp"])
+            .args(["-displayfd", "1", "-nolisten", "tcp", "-noreset"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
     );
@@ -129,7 +135,7 @@ fn display(test: &str) -> Option<(String, Option<Daemon>)> {
         .expect("Xvfb display number");
     let n = line.trim();
     assert!(!n.is_empty(), "Xvfb printed no display number");
-    Some((format!(":{n}"), Some(x)))
+    (format!(":{n}"), x)
 }
 
 #[test]
@@ -192,5 +198,107 @@ fn redirection_flags_parse_in_real_freerdp() {
         !text.contains("Failed at index") && code != Some(23),
         "FreeRDP refused the flags ({code:?}): {cmd}\n{text}"
     );
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A real server (FreeRDP's shadow server of a private screen, with network level authentication): the
+/// command and the password of an entry log in, and another user's password does not.
+#[test]
+fn an_entry_logs_in_to_a_real_server_with_its_own_password_only() {
+    let _g = live::serial();
+    let test = "an_entry_logs_in_to_a_real_server_with_its_own_password_only";
+    if !have(
+        test,
+        &["xfreerdp3", "freerdp-shadow-cli3", "winpr-hash3", "Xvfb"],
+    ) {
+        return;
+    }
+    let d = live::scratch("rdp-server");
+    let sam = d.join("sam");
+    let mut users = Vec::new();
+    for (user, password) in [("alice", "alice-pw"), ("bob", "bob-pw")] {
+        let line = Command::new("winpr-hash3")
+            .args(["-u", user, "-p", password, "-f", "sam"])
+            .output()
+            .expect("winpr-hash3");
+        users.extend(line.stdout);
+    }
+    fs::write(&sam, users).expect("sam");
+    let (server_screen, _x) = xvfb();
+    let (client_screen, _y) = xvfb();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .expect("free port")
+        .port();
+    let server_log = d.join("server.log");
+    let out = File::create(&server_log).expect("server log");
+    let mut server = Daemon::spawn(
+        Command::new("freerdp-shadow-cli3")
+            .args(["/bind-address:127.0.0.1", "/sec:nla"])
+            .arg(format!("/port:{port}"))
+            .arg(format!("/sam-file:{}", sam.display()))
+            .env("DISPLAY", &server_screen)
+            .env("HOME", &d)
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().expect("server log"))
+            .stderr(out),
+    );
+    let mut listens = false;
+    wait_until(Duration::from_secs(20), || {
+        listens = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+        listens || server.0.try_wait().expect("wait").is_some()
+    });
+    assert!(
+        listens,
+        "the server does not listen:\n{}",
+        fs::read_to_string(&server_log).unwrap_or_default()
+    );
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let trace = d.join("krb5.trace");
+    for (user, password, works) in [
+        ("alice", "alice-pw", true),
+        ("alice", "bob-pw", false),
+        ("bob", "bob-pw", true),
+    ] {
+        let conn = map(&[
+            ("protocol", s("rdp")),
+            ("host", s("127.0.0.1")),
+            ("port", Value::Int(i64::from(port))),
+            ("user", s(user)),
+            ("password", s(password)),
+            (
+                "extra_rdp_args",
+                Value::Seq(vec![s("/cert:ignore"), s("/log-level:INFO")]),
+            ),
+        ]);
+        let launch = map(&[("rdp_client", s("xfreerdp3"))]);
+        let cmd = build_rdp_command(&conn, &launch, &env_on(&path, &d)).expect("rdp command");
+        // As with the krb5.conf of Arch: the login is NTLM and asks no server of MIT.
+        let cmd = without_sample_realm(&cmd, Some("ATHENA.MIT.EDU"));
+        let env = rdp_password_env(&conn).expect("password env");
+        // A login that works goes on until `timeout`; only then does FreeRDP write out its log.
+        let out = Command::new("timeout")
+            .args(["5", "bash", "-c", &cmd])
+            .env("DISPLAY", &client_screen)
+            .env("HOME", &d)
+            .env("KRB5_TRACE", &trace)
+            .envs(
+                env.iter()
+                    .map(|(k, v)| (k.as_str(), std::str::from_utf8(v.expose()).expect("utf-8"))),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .expect("bash");
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let desktop = log.contains("Remote framebuffer format");
+        assert_eq!(desktop, works, "{user}, {password}:\n{log}");
+        assert!(!log.contains(password), "the password is in the output");
+        let asked = fs::read_to_string(&trace).unwrap_or_default();
+        assert!(!asked.contains("ATHENA"), "{asked}");
+    }
     let _ = fs::remove_dir_all(&d);
 }

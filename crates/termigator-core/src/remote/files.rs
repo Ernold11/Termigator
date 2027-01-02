@@ -23,7 +23,7 @@ use crate::proto::ssh::Env;
 use crate::remote::follow::FollowBook;
 use crate::remote::listing::{
     Argv, RemoteEntry, RemoteOps, display_name, host_key, human_size, is_auth_failure, is_windows,
-    machine_key, marked_windows, parse_ls_output, remote_join, remote_parent, with_typed_password,
+    login_key, marked_windows, parse_ls_output, remote_join, remote_parent, with_typed_password,
 };
 use crate::remote::local_list::{self, DirSizeCancel, LocalDone, LocalWork};
 use crate::remote::panel::{
@@ -62,12 +62,11 @@ pub fn err_text(stderr: &[u8], rc: i32) -> String {
     }
 }
 
-/// The status line under a listing.
-pub fn listing_status(label: &str, cwd: &[u8], shown: usize, entries: &[RemoteEntry]) -> String {
+/// The status line under a listing; `cwd` in its shown form.
+pub fn listing_status(label: &str, cwd: &str, shown: usize, entries: &[RemoteEntry]) -> String {
     let n_dirs = entries.iter().filter(|e| e.is_dir).count();
     format!(
-        "{label} · {} — {shown} shown ({} total, {n_dirs} dir(s))",
-        display_name(cwd),
+        "{label} · {cwd} — {shown} shown ({} total, {n_dirs} dir(s))",
         entries.len()
     )
 }
@@ -107,8 +106,10 @@ pub struct FilesService {
     refresh_after: bool,
     /// The next command token (panel commands and side commands share the counter).
     next_token: u64,
-    /// Passwords typed into Files this session, by [`machine_key`] (memory only).
+    /// Passwords typed into Files this session, by [`login_key`] (memory only).
     typed_passwords: HashMap<String, Secret>,
+    active_tab: Option<i32>,
+    container_dirs: HashMap<i32, Vec<u8>>,
     /// A panel command in flight: what it is for and the ticket it was started with
     /// (its cancel handle and supervisor attempt live in the adapter, same token).
     pending: HashMap<u64, (RunPurpose, Ticket)>,
@@ -198,6 +199,8 @@ impl FilesService {
             refresh_after: false,
             next_token: 0,
             typed_passwords: HashMap::new(),
+            active_tab: None,
+            container_dirs: HashMap::new(),
             pending: HashMap::new(),
             named: Default::default(),
             named_before: Default::default(),
@@ -267,6 +270,20 @@ impl FilesService {
 
     pub fn host_key(&self) -> Option<&str> {
         self.panel.host_key()
+    }
+
+    pub fn is_container(&self) -> bool {
+        self.conn()
+            .is_some_and(|c| c.get(super::containers::CONTAINER_KEY).is_some())
+    }
+
+    fn operation_error(&self, err: &[u8], rc: i32) -> String {
+        if self.is_container()
+            && let Some(message) = super::containers::files_error(rc, err)
+        {
+            return message.to_owned();
+        }
+        err_text(err, rc)
     }
 
     pub fn host_label(&self) -> &str {
@@ -417,7 +434,7 @@ impl FilesService {
         }
     }
 
-    /// `{kind: up|entry|none, name, path, isDir, isLink, size}` of a row.
+    /// `{kind: up|entry|none, name, lossyName, path, isDir, isLink, size}` of a row.
     pub fn row_info(&self, row: i32) -> String {
         let idx = usize::try_from(row).ok();
         let none = serde_json::json!({"kind": "none"});
@@ -445,6 +462,7 @@ impl FilesService {
                     serde_json::json!({
                         "kind": "entry",
                         "name": display_name(&e.name),
+                        "lossyName": std::str::from_utf8(&e.name).is_err(),
                         "path": self.shown(&remote_join(self.panel.cwd(), &e.name)),
                         "isDir": e.is_dir,
                         "isLink": e.is_link,
@@ -491,7 +509,7 @@ impl FilesService {
         };
         let key = host_key(conn);
         // A password typed for this host earlier in the session (the entry has none saved).
-        let conn = match self.typed_passwords.get(&machine_key(conn)) {
+        let conn = match self.typed_passwords.get(&login_key(conn)) {
             Some(pw) if conn.get("password").is_none_or(|v| !truthy(v)) => {
                 with_typed_password(conn, &String::from_utf8_lossy(pw.expose()))
             }
@@ -533,8 +551,13 @@ impl FilesService {
     fn leave_folder(&mut self) -> bool {
         let shown = self.panel.cwd();
         if !shown.is_empty() {
-            let shown = String::from_utf8_lossy(shown).into_owned();
-            self.follow_book.leaving(&shown);
+            if self.is_container() {
+                if let Some(tab) = self.active_tab {
+                    self.container_dirs.insert(tab, shown.to_vec());
+                }
+            } else {
+                self.follow_book.leaving(&String::from_utf8_lossy(shown));
+            }
         }
         self.reset_dir_sizes()
     }
@@ -642,15 +665,17 @@ impl FilesService {
         };
         let key = host_key(&conn);
         let typed = with_typed_password(&conn, password);
-        let last = panel::last_folder(store, &key);
-        self.typed_passwords.insert(
-            machine_key(&conn),
-            Secret::new(password.as_bytes().to_vec()),
-        );
+        let last = if conn.get(super::containers::CONTAINER_KEY).is_some() {
+            self.panel.refresh_path()
+        } else {
+            panel::last_folder(store, &key)
+        };
+        self.typed_passwords
+            .insert(login_key(&conn), Secret::new(password.as_bytes().to_vec()));
         self.panel.set_target(Some(&typed), &last);
         // The files open in an editor save with it too (a lock took theirs).
-        let machine = machine_key(&conn);
-        for conn in self.file_conns().filter(|c| machine_key(c) == machine) {
+        let machine = login_key(&conn);
+        for conn in self.file_conns().filter(|c| login_key(c) == machine) {
             *conn = with_typed_password(conn, password);
         }
         let mut fx = vec![FilesEffect::SetAuthRequired(false)];
@@ -749,6 +774,23 @@ impl FilesService {
     /// The Files side panel switched to terminal tab `tab_id` (R21): the panel's folder is
     /// remembered for the tab being left, and the new tab's folder is navigated to.
     pub fn activate_tab(&mut self, ctx: &FilesCtx<'_>, tab_id: i32) -> Vec<FilesEffect> {
+        self.active_tab = Some(tab_id);
+        if self.is_container() {
+            self.follow_book.activate(i64::from(tab_id), None);
+            if let Some(path) = self
+                .container_dirs
+                .get(&tab_id)
+                .filter(|p| p.as_slice() != self.panel.cwd())
+                .cloned()
+            {
+                if self.panel.is_busy() {
+                    self.panel.defer_follow(path);
+                } else {
+                    return self.navigate_to(ctx, path);
+                }
+            }
+            return Vec::new();
+        }
         let cwd = self.panel.cwd().to_vec();
         let leaving = (!cwd.is_empty()).then(|| String::from_utf8_lossy(&cwd).into_owned());
         let activated = self
@@ -766,7 +808,7 @@ impl FilesService {
     /// The active tab's terminal reported `path` (every prompt reports it, changed or not):
     /// remembered, a different folder ends a pause, and following navigates there.
     pub fn terminal_reported(&mut self, ctx: &FilesCtx<'_>, path: &str) -> Vec<FilesEffect> {
-        if path.is_empty() {
+        if path.is_empty() || self.is_container() {
             return Vec::new();
         }
         let go = self.follow_book.terminal_reported(path);
@@ -781,6 +823,9 @@ impl FilesService {
     /// The Follow button (or the local pane's copy of it) clicked: on goes to the terminal's
     /// folder at once, off stops following until clicked again.
     pub fn set_follow(&mut self, ctx: &FilesCtx<'_>, on: bool) -> Vec<FilesEffect> {
+        if self.is_container() {
+            return Vec::new();
+        }
         let go = self.follow_book.set_follow(on);
         let mut fx = vec![FilesEffect::FollowChanged];
         if let Some(dir) = go {
@@ -1037,7 +1082,7 @@ impl FilesService {
                     fx.extend(self.refresh(ctx));
                 } else {
                     // A mv or rm may have got through some of the names: list again too.
-                    let text = format!("{prefix}: {}", err_text(err, rc));
+                    let text = format!("{prefix}: {}", self.operation_error(err, rc));
                     fx.push(FilesEffect::Say(text.clone()));
                     fx.extend(self.refresh(ctx));
                     self.op_error = Some(text);
@@ -1189,7 +1234,7 @@ impl FilesService {
                 .count();
             fx.push(FilesEffect::Say(listing_status(
                 &self.label,
-                &cwd,
+                &self.shown(&cwd),
                 shown,
                 self.panel.entries(),
             )));
@@ -1339,12 +1384,12 @@ impl FilesService {
                     FilesEffect::Say(AUTH_REQUIRED_TEXT.to_owned()),
                 ];
             }
-            if !self.panel.is_windows() && self.panel.cwd().is_empty() {
+            if !self.is_container() && !self.panel.is_windows() && self.panel.cwd().is_empty() {
                 // Nothing listed yet: `sh` may be missing because the host is Windows (cmd
                 // or PowerShell as the SSH shell); try its listing before giving up.
                 return self.probe_windows(ctx, path.to_vec(), rc, err.to_vec());
             }
-            let mut text = format!("Listing failed: {}", err_text(err, rc));
+            let mut text = format!("Listing failed: {}", self.operation_error(err, rc));
             // After `sudo su func` the terminal can go where the login user cannot.
             if let Ok(u) = serde_json::from_str::<J>(terminal_user) {
                 let login = u["login"].as_str().unwrap_or("the login user");

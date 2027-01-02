@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 import "../shell/keys.js" as KeyNames
 
 // The host list's toolbar: the search with compact Add ▾ / local-shell buttons beside it.
@@ -22,11 +23,11 @@ RowLayout {
         id: searchInput
 
         Layout.fillWidth: true
-        placeholderText: qsTr("Search…")
-        placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+        placeholderText: Look.styled ? qsTr("Search hosts") : qsTr("Search…")
+        placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
         Accessible.name: qsTr("Filter list")
         QQC2.ToolTip.visible: hovered
-        QQC2.ToolTip.text: KeyNames.text(qsTr("Filter by label, host, user, tag or command (Ctrl+Shift+H from anywhere)"))
+        QQC2.ToolTip.text: KeyNames.text(qsTr("Filter by label, host, user, tag, command or container (Ctrl+Shift+H from anywhere)"))
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         KeyNavigation.tab: toolbar.panel.list
         leftActions: Kirigami.Action {
@@ -37,7 +38,10 @@ RowLayout {
             visible: searchInput.text !== ""
             onTriggered: searchInput.clear()
         }
-        onTextChanged: toolbar.panel.hosts.setFilter(text)
+        onTextChanged: {
+            toolbar.panel.finishFold();
+            toolbar.panel.hosts.setFilter(text);
+        }
         // hostlist.clear_search
         Keys.onEscapePressed: event => {
             searchInput.clear();
@@ -69,6 +73,7 @@ RowLayout {
         id: shellTool
 
         objectName: "sidebarShell"
+        visible: !Look.styled // there New ▾ has it, with the choice of the shell
         icon.name: Kirigami.Settings.style === "org.kde.desktop" ? "utilities-terminal" : "utilities-terminal-symbolic" // other styles tint it into a square
         text: qsTr("Shell")
         display: QQC2.AbstractButton.TextBesideIcon
@@ -84,6 +89,7 @@ RowLayout {
         id: shellMenuTool
 
         objectName: "sidebarShellMenu"
+        visible: shellTool.visible
         icon.name: "arrow-down"
         display: QQC2.AbstractButton.IconOnly
         enabled: shellTool.enabled

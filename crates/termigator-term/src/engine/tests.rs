@@ -451,3 +451,194 @@ fn block_selection_keeps_one_line_per_row() {
     engine.select((2, 0), (4, 1), true).expect("select");
     assert_eq!(engine.selected_text().expect("text"), "234\ncde");
 }
+
+#[test]
+fn function_and_navigation_keys_send_xterm_sequences() {
+    let mut engine = engine();
+    let mut send = |key| {
+        let bytes = engine
+            .encode_key(&KeyInput {
+                key,
+                ..KeyInput::default()
+            })
+            .expect("encode");
+        String::from_utf8(bytes).expect("ascii")
+    };
+    for (key, want) in [
+        (Key::F1, "\x1bOP"),
+        (Key::F2, "\x1bOQ"),
+        (Key::F3, "\x1bOR"),
+        (Key::F4, "\x1bOS"),
+        (Key::F5, "\x1b[15~"),
+        (Key::F6, "\x1b[17~"),
+        (Key::F7, "\x1b[18~"),
+        (Key::F8, "\x1b[19~"),
+        (Key::F9, "\x1b[20~"),
+        (Key::F10, "\x1b[21~"),
+        (Key::F11, "\x1b[23~"),
+        (Key::F12, "\x1b[24~"),
+        (Key::ArrowUp, "\x1b[A"),
+        (Key::ArrowDown, "\x1b[B"),
+        (Key::ArrowRight, "\x1b[C"),
+        (Key::ArrowLeft, "\x1b[D"),
+        (Key::Home, "\x1b[H"),
+        (Key::End, "\x1b[F"),
+        (Key::Insert, "\x1b[2~"),
+        (Key::Delete, "\x1b[3~"),
+        (Key::PageUp, "\x1b[5~"),
+        (Key::PageDown, "\x1b[6~"),
+        (Key::Enter, "\r"),
+        (Key::Tab, "\t"),
+        (Key::Backspace, "\x7f"),
+        (Key::Escape, "\x1b"),
+    ] {
+        assert_eq!(send(key), want, "{key:?}");
+    }
+}
+
+#[test]
+fn middle_right_and_release_are_reported_in_sgr() {
+    let mut engine = engine();
+    engine.feed(b"\x1b[?1000h\x1b[?1006h");
+    let mut report = |action, button| {
+        let bytes = engine
+            .encode_mouse(
+                MouseInput {
+                    action,
+                    button,
+                    x: 2,
+                    y: 1,
+                    mods: Mods::default(),
+                },
+                CELL,
+            )
+            .expect("mouse");
+        String::from_utf8(bytes).expect("ascii")
+    };
+    let press = MouseAction::Press;
+    assert_eq!(report(press, Some(MouseButton::Middle)), "\x1b[<1;3;2M");
+    assert_eq!(report(press, Some(MouseButton::Right)), "\x1b[<2;3;2M");
+    assert_eq!(
+        report(MouseAction::Release, Some(MouseButton::Left)),
+        "\x1b[<0;3;2m"
+    );
+}
+
+#[test]
+fn clipboard_writes_and_notifications_reach_the_host() {
+    let mut engine = engine();
+    engine.feed(b"\x1b]52;c;aGVsbG8=\x07\x1b]777;notify;Build;done\x07");
+    let events = engine.events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EngineEvent::ClipboardWrite { selection: false, contents }
+                if contents.iter().any(|(_, data)| data == b"hello")
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&EngineEvent::Notification {
+            title: "Build".into(),
+            body: "done".into()
+        }),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn underline_styles_and_cursor_shapes_come_through() {
+    let mut engine = engine();
+    engine.feed(b"\x1b[4:1ma\x1b[4:2mb\x1b[4:3mc\x1b[4:4md\x1b[4:5me\x1b[24mf");
+    let snapshot = engine.snapshot().expect("snapshot");
+    let got: Vec<Underline> = snapshot.row_data[0]
+        .cells
+        .iter()
+        .take(6)
+        .map(|cell| cell.style.underline)
+        .collect();
+    use Underline as U;
+    assert_eq!(
+        got,
+        [
+            U::Single,
+            U::Double,
+            U::Curly,
+            U::Dotted,
+            U::Dashed,
+            U::None
+        ]
+    );
+    for (decscusr, want) in [
+        (b"\x1b[2 q", CursorShape::Block),
+        (b"\x1b[4 q", CursorShape::Underline),
+        (b"\x1b[6 q", CursorShape::Bar),
+    ] {
+        engine.feed(decscusr);
+        assert_eq!(engine.snapshot().expect("snapshot").cursor.shape, want);
+    }
+}
+
+#[test]
+fn vt_dump_keeps_links_and_url_at_reads_them() {
+    let mut engine = engine();
+    engine.feed(b"\x1b]8;;https://example.com/x\x07here\x1b]8;;\x07 \x1b[31mred\x1b[0m");
+    assert_eq!(
+        engine.url_at(1, 0).as_deref(),
+        Some("https://example.com/x")
+    );
+    assert_eq!(engine.url_at(6, 0), None);
+    assert_eq!(engine.url_at(1, 99), None);
+    let vt = engine.text(TextFormat::Vt, false).expect("vt");
+    assert!(vt.contains("\x1b["), "{vt:?}");
+    assert!(!engine.history_text(false).expect("plain").contains('\x1b'));
+}
+
+#[test]
+fn words_lines_and_screen_ranges_select_and_clear() {
+    let mut engine = engine();
+    engine.feed(b"alpha beta");
+    engine.select_word((7, 0)).expect("word");
+    assert_eq!(engine.selected_text().expect("text"), "beta");
+    engine.select_line((1, 0)).expect("line");
+    assert_eq!(engine.selected_text().expect("text"), "alpha beta");
+    engine.select_screen((0, 0), (4, 0), false).expect("screen");
+    assert_eq!(engine.selected_text().expect("text"), "alpha");
+    engine.clear_selection().expect("clear");
+    assert_eq!(engine.selected_text().expect("text"), "");
+    // A cell outside the grid is an error the caller can show, not a panic.
+    let error = engine
+        .select((0, 0), (500, 500), false)
+        .expect_err("outside");
+    assert!(
+        error.to_string().starts_with("terminal engine: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn history_limit_scrolling_and_clear() {
+    let mut engine = engine();
+    for i in 0..50 {
+        engine.feed(format!("line{i}\r\n").as_bytes());
+    }
+    let bar = engine.scrollbar().expect("bar");
+    engine.scroll_to_top();
+    assert_eq!(engine.scrollbar().expect("bar").offset, 0);
+    engine.scroll_to_row(3);
+    assert_eq!(engine.scrollbar().expect("bar").offset, 3);
+    engine.scroll(-2);
+    assert_eq!(engine.scrollbar().expect("bar").offset, 1);
+    engine.scroll_to_bottom();
+    assert_eq!(engine.scrollbar().expect("bar").offset, bar.offset);
+    engine.clear();
+    assert!(
+        engine
+            .history_text(false)
+            .expect("history")
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(engine.size(), (20, 5));
+    assert!(format!("{engine:?}").contains("cols: 20"));
+}

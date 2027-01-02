@@ -1,16 +1,22 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// Add / Edit serial connection: device, speed and line
-// settings, run by picocom / tio / screen in a tab. No Test button (nothing to probe on the
-// network); a device we cannot open gets a warning under the form instead.
-EditorDialog {
+GroupedDialog {
     id: dlg
 
-    // EditorBackend.prepare("serial", …)
-    required property var ctx
+    kind: "serial"
+    page: contentPage
+    connectionForm: connection
+    initialFocus: label
+    loadForm: load
+    collectForm: collect
+    foldGroups: [lineSettings]
+    sizeName: "SerialConnectionDialog"
+    testable: false
+    minWidth: 440
 
     function load() {
         const f = ctx.form;
@@ -26,7 +32,6 @@ EditorDialog {
         group.items = ["", ...ctx.groups];
         group.setText(f.group);
         terminal.setValue(f.terminal);
-        label.forceActiveFocus();
     }
 
     function collect() {
@@ -44,100 +49,135 @@ EditorDialog {
     }
 
     function choices(values) {
-        return values.map(v => ({
-                    "text": v,
-                    "value": v
-                }));
+        return values.map(v => ({"text": v, "value": v}));
     }
 
-    title: ctx.title
-    sizeName: "SerialConnectionDialog"
-    minWidth: 580 // the Data / Parity / Stop row does not wrap (R11 layout check)
-    Component.onCompleted: load()
+    GroupedDialog.Page {
+        id: contentPage
 
-    Kirigami.FormLayout {
-        Layout.fillWidth: true
-
-        EdField {
-            id: label
-
-            Kirigami.FormData.label: qsTr("Name:")
-            placeholderText: qsTr("e.g. Router console")
+        GroupedDialog.Heading {
+            title: qsTr("Connection")
+            Layout.topMargin: 0
         }
-        EdCombo {
-            id: device
+        GroupedDialog.Form {
+            id: connection
 
-            Kirigami.FormData.label: qsTr("Device:")
-            tip: qsTr("/dev/serial/by-id/… names stay the same when the adapter is re-plugged.")
-            Component.onCompleted: {
-                if (contentItem && "placeholderText" in contentItem)
-                    contentItem.placeholderText = "/dev/ttyUSB0";
+            EdField {
+                id: label
+
+                Kirigami.FormData.label: qsTr("Name:")
+                placeholderText: qsTr("e.g. Router console")
+            }
+            EdCombo {
+                id: device
+
+                Kirigami.FormData.label: qsTr("Device:")
+                tip: qsTr("/dev/serial/by-id/… names stay the same when the adapter is re-plugged.")
+                wheelEnabled: false
+                Component.onCompleted: {
+                    if (contentItem && "placeholderText" in contentItem)
+                        contentItem.placeholderText = "/dev/ttyUSB0";
+                }
+                GroupedDialog.PageWheel {}
+            }
+            GroupedDialog.FieldWarning {
+                text: dlg.backend ? dlg.backend.serialProblem(device.text) : ""
+            }
+            EdCombo {
+                id: baud
+
+                Kirigami.FormData.label: qsTr("Speed (baud):")
+                wheelEnabled: false
+                GroupedDialog.PageWheel {}
+            }
+            TerminalCombo {
+                id: terminal
+
+                Kirigami.FormData.label: qsTr("Terminal:")
+                wheelEnabled: false
+                GroupedDialog.PageWheel {}
             }
         }
-        EdCombo {
-            id: baud
 
-            Kirigami.FormData.label: qsTr("Speed (baud):")
+        GroupedDialog.Heading {
+            title: qsTr("Organize")
         }
-        RowLayout {
-            Kirigami.FormData.label: qsTr("Line:")
+        GroupedDialog.Form {
+            EdCombo {
+                id: group
+
+                Kirigami.FormData.label: qsTr("Folder:")
+                tip: qsTr("Folder/group for the connection list. Leave empty for top level.")
+                wheelEnabled: false
+                GroupedDialog.PageWheel {}
+            }
+        }
+
+        ColumnLayout {
             Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: 0
 
-            QQC2.Label {
-                text: qsTr("Data")
-            }
-            DataCombo {
-                id: dataBits
+            FoldGroup {
+                id: lineSettings
 
-                Layout.fillWidth: true // the three share the row, which ends where the other fields end
-                model: dlg.choices(["8", "7", "6", "5"])
-                Accessible.name: qsTr("Data")
-            }
-            QQC2.Label {
-                text: qsTr("Parity")
-            }
-            DataCombo {
-                id: parity
+                title: qsTr("Line settings")
+                fields: ({dataBits, parity, stopBits, flow})
+                summaries: ({
+                    dataBits: qsTr("%1 data bits").arg(dataBits.currentText),
+                    parity: qsTr("Parity %1").arg(parity.currentText),
+                    stopBits: stopBits.currentValue === "1" ? qsTr("1 stop bit") : qsTr("%1 stop bits").arg(stopBits.currentText),
+                    flow: qsTr("Flow control %1").arg(flow.currentText)
+                })
 
+                GroupedDialog.Form {
+                    RowLayout {
+                        Kirigami.FormData.label: qsTr("Line:")
+                        Kirigami.FormData.buddyFor: dataBits
+                        Layout.fillWidth: true
+
+                        QQC2.Label { text: qsTr("Data") }
+                        DataCombo {
+                            id: dataBits
+
+                            model: dlg.choices(["8", "7", "6", "5"])
+                            Accessible.name: qsTr("Data")
+                            wheelEnabled: false
+                            GroupedDialog.PageWheel {}
+                        }
+                        QQC2.Label { text: qsTr("Parity") }
+                        DataCombo {
+                            id: parity
+
+                            model: dlg.choices(["none", "even", "odd"])
+                            Accessible.name: qsTr("Parity")
+                            wheelEnabled: false
+                            GroupedDialog.PageWheel {}
+                        }
+                        QQC2.Label { text: qsTr("Stop") }
+                        DataCombo {
+                            id: stopBits
+
+                            model: dlg.choices(["1", "2"])
+                            Accessible.name: qsTr("Stop")
+                            wheelEnabled: false
+                            GroupedDialog.PageWheel {}
+                        }
+                    }
+                    DataCombo {
+                        id: flow
+
+                        Kirigami.FormData.label: qsTr("Flow control:")
+                        model: dlg.choices(["none", "hardware", "software"])
+                        wheelEnabled: false
+                        GroupedDialog.PageWheel {}
+                    }
+                }
+            }
+
+            Kirigami.Separator {
                 Layout.fillWidth: true
-                model: dlg.choices(["none", "even", "odd"])
-                Accessible.name: qsTr("Parity")
-            }
-            QQC2.Label {
-                text: qsTr("Stop")
-            }
-            DataCombo {
-                id: stopBits
-
-                Layout.fillWidth: true
-                model: dlg.choices(["1", "2"])
-                Accessible.name: qsTr("Stop")
             }
         }
-        DataCombo {
-            id: flow
-
-            Kirigami.FormData.label: qsTr("Flow control:")
-            model: dlg.choices(["none", "hardware", "software"])
-        }
-        EdCombo {
-            id: group
-
-            Kirigami.FormData.label: qsTr("Folder:")
-            tip: qsTr("Folder/group for the connection list. Leave empty for top level.")
-        }
-        TerminalCombo {
-            id: terminal
-
-            Kirigami.FormData.label: qsTr("Terminal:")
-        }
-    }
-
-    // The access problem of the typed device, if any (serial_access_problem).
-    Kirigami.InlineMessage {
-        Layout.fillWidth: true
-        visible: text !== ""
-        type: Kirigami.MessageType.Warning
-        text: dlg.backend ? dlg.backend.serialProblem(device.text) : ""
     }
 }

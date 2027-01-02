@@ -181,7 +181,10 @@ fn write_distro_logo(id: &str) -> String {
     let base = crate::platform::cache_home().unwrap_or_else(std::env::temp_dir);
     let dir = base.join("termigator").join("distros");
     let file = dir.join(format!("{id}.svg"));
-    let current = std::fs::read_to_string(&file).is_ok_and(|t| t == *svg);
+    // The bundled monochrome paths inherit their fill from the root. Give the cached artwork
+    // its actual badge colour so loading it as an image does not depend on the icon theme.
+    let svg = svg.replacen("<svg ", "<svg fill=\"#ffffff\" ", 1);
+    let current = std::fs::read_to_string(&file).is_ok_and(|t| t == svg);
     if !current && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, svg).is_err()) {
         return String::new();
     }
@@ -208,6 +211,7 @@ pub(super) fn icon_name(icon: &Icon) -> String {
 /// `edit-copy`.
 const MENU_ICONS: &[(&str, &str)] = &[
     ("Connect", "media-playback-start"),
+    ("Connect side by side", "view-split-left-right"),
     ("Test connection", "network-connect"),
     ("Copy", "edit-copy"),
     ("Copy SSH command", "utilities-terminal"),
@@ -222,6 +226,7 @@ const MENU_ICONS: &[(&str, &str)] = &[
     ("Open in Commander", "document-swap"),
     ("Upload", "cloud-upload|go-up"),
     ("Download", "download|go-down"),
+    ("Transfer", "folder-sync|document-send"),
     ("Edit", "document-edit"),
     ("Duplicate entry", "window-duplicate|edit-duplicate"),
     ("Duplicate tab", "tab-duplicate"),
@@ -249,8 +254,10 @@ const MENU_ICONS: &[(&str, &str)] = &[
     ("Folder", "folder-new"),
     ("Collapse", "collapse-all"),
     ("Expand", "expand-all"),
+    ("Organize", "view-list-tree|view-sort"),
     ("Import", "document-import"),
     ("Reconnect", "view-refresh"),
+    ("Refresh containers", "view-refresh"),
     ("Log output", "document-save"),
     ("Stop session log", "process-stop"),
     ("Split right", "view-split-left-right"),

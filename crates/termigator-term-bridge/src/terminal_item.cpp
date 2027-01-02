@@ -92,6 +92,12 @@ GhosttyTerminalItem::GhosttyTerminalItem(QQuickItem *parent)
     m_refreshTimer->setSingleShot(true);
     m_refreshTimer->setInterval(0);
     connect(m_refreshTimer, &QTimer::timeout, this, &GhosttyTerminalItem::refresh);
+    // One size per layout pass: rebuilding the splitters takes a view through sizes of a few
+    // cells, and ConPTY rewraps the screen for each one it is told.
+    m_gridTimer = new QTimer(this);
+    m_gridTimer->setSingleShot(true);
+    m_gridTimer->setInterval(0);
+    connect(m_gridTimer, &QTimer::timeout, this, &GhosttyTerminalItem::updateGrid);
     m_autoScrollTimer = new QTimer(this);
     m_autoScrollTimer->setTimerType(Qt::PreciseTimer);
     m_autoScrollTimer->setInterval(AUTO_SCROLL_INTERVAL_MS);
@@ -120,7 +126,7 @@ void GhosttyTerminalItem::setSession(GhosttySession *session)
     emit sessionChanged();
     emit colorSchemeChanged();
     emit fillColorChanged();
-    updateGrid();
+    m_gridTimer->start();
     updateScrollbar();
     requestFrame();
 }
@@ -519,7 +525,7 @@ void GhosttyTerminalItem::geometryChange(const QRectF &newGeometry, const QRectF
 {
     QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
     if (newGeometry.size() != oldGeometry.size())
-        updateGrid();
+        m_gridTimer->start();
 }
 
 void GhosttyTerminalItem::updateBlink()
@@ -896,8 +902,9 @@ void GhosttyTerminalItem::parseSnapshot()
 
     const QColor oldBg = m_bg;
     const int oldLines = m_rows;
+    const int oldColumns = m_cols;
     const bool metadataChanged =
-        !m_valid || m_cols != cols || m_rows != rows || m_fg != fg || m_bg != bg
+        !m_valid || oldColumns != cols || oldLines != rows || m_fg != fg || m_bg != bg
         || m_hasCursorColor != hasCursorColor || m_cursorColor != cursorColor;
     const bool oldCursorVisible = m_cursorVisible;
     const int oldCursorY = m_cursorY;
@@ -950,6 +957,8 @@ void GhosttyTerminalItem::parseSnapshot()
     }
     if (m_rows != oldLines)
         emit linesChanged();
+    if (m_cols != oldColumns)
+        emit columnsChanged();
 }
 
 void GhosttyTerminalItem::paint(QPainter *painter)

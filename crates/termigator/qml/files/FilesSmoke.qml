@@ -1,6 +1,8 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import Termigator
+import Termigator.Look
 import Termigator.Terminal.Probe
 
 // Offscreen check (tests/files_smoke.rs): the Files panel against a "remote host" that is this
@@ -23,8 +25,11 @@ Item {
     property int waited: 0
     property bool failed: false
     property var held: ({})
-    readonly property string stem: shell.controller.smokeTestShot.replace(/shot\.png$/, "")
-    readonly property string remote: stem + "remote"
+    readonly property bool windows: Qt.platform.os === "windows"
+    readonly property string stem: shell.controller.smokeTestShot.replace(/\\/g, "/").replace(/shot\.png$/, "")
+    // The same folder as the stand-in host's shell names it (Git Bash on Windows: /c/...).
+    readonly property string remoteStem: windows ? stem.replace(/^(\w):/, (m, d) => "/" + d.toLowerCase()) : stem
+    readonly property string remote: remoteStem + "remote"
     readonly property string local: stem + "local"
     // Folders of the local shell's follow check (made by tests/files_smoke.rs).
     readonly property string followFirst: stem + "local/lfolder"
@@ -54,12 +59,79 @@ Item {
     function find(name, item) {
         if (item.objectName === name)
             return item;
-        for (const c of item.children) {
-            const f = find(name, c);
-            if (f)
-                return f;
+        for (const list of [item.children || item.data || [], item.resources || [], item.contentData || []]) {
+            for (const c of Array.from(list)) {
+                const f = find(name, c);
+                if (f)
+                    return f;
+            }
         }
         return null;
+    }
+
+    // The window's root item: popups (the overlay) are not under contentItem.
+    function windowRoot() {
+        let item = shell.contentItem;
+        while (item.parent)
+            item = item.parent;
+        return item;
+    }
+
+    // Windows gives a local path with either slash.
+    function norm(path) {
+        return String(path).replace(/\\/g, "/");
+    }
+
+    // A terminal command written for a POSIX shell (on Windows tabs start in cmd).
+    function sh(command) {
+        return windows ? 'bash -c "' + command + '"' : command;
+    }
+
+    function choose(menu, matches) {
+        for (let i = 0; menu && i < menu.count; ++i) {
+            const item = menu.itemAt(i);
+            if (item.visible && item.enabled && matches(item)) {
+                item.click();
+                menu.close();
+                return;
+            }
+        }
+        fail("no matching entry in " + menu);
+    }
+
+    function tool(name) {
+        const button = find(name, panel.toolbar);
+        if (button.visible) {
+            click(button);
+            return;
+        }
+        click(find("toolMore", panel));
+        const menu = find(Look.styled ? "filesMenu" : "filesOverflowMenu", panel);
+        choose(menu, item => item.modelData === button || item.text === "Synchronize…" && name === "toolSync");
+    }
+
+    function headerMenu() {
+        const header = find("grip0", panel.list).parent;
+        const p = header.mapToItem(null, 20, header.height / 2);
+        Probe.click(shell, p.x, p.y, Qt.RightButton, 1, Qt.NoModifier);
+        return find("fileHeaderMenu", panel.list);
+    }
+
+    function acceptPicker(picker, path, folder) {
+        if (!picker.visible)
+            return false;
+        if (folder)
+            picker.selectedFolder = localHelper.fileUrl(path);
+        else
+            picker.selectedFile = localHelper.fileUrl(path);
+        picker.accepted();
+        picker.close();
+        return true;
+    }
+
+    function click(item, modifiers) {
+        const p = item.mapToItem(null, item.width / 2, item.height / 2);
+        Probe.click(shell, p.x, p.y, Qt.LeftButton, 1, modifiers || Qt.NoModifier);
     }
 
     function names() {
@@ -139,6 +211,8 @@ Item {
         {
             "name": "panel",
             "fn": () => {
+                shell.controller.setWindowBool("resource_footer_per_pane", true);
+                shell.controller.persist();
                 // The Files panel is created lazily on the first Files tab / SSH session;
                 // touch the tab to create it, then come back so the test starts on Hosts.
                 shell.sideTabBar.currentIndex = 1;
@@ -156,7 +230,8 @@ Item {
                 expect(shell.sideTabBar.currentIndex === 0, "Hosts tab first");
                 // The Hosts and Files tabs share the dock's width equally.
                 const tb = shell.sideTabBar, a = tb.itemAt(0), b = tb.itemAt(1);
-                expect(tb.count === 2 && a.width > 0 && Math.abs(a.width - b.width) <= 1 && Math.abs(a.width + b.width - tb.width) <= 1, "side tabs " + a.width + " + " + b.width + " of " + tb.width);
+                const room = Look.styled ? tb.availableWidth - tb.spacing : tb.width;
+                expect(tb.count === 2 && a.width > 0 && Math.abs(a.width - b.width) <= 1 && Math.abs(a.width + b.width - room) <= 1, "side tabs " + a.width + " + " + b.width + " of " + room);
                 shell.sideTabBar.currentIndex = 1;
                 shell.requestActivate();
             }
@@ -175,11 +250,11 @@ Item {
                     if (c.visible)
                         rows[c.y] = true;
                 expect(Object.keys(rows).length === 1, "toolbar wrapped into " + Object.keys(rows).length + " rows");
-                expect(t.shown >= 1 && find("toolMore", panel).visible === (t.shown < t.tools.length), "overflow button vs " + t.shown);
-                // Wider icons stand for a narrower toolbar: fewer fit, the rest hide behind the » button.
+                expect(t.shown >= 1 && find("toolMore", panel).visible === (t.shown < t.activeTools.length), "overflow button vs " + t.shown);
+                // Increase the gaps to leave less room for buttons without resizing the window.
                 held.fitting = t.shown;
-                held.toolWidth = t.toolWidth;
-                t.toolWidth = t.toolWidth * 3;
+                held.toolbarSpacing = t.spacing;
+                t.spacing = Math.floor(t.width / 3);
             }
         },
         {
@@ -190,8 +265,8 @@ Item {
                 const hidden = t.tools.filter(x => !x.visible).length;
                 expect(t.shown >= 1 && t.shown < held.fitting, "shown " + t.shown + " was " + held.fitting);
                 expect(more.visible && hidden === t.tools.length - t.shown, "overflow button " + more.visible + " hidden " + hidden);
-                expect(find("toolDownload", panel).visible, "first tool hidden");
-                t.toolWidth = held.toolWidth;
+                expect(t.primaryTools[0].visible, "first tool hidden");
+                t.spacing = held.toolbarSpacing;
             }
         },
         {
@@ -233,16 +308,43 @@ Item {
                 expect(find("filesBanners", panel).height < 1, "banners take " + find("filesBanners", panel).height + " px with none shown");
                 const a = itemAt("a.txt");
                 expect(a.sizeText === "6 B" && a.mode.startsWith("-rw") && a.mtime !== "" && a.owner.indexOf(":") > 0, "a.txt " + a.sizeText + " " + a.mode + " " + a.owner);
-                expect(itemAt("sub").iconName === "folder" && itemAt("link").iconName === "emblem-symbolic-link" && itemAt("a.txt").iconName === "text-x-generic", "icons");
-                expect(itemAt("link").tooltip.endsWith(" -> a.txt"), "link tooltip " + itemAt("link").tooltip);
+                expect(itemAt("sub").iconName === "folder" && itemAt("link").iconName === (windows ? "text-x-generic" : "emblem-symbolic-link") && itemAt("a.txt").iconName === "text-x-generic", "icons");
+                expect(windows || itemAt("link").tooltip.endsWith(" -> a.txt"), "link tooltip " + itemAt("link").tooltip);
                 expect(itemAt("..").iconName === "go-up", "up icon");
                 panel.hiddenButton.toggle();
+            }
+        },
+        {
+            "name": "copy remote path and navigate with Return",
+            "fn": () => {
+                const action = panel.menuEntries(rowOf("sub")).find(e => e.text === "Copy remote path");
+                if (!expect(action !== undefined, "folder menu has no Copy remote path"))
+                    return;
+                action.fn();
+                const field = panel.pathField;
+                field.forceActiveFocus();
+                field.selectAll();
+                Probe.key(shell, Qt.Key_V, Qt.ControlModifier, "");
+                expect(field.text === remote + "/sub", "copied path: " + field.text);
+                Probe.key(shell, Qt.Key_Return, Qt.NoModifier, "\r");
+            }
+        },
+        {
+            "name": "return from pasted path with Parent folder",
+            "fn": () => {
+                if (!inDir(remote + "/sub"))
+                    return false;
+                expect(rowOf("in.txt") >= 0, "pasted path did not list sub");
+                find("navUp", panel).click();
             }
         },
         // Hidden files: the toggle drops dotfiles but keeps "..".
         {
             "name": "hidden off",
             "fn": () => {
+                if (!inDir(remote))
+                    return false;
+                expect(panel.pathField.text === remote, "Parent folder did not update the path field");
                 expect(names().join(",") === "..,ro,sub,a.txt,big.bin,link", "hidden off " + names().join(","));
                 expect(files.status.indexOf("5 shown (6 total") > 0, "hidden status " + files.status);
                 panel.hiddenButton.toggle();
@@ -264,8 +366,8 @@ Item {
                 expect(n.join(",") === "..,ro,sub,.hidden,a.txt,big.bin,link" && files.ascending && files.sortColumn === 0, "name asc " + n.join(","));
                 // Optional columns: off by default, chosen in the header menu, remembered.
                 expect(!panel.list.showPermissions && !panel.list.showOwner, "columns off");
-                panel.setColumn("permissions", true);
-                panel.setColumn("owner", true);
+                choose(headerMenu(), item => item.objectName === "colPermissions");
+                choose(headerMenu(), item => item.objectName === "colOwner");
                 expect(panel.list.showPermissions && panel.list.showOwner && files.shownColumns() === '["permissions","owner"]', "columns " + files.shownColumns());
             }
         },
@@ -279,14 +381,16 @@ Item {
                 if (!expect(g !== null && g.visible, "no Size grip"))
                     return;
                 const l = panel.list;
-                expect(l.widthFor("size") === 74, "default size width " + l.widthFor("size"));
+                const initial = l.defaultWidths.size;
+                const narrowed = Math.max(40, initial - 30);
+                expect(l.widthFor("size") === initial, "default size width " + l.widthFor("size"));
                 const nameBefore = l.nameWidth;
                 const p = g.mapToItem(null, g.width / 2, g.height / 2);
                 Probe.drag(shell, p.x, p.y, p.x - 30, p.y, Qt.LeftButton, Qt.NoModifier);
-                expect(l.widthFor("size") === 44, "drag narrowed to " + l.widthFor("size"));
+                expect(l.widthFor("size") === narrowed, "drag narrowed to " + l.widthFor("size"));
                 const saved = JSON.parse(files.columnWidths());
-                expect(saved.size === 44 && saved.name === undefined, "not saved (or more than the dragged column): " + files.columnWidths());
-                expect(l.widthFor("modified") === 132 && l.widthFor("owner") === 112 && l.widthFor("permissions") === 92, "another column changed");
+                expect(saved.size === narrowed && saved.name === undefined, "not saved (or more than the dragged column): " + files.columnWidths());
+                expect(l.widthFor("modified") === l.defaultWidths.modified && l.widthFor("owner") === 112 && l.widthFor("permissions") === 92, "another column changed");
                 // Name takes what Size gave up (or stays at its minimum when the panel is too narrow).
                 expect(l.nameWidth === Math.max(l.nameMin, Math.floor(l.columnsRoom - l.fixedWidth())) && l.nameWidth >= nameBefore, "Name " + l.nameWidth + " (was " + nameBefore + ")");
                 // Every column has a grip, the last one (Owner now) too.
@@ -303,7 +407,7 @@ Item {
                 const p = g.mapToItem(null, g.width / 2, g.height / 2);
                 Probe.drag(shell, p.x, p.y, p.x - 400, p.y, Qt.LeftButton, Qt.NoModifier);
                 expect(panel.list.widthFor("size") === 40, "size " + panel.list.widthFor("size"));
-                expect(panel.list.widthFor("permissions") === 92 && panel.list.widthFor("owner") === 112 && panel.list.widthFor("modified") === 132, "others moved");
+                expect(panel.list.widthFor("permissions") === 92 && panel.list.widthFor("owner") === 112 && panel.list.widthFor("modified") === panel.list.defaultWidths.modified, "others moved");
                 const saved = JSON.parse(files.columnWidths());
                 expect(saved.size === 40, "minimum not saved: " + files.columnWidths());
             }
@@ -347,9 +451,9 @@ Item {
                 drag("grip3", 20);
                 expect(l.widthFor("permissions") === 60 && l.nameWidth === room(), "permissions " + l.widthFor("permissions") + ", name " + l.nameWidth);
                 drag("grip4", 10);
-                expect(l.widthFor("owner") === 50 && l.nameWidth === room() && l.rowWidth === Math.max(l.viewWidth, l.nameMin + l.fixedWidth() + 8), "owner " + l.widthFor("owner") + ", name " + l.nameWidth);
+                expect(l.widthFor("owner") === 50 && l.nameWidth === room() && l.rowWidth === Math.max(l.viewWidth, l.minimumRowWidth), "owner " + l.widthFor("owner") + ", name " + l.nameWidth);
                 // "Reset column widths" forgets the widths.
-                l.resetWidths();
+                choose(headerMenu(), item => item.objectName === "colReset");
                 expect(Object.keys(JSON.parse(files.columnWidths())).length === 0, "not reset: " + files.columnWidths());
                 l.widths = {
                     "size": 40,
@@ -367,14 +471,17 @@ Item {
                 const l = panel.list;
                 const header = find("listHeader0", panel).parent;
                 const owner = find("listHeader4", panel);
-                expect(Math.abs(owner.x + owner.width - header.width) < 0.5, "owner left the frame: " + (owner.x + owner.width) + " / " + header.width);
+                // Laid out with the next frame; one that never fits ends the check by its time limit.
+                if (Math.abs(owner.x + owner.width - header.width) >= 0.5)
+                    return false;
                 const g = find("grip0", panel);
                 const name = l.nameWidth;
                 const p = g.mapToItem(null, g.width / 2, g.height / 2);
                 Probe.drag(shell, p.x, p.y, p.x + 400, p.y, Qt.LeftButton, Qt.NoModifier);
                 expect(l.nameWidth === name + 400, "name " + l.nameWidth + " != " + name + " + 400");
-                expect(l.rowWidth === l.nameWidth + l.fixedWidth() + 8 && l.rowWidth > l.viewWidth, "no overflow: row " + l.rowWidth + ", view " + l.viewWidth);
-                expect(l.list.contentWidth === l.rowWidth && header.width === l.rowWidth - 8, "scroll width: content " + l.list.contentWidth + ", header " + header.width + ", row " + l.rowWidth);
+                const insets = l.leftInset + l.rightInset;
+                expect(l.rowWidth === l.nameWidth + l.fixedWidth() + insets && l.rowWidth > l.viewWidth, "no overflow: row " + l.rowWidth + ", view " + l.viewWidth);
+                expect(l.list.contentWidth === l.rowWidth && header.width === l.rowWidth - insets, "scroll width: content " + l.list.contentWidth + ", header " + header.width + ", row " + l.rowWidth);
             }
         },
         // Scrolled to the end, the horizontal bar is at its end too (the last column then clears
@@ -420,10 +527,14 @@ Item {
                 const m = row => panel.list.menuTexts(row);
                 expect(m(rowOf("a.txt")) === "Edit (auto-upload on save)|Download…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "file menu " + m(rowOf("a.txt")));
                 expect(m(rowOf("sub")) === "Open|Download folder…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "folder menu " + m(rowOf("sub")));
-                expect(m(rowOf("link")) === "Open|Edit (auto-upload on save)|Download…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "link menu " + m(rowOf("link")));
+                expect(m(rowOf("link")) === (windows ? "" : "Open|") + "Edit (auto-upload on save)|Download…|Rename…|Permissions…|Delete…|-|Copy remote path|-|" + tail, "link menu " + m(rowOf("link")));
                 expect(m(0) === "Open parent folder", "up menu " + m(0));
                 expect(m(-1) === tail, "empty-space menu " + m(-1));
+                const download = find("toolDownload", panel.toolbar);
+                if (Look.styled)
+                    expect(panel.toolbar.activeTools.includes(download) && !download.enabled, "download action enabled without a selection");
                 panel.list.selection = [rowOf("a.txt"), rowOf("big.bin")];
+                expect(panel.toolbar.activeTools.includes(download), "download action missing for the selected files");
                 expect(m(rowOf("a.txt")) === "Download 2 items…|Delete 2 items…|Permissions of 2 items…|-|" + tail, "multi menu " + m(rowOf("a.txt")));
                 panel.list.setCurrent(-1, true);
                 // Nothing selected: the same hints as the real list.
@@ -453,7 +564,7 @@ Item {
                 if (!inDir(remote + "/sub"))
                     return false;
                 const n = names();
-                expect(n.length === 3 && n[0] === ".." && n[1] === "in.txt" && n[2] === "odd\n!touch PWNED", "sub rows " + JSON.stringify(n));
+                expect(n[0] === ".." && n[1] === "in.txt" && (windows ? n.length === 2 : n.length === 3 && n[2] === "odd\n!touch PWNED"), "sub rows " + JSON.stringify(n));
                 panel.activate(0);
             }
         },
@@ -474,8 +585,13 @@ Item {
                 expect(files.status.startsWith("Listing failed: "), "bad path status " + files.status);
                 expect(files.cwd === remote && names().length === 7, "listing kept");
                 // Uploads: a new file goes straight in.
-                panel.uploadPaths([local + "/up1.txt"], -1);
+                panel.dialogs.openDialog.options |= FileDialog.DontUseNativeDialog;
+                tool("toolUpload");
             }
+        },
+        {
+            "name": "choose upload file",
+            "fn": () => acceptPicker(panel.dialogs.openDialog, local + "/up1.txt", false)
         },
         {
             "name": "uploaded",
@@ -538,9 +654,27 @@ Item {
                 if (!settled())
                     return false;
                 expect(jobs().length === 1 && jobs()[0].state === "done", "overwrite job " + tr.jobsJson());
-                // A folder uploads recursively; a drop onto a folder row goes into that folder.
-                panel.uploadPaths([local + "/lfolder"], -1);
+                // Click-and-hold opens the upload menu in both styles.
+                panel.dialogs.folderDialog.options |= FileDialog.DontUseNativeDialog;
+                const button = find("toolUpload", panel.toolbar);
+                const p = button.mapToItem(null, button.width / 2, button.height / 2);
+                held.uploadButtonPoint = p;
+                Probe.hold(shell, p.x, p.y, p.x, p.y, Qt.LeftButton, Qt.NoModifier);
             }
+        },
+        {
+            "name": "choose upload folder from held button",
+            "fn": () => {
+                if (!panel.uploadMenu.visible)
+                    return false;
+                const p = held.uploadButtonPoint;
+                Probe.release(shell, p.x, p.y, Qt.LeftButton, Qt.NoModifier);
+                choose(panel.uploadMenu, item => item.text === "Upload folder…");
+            }
+        },
+        {
+            "name": "accept upload folder",
+            "fn": () => acceptPicker(panel.dialogs.folderDialog, local + "/lfolder", true)
         },
         // An answer given after the panel moved on uploads nothing.
         {
@@ -587,10 +721,15 @@ Item {
                     return false;
                 expect(job("lfolder").label === "↑ lfolder/" && job("lfolder").state === "done", "folder job " + tr.jobsJson());
                 // Drag and drop in: file URLs from a file manager (remote URLs refuse the drop).
+                // Offscreen cannot deliver a native file-manager drag, and a QQuickDragEvent cannot be
+                // made in QML: ask the list's own drop handlers, as its DropArea does.
                 const y = itemAt("sub").y + 4;
-                expect(!panel.list.dropUrls(["https://example.org/x"], y), "a web URL was taken");
-                expect(!panel.list.dropUrls([], y), "an empty drop was taken");
-                expect(panel.list.dropUrls(["file://" + local + "/up2.txt"], y), "drop refused");
+                const drag = urls => ({ hasUrls: true, urls: urls });
+                expect(!panel.list.acceptsDrop(drag(["https://example.org/x"])), "a web URL was taken");
+                expect(!panel.list.acceptsDrop(drag([])), "an empty drop was taken");
+                const file = drag([localHelper.fileUrl(local + "/up2.txt")]);
+                expect(panel.list.acceptsDrop(file), "local file URL refused on entry");
+                expect(panel.list.dropped(file, y), "drop refused");
             }
         },
         {
@@ -628,6 +767,7 @@ Item {
                 if (!inDir(remote) || !it)
                     return false;
                 held.jobsBefore = jobs().length;
+                panel.saveDialog.options |= FileDialog.DontUseNativeDialog;
                 const p = it.mapToItem(null, 30, it.height / 2);
                 Probe.click(shell, p.x, p.y, Qt.LeftButton, 2, 0);
             }
@@ -640,29 +780,27 @@ Item {
                     return false;
                 expect(d.title === "Download a.txt" && d.row === rowOf("a.txt"), "dialog " + d.title + " row " + d.row);
                 expect(jobs().length === held.jobsBefore, "a transfer started before the answer");
-                d.reject();
+                acceptPicker(d, local + "/dl_a.txt", false);
             }
         },
         // Downloads: a single file, then a folder with a file in one go; clashes ask.
-        {
-            "name": "download one",
-            "fn": () => {
-                if (!inDir(remote))
-                    return false;
-                files.downloadEntry(rowOf("a.txt"), local + "/dl_a.txt");
-            }
-        },
         {
             "name": "downloaded",
             "fn": () => {
                 if (!settled())
                     return false;
-                expect(job("a.txt").state === "done" && files.status === "Downloaded a.txt → " + local + "/dl_a.txt", "download " + files.status);
+                expect(job("a.txt").state === "done" && files.status.replace(/\\/g, "/") === "Downloaded a.txt → " + local + "/dl_a.txt", "download " + files.status);
                 tr.clearFinished();
                 const sel = rows("sub", "big.bin");
                 expect(files.downloadClashes(sel, local + "/dlmany") === "", "clash with nothing there");
-                files.downloadInto(sel, local + "/dlmany", false);
+                panel.list.selection = JSON.parse(sel);
+                panel.dialogs.folderDialog.options |= FileDialog.DontUseNativeDialog;
+                tool("toolDownload");
             }
+        },
+        {
+            "name": "choose download folder",
+            "fn": () => acceptPicker(panel.dialogs.folderDialog, local + "/dlmany", true)
         },
         {
             "name": "downloaded many",
@@ -672,14 +810,34 @@ Item {
                 expect(jobs().every(j => j.state === "done") && job("sub/") !== null, "many " + tr.jobsJson());
                 const q = files.downloadClashes(rows("sub", "big.bin"), local + "/dlmany");
                 expect(q === "2 item(s) already exist in " + local + "/dlmany:\n  • sub\n  • big.bin\n\nOverwrite them, or skip them?", "download clash " + q);
-                tr.clearFinished();
+            }
+        },
+        {
+            "name": "select two transfers and clear finished",
+            "fn": () => {
+                const tv = panel.transfersView;
+                const a = tv.list.itemAtIndex(0), b = tv.list.itemAtIndex(1);
+                if (!a || !b)
+                    return false;
+                click(a);
+                click(b, Qt.ControlModifier);
+                expect(a.selected && b.selected && tv.selection.length === 2,
+                    "Ctrl-click did not keep both rows: " + JSON.stringify(tv.selection));
+                click(a, Qt.ControlModifier);
+                expect(!a.selected && b.selected && tv.selection.length === 1, "Ctrl-click did not unselect just one row");
+                find("transfersClear", tv).click();
+                expect(jobs().length === 0 && tv.jobs.count === 0 && tv.selection.length === 0,
+                    "Clear finished left a job or a stale selection");
             }
         },
         // mkdir / rename / delete: refresh on success, the reason on failure (never clobbers).
         {
             "name": "mkdir",
             "fn": () => {
-                files.mkdir(" newdir ");
+                tool("toolMkdir");
+                expect(panel.prompt.visible, "New folder did not ask for a name");
+                panel.prompt.field.text = " newdir ";
+                panel.prompt.accept();
                 files.mkdir("a/b"); // refused: no slash in a name
             }
         },
@@ -697,7 +855,11 @@ Item {
                 if (files.busy)
                     return false;
                 expect(files.status === "Could not rename: 'a.txt' already exists" && rowOf("newdir") >= 0, "rename clobber " + files.status);
-                files.rename(rowOf("newdir"), "renamed");
+                panel.list.currentRow = rowOf("newdir");
+                tool("toolRename");
+                expect(panel.prompt.visible && panel.prompt.field.text === "newdir", "Rename did not offer newdir");
+                panel.prompt.field.text = "renamed";
+                panel.prompt.accept();
             }
         },
         {
@@ -713,7 +875,8 @@ Item {
                 const many = files.deleteQuestion(rows("renamed", "up1.txt"));
                 expect(many === "Delete 2 remote item(s) (1 folder(s), recursively!)?\n  • renamed/\n  • up1.txt\nThis cannot be undone.", "delete many " + many);
                 // The dialog answers No: nothing happens.
-                panel.deleteRows([rowOf("renamed")]);
+                panel.list.selection = [rowOf("renamed")];
+                tool("toolDelete");
             }
         },
         {
@@ -762,10 +925,10 @@ Item {
         {
             "name": "chmod",
             "fn": () => {
-                if (itemAt("up1.txt").mode !== "-rw-------")
+                if (windows ? files.busy : itemAt("up1.txt").mode !== "-rw-------")
                     return false;
                 const i = JSON.parse(files.permissionsInfo(rows("up1.txt", "sub")));
-                expect(i.what === "2 items" && i.mode === 384 && i.anyDir, "permissions info " + JSON.stringify(i));
+                expect(i.what === "2 items" && i.mode === (windows ? 420 : 384) && i.anyDir, "permissions info " + JSON.stringify(i));
                 expect(JSON.parse(files.permissionsInfo(rows("a.txt"))).what === "a.txt", "single name");
                 // The dialog: boxes <-> octal, special bits kept, recursive only for folders.
                 const d = panel.permissionsDialog;
@@ -789,7 +952,41 @@ Item {
                 d.octal.text = "9";
                 expect(d.mode() === -1, "bad octal");
                 d.reject();
-                files.chmod(rows("up1.txt"), 420, false);
+            }
+        },
+        {
+            "name": "permissions menu edits octal and cancels without chmod",
+            "fn": () => {
+                const d = panel.permissionsDialog;
+                if (d.visible)
+                    return false;
+                const row = rowOf("up1.txt");
+                const action = panel.menuEntries(row).find(e => e.text === "Permissions…");
+                if (!expect(action !== undefined, "file menu has no Permissions"))
+                    return;
+                action.fn();
+                expect(d.visible && d.octal.text === (windows ? "0644" : "0600") && !d.recursive.visible, "wrong file mode on open");
+                d.octal.forceActiveFocus();
+                d.octal.selectAll();
+                for (const digit of "0644")
+                    Probe.key(shell, Qt.Key_0 + Number(digit), Qt.NoModifier, digit);
+                expect(d.octal.text === "0644" && d.boxes.itemAt(3).checked && d.boxes.itemAt(6).checked,
+                    "typing did not enable group/other read");
+                d.reject();
+            }
+        },
+        {
+            "name": "permissions menu reopens with unchanged mode, then applies",
+            "fn": () => {
+                const d = panel.permissionsDialog;
+                if (d.visible || files.busy)
+                    return false;
+                panel.menuEntries(rowOf("up1.txt")).find(e => e.text === "Permissions…").fn();
+                expect(d.octal.text === (windows ? "0644" : "0600"), "cancelled chmod changed the file");
+                d.boxes.itemAt(3).click();
+                d.boxes.itemAt(6).click();
+                expect(d.octal.text === (windows ? "0600" : "0644"), "checkboxes did not update octal");
+                d.accept();
             }
         },
         {
@@ -809,8 +1006,10 @@ Item {
                 if (j === null || j.state === "queued" || j.state === "running")
                     return false;
                 expect(j.state === "done" && j.label === "↑ ✎ a.txt (save)", "save job " + JSON.stringify(j));
-                // The transfer-finished handler overwrites "Editing …" with "Downloaded …" right after (kept).
-                expect(files.editing && files.status.startsWith("Downloaded ✎ a.txt → "), "edit status " + files.status);
+                expect(files.editing, "not editing after the save");
+                // The list shows the saved file's new size, without a Refresh.
+                if (files.busy || itemAt("a.txt").sizeText === "6 B")
+                    return false;
                 tr.clearFinished();
             }
         },
@@ -883,7 +1082,8 @@ Item {
                 expect(j.state === "done" && job("big.bin") !== null && jobs().length === 1, "resume " + tr.jobsJson());
                 tr.clearFinished();
                 // A name with a line break is never put in the sftp batch file.
-                files.downloadInto(rows("sub"), "/nonexistent-termigator-dir", false);
+                // Windows would create a missing folder; there, one below a file cannot be.
+                files.downloadInto(rows("sub"), windows ? local + "/up1.txt/x" : "/nonexistent-termigator-dir", false);
             }
         },
         {
@@ -894,11 +1094,14 @@ Item {
                 expect(jobs()[0].state === "failed", "download into nowhere " + tr.jobsJson());
                 tr.clearFinished();
                 // Retry of a failed upload: the folder is read-only at first, then chmod opens it.
+                if (windows)
+                    return;
                 panel.uploadPaths([local + "/up2.txt"], rowOf("ro"));
             }
         },
         {
             "name": "upload failed",
+            "unix": "NTFS has no read-only folder",
             "fn": () => {
                 if (!settled())
                     return false;
@@ -910,6 +1113,7 @@ Item {
         },
         {
             "name": "ro opened",
+            "unix": "NTFS has no read-only folder",
             "fn": () => {
                 if (itemAt("ro").mode !== "drwxr-xr-x")
                     return false;
@@ -918,6 +1122,7 @@ Item {
         },
         {
             "name": "retried",
+            "unix": "NTFS has no read-only folder",
             "fn": () => {
                 const j = jobs().find(x => x.plainLabel === "up2.txt");
                 if (!j || j.state === "queued" || j.state === "running")
@@ -930,6 +1135,7 @@ Item {
         // The line-break name: build it by hand, as the panel would for a failed download.
         {
             "name": "k15 odd name",
+            "unix": "a Windows file name cannot hold a line break",
             "fn": () => {
                 if (!inDir(remote))
                     return false;
@@ -938,6 +1144,7 @@ Item {
         },
         {
             "name": "k15 in sub",
+            "unix": "a Windows file name cannot hold a line break",
             "fn": () => {
                 if (!inDir(remote + "/sub"))
                     return false;
@@ -946,6 +1153,7 @@ Item {
         },
         {
             "name": "k15 failed",
+            "unix": "a Windows file name cannot hold a line break",
             "fn": () => {
                 if (!settled())
                     return false;
@@ -956,6 +1164,7 @@ Item {
         },
         {
             "name": "k15 refused",
+            "unix": "a Windows file name cannot hold a line break",
             "fn": () => {
                 const j = jobs().find(x => x.plainLabel.indexOf("(resume)") >= 0);
                 if (!j || j.state === "queued" || j.state === "running")
@@ -991,7 +1200,18 @@ Item {
                 const running = jobs().filter(j => j.state === "running").length;
                 const queued = jobs().filter(j => j.state === "queued").length;
                 expect(running === 2 && queued === 2 && tr.activeCount === 4, "parallel " + running + "/" + queued);
-                tr.cancelIds("[]"); // nothing selected: all active ones
+                find("transfersCancel", panel.transfersView).click();
+            }
+        },
+        {
+            "name": "confirm cancellation of all transfers",
+            "fn": () => {
+                const box = find("cancelAllTransfers", panel.transfersView);
+                if (!box.visible)
+                    return false;
+                expect(box.text === "Cancel all 4 active transfers?", "cancel question " + box.text);
+                box.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+                box.close();
             }
         },
         {
@@ -1000,6 +1220,8 @@ Item {
                 if (!jobs().every(j => j.state === "cancelled") || tr.activeCount !== 0)
                     return false;
                 expect(panel.transfersView.jobs.count === 4, "view rows " + panel.transfersView.jobs.count);
+                const nameCell = find("transferName", panel.transfersView);
+                expect(nameCell && nameCell.width >= 60, "file name squeezed out of the transfers: " + nameCell?.width + " of " + panel.transfersView.width);
                 tr.clearFinished();
                 expect(panel.transfersView.jobs.count === 0 && !panel.transfersView.visible, "view not emptied");
                 files.deleteRows(rows("SLOW"));
@@ -1016,8 +1238,9 @@ Item {
                 files.addBookmark();
                 s = JSON.parse(files.bookmarkState());
                 expect(!s.canAdd && s.canRemove && s.marks.length === 1 && s.marks[0] === remote, "bookmarked " + JSON.stringify(s));
-                panel.fillBookmarks();
-                expect(panel.bookmarkMenu.count === 4, "bookmark menu " + panel.bookmarkMenu.count);
+                click(find("navBookmarks", panel));
+                expect(panel.bookmarkMenu.visible && panel.bookmarkMenu.count === 4, "bookmark menu " + panel.bookmarkMenu.count);
+                panel.bookmarkMenu.close();
                 files.navigate(remote + "/lfolder");
             }
         },
@@ -1028,7 +1251,17 @@ Item {
                     return false;
                 const s = JSON.parse(files.bookmarkState());
                 expect(s.canAdd && !s.canRemove, "other folder " + JSON.stringify(s));
-                files.navigate(s.marks[0]);
+                click(find("navHome", panel));
+            }
+        },
+        {
+            "name": "home then bookmark",
+            "fn": () => {
+                if (files.busy || files.cwd === remote + "/lfolder")
+                    return false;
+                expect(!names().includes("f1.txt"), "Home still lists the bookmarked subfolder");
+                click(find("navBookmarks", panel));
+                choose(panel.bookmarkMenu, item => item.text === remote);
             }
         },
         // Follow terminal folder: a tab whose shell reports its directory (OSC 7) moves the panel.
@@ -1040,7 +1273,7 @@ Item {
                 shell.sideTabBar.currentIndex = 0;
                 held.t1 = area.addTab({
                     "title": "t1",
-                    "inner": "printf '\\033]7;file://h" + remote + "/lfolder\\007'; exec cat",
+                    "inner": check.sh("printf '\\033]7;file://h" + remote + "/lfolder\\007'; exec cat"),
                     "conn": entry
                 });
             }
@@ -1146,7 +1379,7 @@ Item {
                 // A local shell: the side panel lets go of the host and shows this machine's files.
                 held.t2 = area.addTab({
                     "title": "local",
-                    "inner": "exec cat"
+                    "inner": check.sh("exec cat")
                 });
             }
         },
@@ -1178,6 +1411,7 @@ Item {
         // folder, and a newer cd while the first listing is still read ends at the last folder.
         {
             "name": "local follow shell",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 if (!held.lf) {
                     held.lf = area.addTab({
@@ -1199,6 +1433,7 @@ Item {
         },
         {
             "name": "local follow cd",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 const t = held.lf;
                 if (!t || localListing(panel.local) || panel.local.currentDir() !== t.session.localCwd())
@@ -1209,6 +1444,7 @@ Item {
         },
         {
             "name": "local follow cd lands",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 const p = panel.local;
                 if (held.lf.session.localCwd() !== check.followFirst)
@@ -1221,6 +1457,7 @@ Item {
         },
         {
             "name": "local follow manual",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 if (localListing(panel.local) || panel.local.path !== check.followFirst || panel.local.currentDir() !== check.followFirst)
                     return false;
@@ -1229,6 +1466,7 @@ Item {
         },
         {
             "name": "local follow paused",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 const p = panel.local;
                 if (localListing(p) || p.path !== check.followLast || p.currentDir() !== check.followLast || p.navigatingTarget !== "" || p.pendingTarget !== "")
@@ -1242,10 +1480,17 @@ Item {
         },
         {
             "name": "local follow button",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 if (localListing(panel.local) || panel.local.currentDir() !== check.followLast)
                     return false;
                 expect(!panel.followButton.checked && files.followPaused, "not paused before the Follow button");
+                // Termigator style: Follow is in the ⋮ menu (ToolbarSmoke.qml clicks it there).
+                if (shell.controller.ownStyle()) {
+                    panel.followButton.toggle();
+                    panel.followButton.toggled();
+                    return;
+                }
                 expect(panel.followButton.visible, "Follow button hidden in local mode");
                 const pt = panel.followButton.mapToItem(null, panel.followButton.width / 2, panel.followButton.height / 2);
                 Probe.click(shell, pt.x, pt.y, Qt.LeftButton, 1, 0);
@@ -1253,6 +1498,7 @@ Item {
         },
         {
             "name": "local follow button returns",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 const p = panel.local;
                 if (localListing(p) || p.path !== check.followFirst || p.currentDir() !== check.followFirst || p.navigatingTarget !== "" || p.pendingTarget !== "")
@@ -1265,6 +1511,7 @@ Item {
         // listing, the second cd waits in LocalPane.pendingTarget and lands after it.
         {
             "name": "local follow cd while listing",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 const t = held.lf;
                 const p = panel.local;
@@ -1287,6 +1534,7 @@ Item {
         },
         {
             "name": "local follow last folder",
+            "unix": "needs a /bin/sh whose folder is read from /proc; Windows only learns what the shell reports",
             "fn": () => {
                 const p = panel.local;
                 if (localListing(p) || p.pendingTarget !== "" || p.navigatingTarget !== "" || p.currentDir() !== check.followLast || p.path !== check.followLast)
@@ -1320,13 +1568,14 @@ Item {
                 // (files_smoke.rs) lists func's bash in front below it.
                 held.t3 = area.addTab({
                     "title": "t3",
-                    "inner": "printf '\\033]1337;TermigatorPid=4242\\007'; exec cat",
+                    "inner": check.sh("printf '\\033]1337;TermigatorPid=4242\\007'; exec cat"),
                     "conn": entry
                 });
             }
         },
         {
             "name": "user switch",
+            "unix": "the process probe needs ControlMaster, which Windows lacks",
             "fn": () => {
                 if (panel.userSwitch === null)
                     return false;
@@ -1335,11 +1584,12 @@ Item {
                 const msg = find("filesUserSwitch", panel);
                 expect(msg !== null && msg.visible && msg.text.indexOf("runs as func") >= 0, "no banner: " + (msg ? msg.text : "-"));
                 expect(files.userSwitchMode() === "ask" && panel.trackedShellPid === 0, "typed without asking");
-                panel.shellTrackingRequested(); // the banner's "Follow its folder"
+                click(find("filesUserSwitchFollow", msg));
             }
         },
         {
             "name": "user switch followed",
+            "unix": "the process probe needs ControlMaster, which Windows lacks",
             "fn": () => {
                 if (panel.trackedShellPid === 0)
                     return false;
@@ -1351,13 +1601,14 @@ Item {
         },
         {
             "name": "user switch denied",
+            "unix": "the process probe needs ControlMaster, which Windows lacks",
             "fn": () => {
                 if (files.busy || files.listingError === "")
                     return false;
                 const msg = find("filesUserSwitch", panel);
                 expect(msg.deniedText === "Files (as tester) cannot open " + files.cwd + "/nope — it stays in " + files.cwd + ".", "denied note: " + msg.deniedText);
                 expect(find("filesUserSwitchDenied", panel).visible, "denied note hidden");
-                panel.dismissedUserSwitch = files.terminalUser;
+                click(find("filesUserSwitchDismiss", msg));
                 expect(!find("filesUserSwitch", panel).visible, "dismissed banner still shown");
                 const pv = area.viewOf(held.t1);
                 area.select(pv, pv.tabIds.indexOf(held.t1.tabId));
@@ -1366,6 +1617,11 @@ Item {
         {
             "name": "user switch other tab",
             "fn": () => {
+                if (windows && files.label !== "t1") { // the skipped steps end by going back to t1
+                    const pv = area.viewOf(held.t1);
+                    area.select(pv, pv.tabIds.indexOf(held.t1.tabId));
+                    return false;
+                }
                 if (!inDir(remote + "/lfolder"))
                     return false;
                 expect(panel.userSwitch === null, "another tab kept the switch");
@@ -1390,7 +1646,8 @@ Item {
             "name": "local columns",
             "fn": () => {
                 const p = panel.local;
-                expect(p.nameWidth === Math.max(p.nameMin, Math.floor(p.viewWidth - 8 - p.fixedWidth())), "name fills: " + p.nameWidth);
+                const insets = panel.list.leftInset + panel.list.rightInset; // the same list on both sides
+                expect(p.nameWidth === Math.max(p.nameMin, Math.floor(p.viewWidth - insets - p.fixedWidth())), "name fills: " + p.nameWidth);
                 const before = p.widthFor("size");
                 p.setWidth("size", before + 30);
                 p.saveWidths();
@@ -1399,7 +1656,7 @@ Item {
                 const fit = p.fitWidth(1);
                 expect(fit > 40 && fit < 120, "fit " + fit);
                 p.setWidth("size", 600);
-                expect(p.rowWidth > p.viewWidth && p.rowWidth === p.nameMin + p.fixedWidth() + 8, "no overflow: row " + p.rowWidth + ", view " + p.viewWidth);
+                expect(p.rowWidth > p.viewWidth && p.rowWidth === p.nameMin + p.fixedWidth() + insets, "no overflow: row " + p.rowWidth + ", view " + p.viewWidth);
                 p.resetWidths();
                 expect(p.widthFor("size") === before && files.columnWidths() === "{}", "not reset: " + files.columnWidths());
                 expect(panel.list.widthFor("size") === before, "remote not reset");
@@ -1622,14 +1879,14 @@ Item {
         {
             "name": "local listed",
             "fn": () => {
-                if (panel.local.path !== local || panel.local.list.count < 3)
+                if (norm(panel.local.path) !== local || panel.local.list.count < 3)
                     return false;
-                expect(panel.local.path === local, "local path " + panel.local.path);
+                expect(norm(panel.local.path) === local, "local path " + panel.local.path);
                 const row = localRowOf(panel.local, "up2.txt");
                 if (row < 0)
                     return false;
                 panel.local.selection = [row];
-                panel.local.uploadSelected(); // the → button
+                click(find("localUpload", panel.local));
             }
         },
         {
@@ -1641,7 +1898,7 @@ Item {
                 tr.clearFinished();
                 // Download with the toolbar button: straight into the local folder, no dialog.
                 panel.list.selection = [rowOf("a.txt")];
-                panel.downloadSelected();
+                tool("toolDownload");
             }
         },
         {
@@ -1655,7 +1912,7 @@ Item {
                 }
                 if (!settled())
                     return false;
-                expect(job("a.txt").state === "done" && job("a.txt").local === local, "into the pane " + tr.jobsJson());
+                expect(job("a.txt").state === "done" && norm(job("a.txt").local) === local, "into the pane " + tr.jobsJson());
                 tr.clearFinished();
                 // Remote rows dropped on the pane download into it.
                 held.payload = files.dragPayload(rows("big.bin"));
@@ -1688,12 +1945,31 @@ Item {
         // The dialog closed while its comparison runs; the late result has nobody to go to,
         // and the next dialog compares as usual.
         {
-            "name": "sync closed while comparing",
+            "name": "open sync from the toolbar",
             "fn": () => {
                 if (!inDir(remote))
                     return false;
+                tool("toolSync");
+            }
+        },
+        {
+            "name": "sync toolbar opens the comparison window",
+            "fn": () => {
+                const field = find("syncLocal", windowRoot());
+                if (!field || !field.visible)
+                    return false;
+                expect(field.text !== "" && !field.text.startsWith(stem), "unexpected initial local folder " + field.text); // no local pane: the home folder
+                Probe.key(shell, Qt.Key_Escape, Qt.NoModifier, "");
+            }
+        },
+        {
+            "name": "sync closed while comparing",
+            "fn": () => {
+                const field = find("syncLocal", windowRoot());
+                if (field && field.visible)
+                    return false;
                 const early = panel.synchronize(stem + "syncl");
-                early.remoteField.text = stem + "syncr";
+                early.remoteField.text = remoteStem + "syncr";
                 early.direction.currentIndex = 2;
                 early.compare();
                 expect(early.plan.count === 0, "the plan came at once");
@@ -1712,9 +1988,35 @@ Item {
                     return false;
                 held.sync = panel.synchronize(stem + "syncl");
                 expect(held.sync !== null && held.sync.info.label === "t1", "sync dialog " + held.sync);
-                held.sync.remoteField.text = stem + "syncr";
-                held.sync.direction.currentIndex = 2;
-                held.sync.compare();
+                held.sync.remoteField.text = remoteStem + "syncr";
+                held.sync.direction.currentIndex = 1;
+                held.sync.direction.forceActiveFocus();
+                Probe.key(shell, Qt.Key_Down, Qt.NoModifier, "");
+                expect(held.sync.direction.currentValue === "both", "Down did not select both directions");
+                held.sync.localField.text = stem + "missing-sync-root";
+                held.sync.compareButton.click();
+            }
+        },
+        {
+            "name": "sync rejects a missing folder and can compare again",
+            "fn": () => {
+                const d = held.sync;
+                expect(d.message.text.includes("missing-sync-root is not a folder"), "missing folder: " + d.message.text);
+                expect(d.plan.count === 0 && !d.runButton.enabled && d.compareButton.enabled && jobs().length === 0,
+                    "failed compare offered work");
+                find("syncBrowsePicker", d).options |= FileDialog.DontUseNativeDialog;
+                find("syncBrowseButton", d.contentItem).click();
+            }
+        },
+        {
+            "name": "compare the chosen sync folder",
+            "fn": () => {
+                const d = held.sync;
+                const picker = find("syncBrowsePicker", d);
+                if (!acceptPicker(picker, stem + "syncl", true))
+                    return false;
+                expect(norm(d.localField.text) === stem + "syncl", "folder picker did not update source");
+                d.compareButton.click();
             }
         },
         {
@@ -1752,7 +2054,42 @@ Item {
                     return false;
                 expect(!label.truncated && label.lineCount > 1, "reason cut: " + label.lineCount + " line(s), truncated " + label.truncated);
                 held.sync.plan.remove(last);
-                held.sync.synchronize();
+            }
+        },
+        {
+            "name": "uncheck one sync file, then start with the remaining selection",
+            "fn": () => {
+                const d = held.sync;
+                let skipped = -1;
+                for (let i = 0; i < d.plan.count; ++i) {
+                    if (d.plan.get(i).rel === "unchecked.txt")
+                        skipped = i;
+                }
+                if (!expect(skipped >= 0, "missing unchecked.txt in plan"))
+                    return;
+                const table = find("syncTable", d.contentItem);
+                const row = table.itemAtIndex(skipped);
+                if (!row) {
+                    table.positionViewAtIndex(skipped, ListView.Contain);
+                    return false;
+                }
+                const box = find("syncCheck" + skipped, row);
+                expect(box.checked, "new file not checked by default");
+                box.click();
+                expect(!box.checked && !d.plan.get(skipped).checked, "checkbox did not update the plan");
+                d.runButton.click();
+            }
+        },
+        {
+            "name": "confirm sync overwrite",
+            "fn": () => {
+                const box = find("syncConfirm", held.sync);
+                if (!box.visible)
+                    return false;
+                expect(box.text.includes("1 of them overwrite an existing file") && jobs().length === 0,
+                    "sync did not wait for overwrite approval: " + box.text);
+                box.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+                box.close();
             }
         },
         {
@@ -1761,8 +2098,50 @@ Item {
                 if (!settled() || jobs().length < 3)
                     return false;
                 expect(jobs().every(j => j.state === "done"), "sync jobs " + tr.jobsJson());
+                expect(job("unchecked.txt") === null, "unchecked file was queued");
                 expect(held.sync.message.text.indexOf("copy job(s) queued") > 0 && held.sync.plan.count === 0, "queued message " + held.sync.message.text);
-                held.sync.close();
+                held.sync.closed.connect(() => held.sync = null);
+                held.sync.standardButton(QQC2.Dialog.Close).click();
+                tr.clearFinished();
+            }
+        },
+        {
+            "name": "open folder for edit conflict overwrite after sync closes",
+            "fn": () => {
+                if (held.sync)
+                    return false;
+                panel.goTo(remoteStem + "edit-conflict");
+            }
+        },
+        {
+            "name": "edit through the file menu",
+            "fn": () => {
+                if (!inDir(remoteStem + "edit-conflict"))
+                    return false;
+                const action = panel.menuEntries(rowOf("conflict.txt")).find(e => e.text === "Edit (auto-upload on save)");
+                if (!expect(action !== undefined, "file menu has no Edit"))
+                    return;
+                action.fn();
+            }
+        },
+        {
+            "name": "approve overwriting the changed server copy",
+            "fn": () => {
+                if (!panel.askBox.visible)
+                    return false;
+                expect(panel.askBox.text.startsWith("conflict.txt changed on the server"), "wrong conflict: " + panel.askBox.text);
+                expect(job("conflict.txt (save)") === null, "overwrote the server before confirmation");
+                panel.askBox.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+                panel.askBox.close();
+            }
+        },
+        {
+            "name": "approved edit upload has finished",
+            "fn": () => {
+                const j = job("conflict.txt (save)");
+                if (!j || !settled())
+                    return false;
+                expect(j.state === "done" && j.upload, "overwrite job: " + JSON.stringify(j));
                 tr.clearFinished();
             }
         },
@@ -1785,7 +2164,7 @@ Item {
             "fn": () => {
                 held.lt = area.addTab({
                     "title": "local2",
-                    "inner": "exec cat"
+                    "inner": check.sh("exec cat")
                 });
             }
         },
@@ -1861,14 +2240,24 @@ Item {
                 expect(row >= 0, "no box row");
                 const m = hosts.buildContextMenu(row);
                 const texts = [];
+                let transfer = null;
                 for (let i = 0; i < m.count; ++i) {
                     const it = m.itemAt(i);
                     texts.push(it.text === undefined ? "-" : (it.enabled ? "" : "!") + it.text);
+                    if (it.subMenu?.title === "Transfer")
+                        transfer = it.subMenu;
                 }
                 const t = texts.join("|");
-                expect(t.indexOf("Open files (SFTP)|Open in Commander|Upload file to host…|Download file from host…") > 0, "host menu " + t);
-                m.destroy();
-                shell.filesHost.scpTransfer(entryJson, false);
+                expect(t.indexOf("Open files (SFTP)|Open in Commander|Transfer") > 0, "host menu " + t);
+                expect(transfer?.count === 2, "Transfer submenu");
+                const upload = transfer.itemAt(0);
+                const download = transfer.itemAt(1);
+                expect(upload.enabled && upload.text === "Upload file to host…", "Transfer upload");
+                expect(download.enabled && download.text === "Download file from host…", "Transfer download");
+                held.scpMenu = m;
+                held.scpUploadItem = upload;
+                find("scpSavePicker", shell.filesHost).options |= FileDialog.DontUseNativeDialog;
+                download.triggered();
             }
         },
         {
@@ -1878,7 +2267,21 @@ Item {
                 if (!p.visible)
                     return false;
                 expect(p.label === "Remote file on box (e.g. /var/log/syslog or ~/file.txt):" && p.title === "Download file", "prompt " + p.label);
-                p.close();
+                p.field.text = remote + "/up1.txt";
+                p.accept();
+            }
+        },
+        {
+            "name": "scp choose where to save",
+            "fn": () => acceptPicker(find("scpSavePicker", shell.filesHost), local + "/scp_down.txt", false)
+        },
+        {
+            "name": "scp download finished",
+            "fn": () => {
+                const tab = area.activeTab;
+                if (!tab.session || !tab.session.finished)
+                    return false;
+                expect(tab.title === "scp ← box", "scp download tab " + tab.title);
                 // A bad remote path is the builder's message, in a box.
                 shell.filesHost.runScp(entryJson, local + "/up1.txt", "-x", true);
             }
@@ -1891,8 +2294,24 @@ Item {
                     return false;
                 expect(b.text === "Remote path must not start with '-'.", "scp error " + b.text);
                 b.close();
-                // The real thing: a terminal tab runs the scp line.
-                shell.filesHost.runScp(entryJson, local + "/up1.txt", remote + "/scp_up.txt", true);
+                find("scpUploadPicker", shell.filesHost).options |= FileDialog.DontUseNativeDialog;
+                held.scpUploadItem.triggered();
+                held.scpMenu.destroy();
+            }
+        },
+        {
+            "name": "scp choose the upload source",
+            "fn": () => acceptPicker(find("scpUploadPicker", shell.filesHost), local + "/up1.txt", false)
+        },
+        {
+            "name": "scp set destination",
+            "fn": () => {
+                const p = shell.filesHost.prompt;
+                if (!p.visible)
+                    return false;
+                expect(p.title === "Upload file" && p.label.startsWith("Remote destination on box"), "upload prompt " + p.label);
+                p.field.text = remote + "/scp_up.txt";
+                p.accept();
                 held.scp = area.activeTab;
             }
         },
@@ -1929,9 +2348,18 @@ Item {
             }
         },
         {
+            "name": "auth retry does not remove the password offer",
+            "unix": "Files does not retry the login on its own on Windows",
+            "fn": () => {
+                if (panel.authRetries === 0 || files.busy)
+                    return false;
+                expect(files.authRequired && find("filesPasswordButton", panel).visible, "retry cleared the password offer");
+            }
+        },
+        {
             "name": "locked asked",
             "fn": () => {
-                panel.askPassword();
+                find("filesPasswordButton", panel).click();
                 expect(panel.prompt.visible && panel.prompt.secret && panel.prompt.title === "Password", "no password prompt");
                 panel.prompt.field.text = "open-sesame";
                 panel.prompt.accept();
@@ -1981,7 +2409,12 @@ Item {
                 expect(panel.asUser !== null && panel.asUser.state === "off" && panel.asUser.command.startsWith("printf"), "as user " + files.asUser);
                 expect(panel.toolbar.activeTools.some(t => t.objectName === "toolAsUser"), "no as-user tool: " + panel.toolbar.activeTools.map(t => t.objectName));
                 expect(!find("filesAsUser", panel).visible, "frame shown while off");
-                files.startAsUser();
+                if (Look.styled) {
+                    click(find("toolMore", panel));
+                    choose(find("filesMenu", panel), item => item.objectName === "menuAsUser");
+                } else {
+                    tool("toolAsUser");
+                }
             }
         },
         {
@@ -1992,8 +2425,13 @@ Item {
                 expect(panel.asUser.prompt === "[sudo] password for u:", "prompt " + panel.asUser.prompt);
                 const field = find("filesAsUserPassword", panel);
                 expect(find("filesAsUser", panel).visible && field.visible, "no password field");
+                field.forceActiveFocus();
+                if (!field.activeFocus) { // offscreen, a closed file picker does not hand the window back
+                    shell.requestActivate();
+                    return false;
+                }
                 field.text = "nope";
-                find("filesAsUserSend", panel).clicked();
+                Probe.key(shell, Qt.Key_Return, Qt.NoModifier, "\r");
                 expect(field.text === "", "the typed answer stayed in the field");
             }
         },
@@ -2003,7 +2441,14 @@ Item {
                 if (panel.asUser.state !== "failed")
                     return false;
                 expect(panel.asUser.error.endsWith("sudo: 1 incorrect password attempt"), "error " + panel.asUser.error);
-                files.startAsUser();
+                // The button came with this state: until the frame is laid out a click misses it.
+                const retry = find("filesAsUserRetry", panel);
+                const at = JSON.stringify(retry.mapToItem(null, 0, 0));
+                if (held.retryAt !== at) {
+                    held.retryAt = at;
+                    return false;
+                }
+                click(retry);
             }
         },
         {
@@ -2033,7 +2478,7 @@ Item {
             "fn": () => {
                 if (files.busy || names().indexOf("up1.txt") < 0)
                     return false;
-                files.stopAsUser();
+                click(find("filesAsUserStop", panel));
             }
         },
         {
@@ -2042,6 +2487,124 @@ Item {
                 if (files.busy || files.cwd === "" || files.cwd === remote + "/lfolder")
                     return false;
                 expect(panel.asUser.state === "off" && !find("filesAsUser", panel).visible, "still on " + files.asUser);
+            }
+        },
+        {
+            "name": "open host for container switch",
+            "fn": () => {
+                held.containerHost = area.addTab({
+                    title: "box",
+                    inner: check.sh("printf '\\033]7;file://h" + remote + "/sub\\007'; exec cat"),
+                    conn: entry
+                });
+            }
+        },
+        {
+            "name": "open container",
+            "fn": () => {
+                if (!inDir(remote + "/sub"))
+                    return false;
+                area.openWorkload(entryJson, {runtime: "podman", id: "0123456789ab", name: "test-web", available: true});
+                held.container = area.activeTab;
+                expect(held.container !== held.containerHost && held.container.workload !== null, "container tab did not open");
+            }
+        },
+        {
+            "name": "ordinary Files panel in container",
+            "fn": () => {
+                if (!inDir(remoteStem + "container"))
+                    return false;
+                expect(panel.visible && panel.containerMode && !panel.localMode, "container did not use FilesPanel");
+                expect(files.label === "test-web on box", "wrong label " + files.label);
+                expect(!find("toolSync", panel)?.visible && !find("toolFollow", panel)?.visible
+                    && !find("toolAsUser", panel)?.visible && !find("menuFollow", panel)?.visible, "host-only actions visible");
+                expect(panel.synchronize("") === null, "container opened Sync");
+                panel.goTo(remoteStem + "container/sub");
+            }
+        },
+        {
+            "name": "copy then switch away from container",
+            "fn": () => {
+                if (!inDir(remoteStem + "container/sub"))
+                    return false;
+                const row = rowOf("guest.txt");
+                expect(row >= 0 && panel.list.menuTexts(row).includes("Edit (auto-upload on save)"), "container file has no Edit action");
+                if (!windows) {
+                    files.editEntry(rowOf("guest-link"));
+                    expect(files.status === "This is a link. Open the folder of the file it points to and edit it there.",
+                        "container link was not refused before download");
+                }
+                files.downloadEntry(row, local + "/container-download.txt");
+                panel.goTo(remoteStem + "container/slow");
+                held.containerLocal = area.addTab({title: "Local", inner: check.sh("exec cat"), cwd: local});
+            }
+        },
+        {
+            "name": "transfer outlives active container tab",
+            "fn": () => {
+                const j = job("guest.txt");
+                if (!j || j.state === "queued" || j.state === "running")
+                    return false;
+                expect(j.state === "done" && !j.resumable, "container download: " + JSON.stringify(j));
+                expect(panel.localMode && !panel.containerMode, "local shell still shows the container");
+                const pv = area.viewOf(held.containerHost);
+                area.select(pv, pv.tabIds.indexOf(held.containerHost.tabId));
+            }
+        },
+        {
+            "name": "return to container",
+            "fn": () => {
+                if (!inDir(remote + "/sub"))
+                    return false;
+                expect(!panel.containerMode && !panel.localMode && rowOf("late.txt") < 0, "host received a container listing");
+                const pv = area.viewOf(held.container);
+                area.select(pv, pv.tabIds.indexOf(held.container.tabId));
+            }
+        },
+        {
+            "name": "container kept its folder",
+            "fn": () => {
+                if (!inDir(remoteStem + "container/sub"))
+                    return false;
+                expect(panel.containerMode && rowOf("guest.txt") >= 0, "container folder not restored");
+                files.addBookmark();
+                expect(JSON.parse(files.bookmarkState()).marks.join() === remoteStem + "container/sub", "container bookmark " + files.bookmarkState());
+                files.editEntry(rowOf("guest.txt"));
+                const pv = area.viewOf(held.containerHost);
+                area.select(pv, pv.tabIds.indexOf(held.containerHost.tabId));
+            }
+        },
+        {
+            "name": "container edit saves while another tab is active",
+            "fn": () => {
+                const j = job("guest.txt (save)");
+                if (!j || j.state === "queued" || j.state === "running")
+                    return false;
+                expect(!panel.containerMode && j.state === "done", "container save: " + JSON.stringify(j));
+                expect(!files.bookmarkState().includes("container/sub"), "the host has the container's bookmark");
+            }
+        },
+        {
+            "name": "an oversized path cannot start SSH",
+            "fn": () => {
+                if (!inDir(remote + "/sub"))
+                    return false;
+                expect(rowOf("in.txt") >= 0, "missing original listing");
+                // Exceed the OS argument limit, so the listing process fails before SSH runs.
+                panel.goTo(remote + "/" + "x".repeat(512 * 1024));
+            }
+        },
+        {
+            "name": "a failed spawn ends busy without erasing the listing",
+            "fn": () => {
+                if (files.busy)
+                    return false;
+                expect(files.status.startsWith("Listing failed:") && files.status.includes("cannot start"), "spawn failure: " + files.status);
+                expect(!files.authRequired && inDir(remote + "/sub") && rowOf("in.txt") >= 0,
+                    "failed navigation cleared the listing or asked for a password");
+                area.closeTab(held.container, false, true);
+                area.closeTab(held.containerHost, false, true);
+                area.closeTab(held.containerLocal, false, true);
             }
         },
         {
@@ -2073,6 +2636,10 @@ Item {
         running: !check.failed && check.step < check.steps.length
         onTriggered: {
             const s = check.steps[check.step];
+            if (check.windows && s.unix) {
+                ++check.step;
+                return;
+            }
             let r;
             try {
                 r = s.fn();
@@ -2084,8 +2651,8 @@ Item {
                 return;
             if (r === false) {
                 check.waited += 100;
-                if (check.waited > 10000)
-                    check.fail("timed out waiting; status=" + (check.files ? check.files.status : "") + " jobs=" + (check.tr ? check.tr.jobsJson() : "") + " sync=" + (check.held.sync ? check.held.sync.message.text : ""));
+                if (check.waited > (check.windows ? 30000 : 10000)) // Git Bash starts slowly
+                    check.fail("timed out waiting; cwd=" + (check.files?.cwd ?? "") + " status=" + (check.files?.status ?? "") + " jobs=" + (check.tr?.jobsJson() ?? "") + " asUser=" + JSON.stringify(panel?.asUser ?? null) + " sync=" + (check.held.sync?.message?.text ?? ""));
                 return;
             }
             check.waited = 0;

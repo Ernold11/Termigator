@@ -16,7 +16,7 @@ use crate::config::model::{
     connection_protocol, section, strip_space, terminal_mode_for_entry, truthy, value_int,
     value_str,
 };
-use crate::connectivity::{DEFAULT_TIMEOUT, ProbeReport};
+use crate::connectivity::DEFAULT_TIMEOUT;
 use crate::credentials::apply_credential;
 use crate::hosttree::{
     self, Clip, ClipItem, DropAction, EntryKind, EntryRef, Hooks, Icon, Row, SortMode, TreeState,
@@ -86,12 +86,11 @@ pub struct HostList {
     filter_collapsed: BTreeSet<String>,
     /// Copy / Cut of the tree (Ctrl+C / Ctrl+X), in memory only.
     clip: Clip,
-    /// The token of the next `test_connection` probe.
-    probe_seq: i32,
     /// The launch errors a search found, with the config they came from: the next key of the
     /// same search reuses them. Dropped when the search box is emptied (a new search sees a
     /// client installed meanwhile) or the config changes.
     launch_errors: Option<(Value, rows::LaunchErrors)>,
+    workload_names: rows::WorkloadNames,
 }
 
 /// The adapter's role mapping needs the row's kind name (`"connection"`, …).
@@ -141,18 +140,6 @@ fn clip_notice(clip: &Clip) -> Option<String> {
     })
 }
 
-/// A folder picked in a dialog: `(top level)` is `""`.
-fn top_level_or(name: &str) -> String {
-    if strip_space(name) == TOP_LEVEL {
-        String::new()
-    } else {
-        normalize_group_path(name)
-    }
-}
-
-/// The top-level choice of the folder pickers (as `hosttree::move_to_group` spells it).
-const TOP_LEVEL: &str = "(top level)";
-
 /// [`hosttree::with_folders_kept`]: a folder the change empties stays, unless it is
 /// (inside) `removed`, the folder the change renames, moves or deletes.
 fn keeping_folders<R>(
@@ -200,6 +187,7 @@ impl HostList {
             &self.filter,
             &self.filter_collapsed,
             searching.then_some(&memo),
+            &self.workload_names,
         );
         if searching {
             self.launch_errors = Some((cfg.clone(), memo.into_inner()));
@@ -225,6 +213,16 @@ impl HostList {
         self.filter = text.to_owned();
         self.filter_collapsed.clear();
         true
+    }
+
+    /// The names of the containers and guests listed under each connection, which the search finds
+    /// too: `true` when the adapter has to rebuild.
+    pub fn set_workload_names(&mut self, names: std::collections::HashMap<usize, String>) -> bool {
+        if names == self.workload_names {
+            return false;
+        }
+        self.workload_names = names;
+        !strip_space(&self.filter).is_empty()
     }
 
     /// Expands / collapses a folder or Recent; returns the rows as they were (for
@@ -258,7 +256,7 @@ impl HostList {
             .collect()
     }
 
-    /// `{kind, index, path, inRecent, expanded, protocol, group, label, depth}` of a row.
+    /// Entry identity, placement and expansion of a row in the displayed tree.
     pub fn row_json(&self, cfg: &Value, row: i32) -> Option<serde_json::Value> {
         let r = &self.view(row)?.row;
         let (protocol, group) = match r.entry().and_then(|e| entries::entry_at(cfg, e)) {
@@ -275,6 +273,7 @@ impl HostList {
             "index": r.index,
             "path": r.path,
             "inRecent": r.in_recent,
+            "shortcut": r.is_shortcut(),
             "expanded": r.expanded,
             "protocol": protocol,
             "group": group,
@@ -449,6 +448,9 @@ impl HostList {
         let Some(e) = entry_ref(kind, index) else {
             return Outcome::default();
         };
+        if let Err(e) = hosttree::picked_folder(cfg, name) {
+            return Outcome::warning(e);
+        }
         let mut state = self.state.clone();
         let out = keeping_folders(cfg, None, |cfg| {
             hosttree::move_to_group(cfg, &mut state, e, name)
@@ -582,15 +584,36 @@ impl HostList {
 
     /// `changes`: the `apply_bulk` changes (`{"icon": ...}`, `{"group": ...}`).
     pub fn bulk_apply(&mut self, cfg: &mut Value, indices: &[i64], changes: &Value) -> Outcome {
+        let mut changes = changes.clone();
+        if let Some(name) = changes.get("group").map(value_str) {
+            match hosttree::picked_folder(cfg, &name) {
+                Ok(group) => {
+                    if let Value::Map(pairs) = &mut changes {
+                        for (k, v) in pairs {
+                            if matches!(k, Value::Str(k) if k == "group") {
+                                *v = Value::Str(group.clone());
+                            }
+                        }
+                    }
+                }
+                Err(e) => return Outcome::warning(e),
+            }
+        }
         let mut state = self.state.clone();
         let out = keeping_folders(cfg, None, |cfg| {
-            bulk_apply(cfg, &mut state, indices, changes)
+            bulk_apply(cfg, &mut state, indices, &changes)
         });
         self.state = state;
         out
     }
 
     pub fn add_group(&mut self, cfg: &mut Value, parent: &str, name: &str) -> Outcome {
+        if name
+            .split(['/', '\\'])
+            .any(|s| strip_space(s) == hosttree::TOP_LEVEL)
+        {
+            return Outcome::warning(hosttree::TOP_LEVEL_NAME.to_owned());
+        }
         let mut state = self.state.clone();
         let added = hosttree::add_group(cfg, &mut state, parent, name);
         self.state = state;
@@ -613,8 +636,8 @@ impl HostList {
 
     /// Moves the folder with its contents into `parent` (`""` / `(top level)` = top).
     pub fn move_folder(&mut self, cfg: &mut Value, path: &str, parent: &str) -> Outcome {
-        let parent = top_level_or(parent);
         self.folder_change(cfg, path, |cfg, state, path| {
+            let parent = hosttree::picked_folder(cfg, parent)?;
             hosttree::folder_moved(cfg, state, path, &parent).map(|()| None)
         })
     }
@@ -648,8 +671,8 @@ impl HostList {
 
     /// Deletes the folder; its entries and subfolders go into `dest` (`""` = top level).
     pub fn delete_folder_into(&mut self, cfg: &mut Value, path: &str, dest: &str) -> Outcome {
-        let dest = top_level_or(dest);
         self.folder_change(cfg, path, |cfg, state, path| {
+            let dest = hosttree::picked_folder(cfg, dest)?;
             hosttree::delete_folder_into(cfg, state, path, &dest).map(|()| None)
         })
     }
@@ -731,6 +754,27 @@ impl HostList {
             }
         }
         Outcome::changed(None)
+    }
+
+    pub fn is_pinned(&self, cfg: &Value, index: i32) -> bool {
+        entry_ref("connection", index)
+            .and_then(|entry| entries::entry_at(cfg, entry))
+            .is_some_and(hosttree::is_pinned)
+    }
+
+    pub fn set_pinned(&self, cfg: &mut Value, index: i32, pinned: bool) -> Outcome {
+        let Some(reference) = entry_ref("connection", index) else {
+            return Outcome::default();
+        };
+        let Some(entry) = entries::entry_at_mut(cfg, reference) else {
+            return Outcome::default();
+        };
+        if pinned {
+            entries::set_key(entry, "pinned", Value::Bool(true));
+        } else {
+            entries::remove_key(entry, "pinned");
+        }
+        Outcome::changed(Some(reference))
     }
 
     /// Marks folder `path` with an environment ("" clears it); everything inside
@@ -836,17 +880,6 @@ impl HostList {
             .map(|(label, name)| json!([label, name, theme_icon(name)]))
             .collect();
         json!(rows)
-    }
-
-    /// The token for the next `test_connection` probe (the adapter runs the probe thread).
-    pub fn next_probe_token(&mut self) -> i32 {
-        self.probe_seq = self.probe_seq.wrapping_add(1);
-        self.probe_seq
-    }
-
-    /// The Test connection dialog's title.
-    pub fn probe_title(&self, conn: &Value) -> String {
-        format!("Test connection — {}", entry_label(conn))
     }
 
     /// `{"<kind>": "<why it cannot be opened here>"}` for the New connection menus; kinds

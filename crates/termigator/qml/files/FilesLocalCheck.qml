@@ -90,6 +90,8 @@ Item {
         // The resource footer's thresholds and rate formatting (R25 v2).
         () => {
             // Default: coloured. "Quiet": healthy values are muted, only a warning takes a colour.
+            shell.controller.setWindowBool("resource_footer_per_pane", true);
+            shell.controller.persist();
             const c = v => String(footerCheck.textColor(v));
             expect(!footerCheck.quiet && c("ok") === String(footerCheck.ink) && String(footerCheck.levelColor("ok")) === String(footerCheck.okColor) && footerCheck.color.a === 0, "colour style: " + c("ok") + " " + footerCheck.levelColor("ok") + " " + footerCheck.color);
             footerCheck.quiet = true;

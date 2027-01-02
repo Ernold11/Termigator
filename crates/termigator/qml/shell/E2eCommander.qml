@@ -463,7 +463,7 @@ Item {
                     expect(!r.includes("samecopy.txt") && !r.includes("samemove.txt"), "same target rows " + r.join(","));
                 }
             },
-            // Same host F5: cp -R -p on the host, no relay job.
+            // Same host F5: one job for both items, with no relay.
             {
                 "name": "start same-host copy",
                 "fn": () => {
@@ -476,16 +476,15 @@ Item {
             {
                 "name": "same-host copy done",
                 "fn": () => {
-                    if (leftSide.files.busy || rightSide.files.busy)
+                    const j = doneJob();
+                    if (!j || leftSide.files.busy || rightSide.files.busy)
                         return false;
-                    expect(JSON.parse(transfers.jobsJson()).length === 0, "same-host copy queued a transfer job: " + transfers.jobsJson());
-                    if (rowOf(leftSide, "samecopy.txt") < 0 || rowOf(leftSide, "samecopydir") < 0)
-                        return false;
-                    if (!refreshIfMissing(rightSide, "samecopy.txt") || !refreshIfMissing(rightSide, "samecopydir"))
-                        return false;
+                    expect(jobs().length === 1 && j.owner === "left" && j.onHost === "copy" && !j.relay && j.state === "done", "same-host copy " + transfers.jobsJson());
+                    expect(rowOf(leftSide, "samecopy.txt") >= 0 && rowOf(leftSide, "samecopydir") >= 0, "same-host copy originals");
+                    expect(rowOf(rightSide, "samecopy.txt") >= 0 && rowOf(rightSide, "samecopydir") >= 0, "same-host copy destination refresh");
                 }
             },
-            // Same host F6: mv on the host, no relay job.
+            // Same host F6: the job moves the original without a relay.
             {
                 "name": "start same-host move",
                 "fn": () => {
@@ -508,21 +507,107 @@ Item {
             {
                 "name": "same-host move done",
                 "fn": () => {
-                    if (leftSide.files.busy || rightSide.files.busy)
+                    const j = doneJob();
+                    if (!j || leftSide.files.busy || rightSide.files.busy)
                         return false;
-                    expect(JSON.parse(transfers.jobsJson()).length === 0, "same-host move queued a transfer job: " + transfers.jobsJson());
-                    if (rowOf(leftSide, "samemove.txt") >= 0) {
-                        if (!leftSide.files.busy)
-                            leftSide.files.refresh();
-                        return false;
-                    }
-                    if (!refreshIfMissing(rightSide, "samemove.txt"))
-                        return false;
+                    expect(jobs().length === 1 && j.owner === "left" && j.onHost === "move" && !j.relay && j.state === "done", "same-host move " + transfers.jobsJson());
+                    expect(rowOf(leftSide, "samemove.txt") < 0 && rowOf(rightSide, "samemove.txt") >= 0, "same-host move refresh");
                 }
             },
             {
                 "name": "quit",
                 "fn": () => {
+                    console.info("E2E_DONE");
+                    shell.requestQuit();
+                }
+            }
+        ],
+        "host_cancel": [
+            wake("open commander"),
+            {
+                "name": "pick same host",
+                "fn": () => {
+                    if (!findView())
+                        return false;
+                    pickSaved(leftSide, "e2e-c4-a");
+                    pickSaved(rightSide, "e2e-c4-a");
+                }
+            },
+            {
+                "name": "copy to a FIFO",
+                "fn": () => {
+                    if (!listed(leftSide, sameSrc) || !listed(rightSide, sameDst))
+                        return false;
+                    expect(rowOf(leftSide, "first.txt") >= 0 && rowOf(leftSide, "large.bin") >= 0, "same-host cancel sources");
+                    raise(true, false);
+                    leftSide.selectRows([rowOf(leftSide, "first.txt"), rowOf(leftSide, "large.bin")]);
+                    view.copySelected();
+                    expect(acceptTransferDialog(), "copy dialog did not open");
+                }
+            },
+            {
+                "name": "accept FIFO overwrite",
+                "fn": () => {
+                    const box = leftSide.askBox;
+                    if (!box.visible)
+                        return false;
+                    expect(box.text.includes("large.bin"), "FIFO overwrite question " + box.text);
+                    box.buttonClicked(MessageDialog.Yes, MessageDialog.YesRole);
+                    box.close();
+                }
+            },
+            {
+                "name": "one item copied",
+                "fn": () => {
+                    const list = jobs();
+                    if (list.length === 0)
+                        return false;
+                    const j = list[0];
+                    expect(list.length === 1 && j.onHost === "copy" && j.state === "running", "slow copy " + transfers.jobsJson());
+                    // Windows reports no per-item progress: give the first item two seconds instead.
+                    if (Qt.platform.os === "windows")
+                        return check.waited >= 2000;
+                    return j.percent === 50 && j.stateText === "1/2 items";
+                }
+            },
+            {
+                "name": "browse during host copy",
+                "fn": () => {
+                    if (!listed(leftSide, root + "/browse"))
+                        return false;
+                    expect(jobs()[0].state === "running", "copy finished before browsing");
+                    console.info("E2E_HOST_BROWSING");
+                }
+            },
+            {
+                "name": "stop confirmed running cp",
+                "fn": () => {
+                    if (leftSide.files.busy)
+                        return false;
+                    if (!refreshIfMissing(leftSide, "running"))
+                        return false;
+                    expect(jobs()[0].state === "running", "copy finished before stop");
+                    if (arg("--e2e-quit") === "true") {
+                        console.info("E2E_DONE");
+                        shell.requestQuit();
+                    } else {
+                        const queue = find("transfersCancel", view);
+                        expect(queue && queue.enabled, "Cancel button missing");
+                        if (queue)
+                            queue.clicked();
+                    }
+                }
+            },
+            {
+                "name": "cancelled",
+                "fn": () => {
+                    const j = doneJob();
+                    if (!j || leftSide.files.busy || rightSide.files.busy)
+                        return false;
+                    const forced = arg("--e2e-stdin-null") === "true";
+                    const note = "The last item may be incomplete." + (forced ? " The host may still be finishing." : "");
+                    expect(j.state === "cancelled" && j.note === note, "same-host cancel " + JSON.stringify(j));
+                    expect(leftSide.files.cwd === root + "/browse" && rowOf(rightSide, "first.txt") >= 0, "listings after cancel");
                     console.info("E2E_DONE");
                     shell.requestQuit();
                 }
@@ -691,10 +776,9 @@ Item {
             {
                 "name": "start download cancel",
                 "fn": () => {
+                    // The context menu's Download…, without its file dialog.
                     raise(false, true);
-                    rightSide.selectRows([rowOf(rightSide, "down.bin")]);
-                    view.copySelected();
-                    expect(acceptTransferDialog(), "copy dialog did not open for download");
+                    rightSide.files.downloadEntry(rowOf(rightSide, "down.bin"), localDir + "/down.bin");
                 }
             },
             {
@@ -712,6 +796,9 @@ Item {
                         sawRunningDownload = true;
                         console.info("E2E_SAW_RUNNING_DOWNLOAD");
                     }
+                    const bar = find("transferBar", view);
+                    if (!bar || !bar.visible || bar.value <= 0)
+                        return false; // the meter must reach the screen, not only the job
                     return hold(1500);
                 }
             },

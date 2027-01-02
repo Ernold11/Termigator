@@ -8,6 +8,7 @@ Rectangle {
     id: grip
 
     property bool horizontal: true // the splitter's orientation (its attached properties are not reachable here)
+    property real lineOpacity: 0.25
 
     implicitWidth: horizontal ? 8 : 0
     implicitHeight: horizontal ? 0 : 8
@@ -19,6 +20,6 @@ Rectangle {
         width: grip.horizontal ? 1 : parent.width
         height: grip.horizontal ? parent.height : 1
         color: Kirigami.Theme.textColor
-        opacity: 0.25
+        opacity: grip.lineOpacity
     }
 }

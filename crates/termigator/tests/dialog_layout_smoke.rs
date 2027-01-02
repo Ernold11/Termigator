@@ -63,3 +63,22 @@ fn dialogs_fit_a_small_screen() {
     );
     check("layout-small", "", &[("QT_QPA_PLATFORM", &platform)]);
 }
+
+/// The same dialogs in our own style, in both shapes of its controls.
+#[test]
+fn dialogs_keep_their_buttons_below_the_content_in_the_termigator_style() {
+    check(
+        "layout-own",
+        ", quick_style: Termigator.Style, ui_theme: dark",
+        &[],
+    );
+}
+
+#[test]
+fn dialogs_keep_their_buttons_below_the_content_in_the_windows_11_theme() {
+    check(
+        "layout-own-win",
+        ", quick_style: Termigator.Style, theme: windows-11, ui_theme: light",
+        &[],
+    );
+}

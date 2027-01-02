@@ -1,20 +1,25 @@
-//! Robustness of the parsers that read untrusted data (import files, server output, YAML): mutated
-//! golden inputs and random bytes must never panic. A dependency-free stand-in for cargo-fuzz that
-//! runs with the normal tests; deterministic, so a failure reproduces with its seed.
-//! `TERMIGATOR_FUZZ_ITERS` raises the number of inputs per parser for a longer local run.
+//! Deterministic parser robustness checks on mutated fixtures and random bytes.
+//! `TERMIGATOR_FUZZ_ITERS` sets the number of inputs per parser.
 
 mod common;
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use serde_json::Value as J;
-use termigator_core::config::doc;
+use termigator_core::config::doc::{self, Value};
 use termigator_core::import::moba::{decode_moba_bytes, parse_moba_export};
-use termigator_core::import::putty::{parse_putty_reg, parse_putty_session_file};
+use termigator_core::import::putty::{
+    decode_text_guess, parse_putty_reg, parse_putty_session_file, parse_superputty_xml,
+};
 use termigator_core::import::remmina::parse_remmina_profiles;
-use termigator_core::import::ssh_config::parse_ssh_config;
+use termigator_core::import::ssh_config::{MAX_ALIASES, parse_ssh_config};
 use termigator_core::remote::listing::parse_ls_output;
 use termigator_core::remote::sync::parse_remote_tree;
+use termigator_core::remote::{containers, proxmox};
+use termigator_core::text::osc7::Osc7Scanner;
 
 /// xorshift64*: tiny, deterministic, good enough to pick mutations.
 struct Rng(u64);
@@ -38,7 +43,7 @@ fn mutate(seed: &[u8], rng: &mut Rng) -> Vec<u8> {
     let mut v = seed.to_vec();
     for _ in 0..1 + rng.below(8) {
         let at = rng.below(v.len() + 1);
-        match rng.below(6) {
+        match rng.below(8) {
             0 if at < v.len() => v[at] ^= 1 << rng.below(8),
             1 => v.insert(at, SPECIAL[rng.below(SPECIAL.len())]),
             2 => v.insert(at, rng.next() as u8),
@@ -52,7 +57,11 @@ fn mutate(seed: &[u8], rng: &mut Rng) -> Vec<u8> {
                 let to = rng.below(v.len() + 1);
                 v.splice(to..to, chunk);
             }
-            _ => v.truncate(at),
+            5 => v[..at].reverse(),
+            6 => v.truncate(at),
+            _ => {
+                v.splice(at..at, [0, 0xff]);
+            }
         }
     }
     v
@@ -62,21 +71,77 @@ fn iters() -> usize {
     std::env::var("TERMIGATOR_FUZZ_ITERS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(1500)
+        .unwrap_or(3000)
 }
 
-/// Mutations of every seed plus pure random inputs, `n` in all.
-fn inputs(seeds: &[Vec<u8>], n: usize, salt: u64) -> Vec<Vec<u8>> {
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ salt);
-    (0..n)
-        .map(|i| {
-            if seeds.is_empty() || i % 10 == 9 {
-                (0..rng.below(512)).map(|_| rng.next() as u8).collect()
-            } else {
-                mutate(&seeds[i % seeds.len()], &mut rng)
+fn input(seeds: &[Vec<u8>], case: usize, rng: &mut Rng) -> Vec<u8> {
+    let base = &seeds[case % seeds.len()];
+    if case < seeds.len() {
+        return base.clone();
+    }
+    match case % 16 {
+        0 => (0..rng.below(512)).map(|_| rng.next() as u8).collect(),
+        1..=3 => {
+            let at = rng.below(base.len() + 1);
+            let start = base[..at]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            let end = base[at..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(base.len(), |i| at + i + 1);
+            let mut v = base.clone();
+            match case % 16 {
+                1 => {
+                    v.drain(start..end);
+                }
+                2 => {
+                    v.splice(start..start, base[start..end].iter().copied());
+                }
+                _ => {
+                    v.splice(at..at, std::iter::repeat_n(b'x', 16 * 1024));
+                }
             }
-        })
-        .collect()
+            v
+        }
+        _ => mutate(base, rng),
+    }
+}
+
+fn fuzz(name: &str, seeds: &[Vec<u8>], salt: u64, mut check: impl FnMut(&[u8])) {
+    let seed = 0x9E37_79B9_7F4A_7C15 ^ salt;
+    let mut rng = Rng(seed);
+    assert!(!seeds.is_empty(), "{name}: missing fixtures");
+    std::thread::scope(|scope| {
+        let (progress, cases) = mpsc::channel();
+        scope.spawn(move || {
+            let mut case = 0;
+            loop {
+                match cases.recv_timeout(Duration::from_secs(20)) {
+                    Ok(next) => case = next,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {
+                        eprintln!("{name}: timed out, seed {seed:#x}, case {case}");
+                        std::process::abort();
+                    }
+                }
+            }
+        });
+        for case in 0..iters() {
+            progress.send(case).expect("watchdog");
+            let bytes = input(seeds, case, &mut rng);
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| check(&bytes))) {
+                let escaped: String = bytes
+                    .iter()
+                    .flat_map(|&b| std::ascii::escape_default(b))
+                    .map(char::from)
+                    .collect();
+                eprintln!("{name}: seed {seed:#x}, case {case}, input: {escaped}");
+                resume_unwind(panic);
+            }
+        }
+    });
 }
 
 fn text_seeds(golden: &str) -> Vec<Vec<u8>> {
@@ -106,66 +171,170 @@ fn file_seeds(golden: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+fn nonempty_host(row: &Value) -> bool {
+    matches!(row.get("host"), Some(Value::Str(host)) if !host.is_empty())
 }
 
 #[test]
-fn moba_never_panics() {
-    for b in inputs(&text_seeds("moba_parse"), iters(), 1) {
-        let _ = decode_moba_bytes(&b);
-        let _ = parse_moba_export(&lossy(&b), "me");
-    }
+fn moba() {
+    let mut seeds = text_seeds("moba_parse");
+    seeds.extend(text_seeds("moba_decode"));
+    fuzz("MobaXterm", &seeds, 1, |b| {
+        if let Ok(text) = decode_moba_bytes(b) {
+            let (rows, skipped) = parse_moba_export(&text, "me");
+            let skipped = skipped.iter().map(|(_, n)| *n as usize).sum::<usize>();
+            assert!(rows.len() + skipped <= text.bytes().filter(|&b| b == b'=').count());
+            assert!(rows.iter().all(nonempty_host));
+        }
+    });
 }
 
 #[test]
-fn putty_never_panics() {
-    let mut seeds = text_seeds("putty_reg");
-    seeds.extend(text_seeds("putty_session"));
-    for b in inputs(&seeds, iters(), 2) {
-        let t = lossy(&b);
-        let _ = parse_putty_reg(&t, "me");
-        let _ = parse_putty_session_file("s", &t, "me");
-    }
+fn putty_reg() {
+    fuzz("PuTTY .reg", &text_seeds("putty_reg"), 2, |b| {
+        let text = decode_text_guess(b);
+        let rows = parse_putty_reg(&text, "me");
+        assert!(rows.len() <= text.bytes().filter(|&b| b == b'[').count());
+        assert!(rows.iter().all(nonempty_host));
+    });
+}
+
+#[test]
+fn putty_session() {
+    fuzz("PuTTY session", &text_seeds("putty_session"), 3, |b| {
+        let text = String::from_utf8_lossy(b);
+        if let Some(row) = parse_putty_session_file("s", &text, "me") {
+            assert!(nonempty_host(&row));
+        }
+    });
+}
+
+#[test]
+fn superputty() {
+    fuzz("SuperPuTTY", &text_seeds("putty_xml"), 4, |b| {
+        let text = decode_text_guess(b);
+        let rows = parse_superputty_xml(&text);
+        assert!(rows.len() <= text.matches("SessionData").count());
+        assert!(rows.iter().all(nonempty_host));
+    });
+}
+
+#[test]
+fn ssh_config() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let config = dir.path().join("config");
+    let mut seeds = file_seeds("ssh_config");
+    seeds
+        .push(b"Host web db\n  HostName %h.example\n  User deploy\nHost *\n  Port 2222\n".to_vec());
+    fuzz("ssh_config", &seeds, 5, |b| {
+        std::fs::write(&config, b).expect("write");
+        let result = parse_ssh_config(&config, dir.path(), "me");
+        assert!(result.connections.len() <= MAX_ALIASES);
+        assert!(result.connections.iter().all(nonempty_host));
+    });
+}
+
+#[test]
+fn remmina() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let profile = dir.path().join("x.remmina");
+    fuzz("Remmina", &file_seeds("remmina"), 6, |b| {
+        std::fs::write(&profile, b).expect("write");
+        let result = parse_remmina_profiles(&[&profile], &[], dir.path());
+        let skipped = result.skipped.iter().map(|(_, n)| *n).sum::<usize>();
+        assert!(result.connections.len() + result.unreadable.len() + skipped <= 1);
+        assert!(result.connections.iter().all(nonempty_host));
+    });
+}
+
+#[test]
+fn osc7() {
+    let seeds = [b"prompt\x1b]7;file://host/a%20b\x07\n\x1b]7;file://host/tmp\x1b\\".to_vec()];
+    fuzz("OSC 7", &seeds, 7, |b| {
+        let text = String::from_utf8_lossy(b);
+        let mid = text.floor_char_boundary(text.len() / 2);
+        let mut scanner = Osc7Scanner::new();
+        let found = scanner
+            .feed(&text[..mid])
+            .into_iter()
+            .chain(scanner.feed(&text[mid..]));
+        let mut count = 0;
+        for path in found {
+            assert!(path.starts_with('/'));
+            count += 1;
+        }
+        assert!(count <= text.matches("\x1b]7;").count());
+    });
+}
+
+#[test]
+fn docker_and_podman() {
+    let seeds = [concat!(
+        "TG-CTR\tdocker\t0123456789ab\tweb\tUp 3 seconds\n",
+        "TG-CTR\tpodman\tfedcba987654\tdb\tExited (0) 2 seconds ago\n",
+        "TG-CTR-END\n",
+    )
+    .as_bytes()
+    .to_vec()];
+    fuzz("Docker/Podman", &seeds, 8, |b| {
+        let result = containers::parse_discovery(b);
+        assert!(
+            result.rows.len() + result.errors.len() <= b.iter().filter(|&&c| c == b'\n').count()
+        );
+        let mut ids = HashSet::new();
+        for row in &result.rows {
+            assert!(ids.insert(row.id()), "duplicate container ID");
+            assert!(!row.name.is_empty() && !row.name.chars().any(char::is_control));
+        }
+    });
+}
+
+#[test]
+fn proxmox() {
+    let seeds = [concat!(
+        "TG-PVE-NODE\tlab\nTG-PVE-BEGIN\tlxc\n",
+        "[{\"vmid\":100,\"name\":\"web\",\"status\":\"running\"}]\nTG-PVE-END\n",
+        "TG-PVE-BEGIN\tqemu\n",
+        "[{\"vmid\":101,\"name\":\"db\",\"status\":\"running\"}]\nTG-PVE-END\n",
+        "TG-PVE-SERIAL\t101\n",
+    )
+    .as_bytes()
+    .to_vec()];
+    fuzz("Proxmox", &seeds, 9, |b| {
+        let result = proxmox::parse_discovery(b);
+        assert!(result.rows.len() <= 1024);
+        let mut ids = HashSet::new();
+        for row in &result.rows {
+            assert!(ids.insert((row.kind, row.vmid)), "duplicate guest ID");
+            assert!(proxmox::console_command(row.kind.id(), &row.node, row.vmid).is_some());
+            assert!(!row.name.is_empty() && !row.name.chars().any(char::is_control));
+        }
+    });
+}
+
+#[test]
+fn yaml() {
+    let target = doc::load("window: {width: 800}\nlaunch: {template: x}\n").expect("yaml");
+    fuzz("config YAML", &yaml_seeds(), 10, |b| {
+        let text = String::from_utf8_lossy(b);
+        if let Ok(value) = doc::load(&text)
+            && value != Value::Null
+        {
+            assert!(doc::load(&format!("{text}\n...\n---\nnull\n")).is_err());
+        }
+        let edited = doc::update_preserving_comments(&text, &target);
+        assert!(doc::load(&edited).expect("edited YAML").loose_eq(&target));
+    });
 }
 
 #[test]
 fn ls_and_sync_output_never_panic() {
     let mut seeds = text_seeds("listing_parse");
     seeds.extend(text_seeds("sync_parse"));
-    for b in inputs(&seeds, iters(), 3) {
-        let _ = parse_ls_output(&b);
-        let _ = parse_remote_tree(&b);
-    }
-}
-
-#[test]
-fn yaml_never_panics() {
-    let target = doc::load("window: {width: 800}\nlaunch: {template: x}\n").expect("yaml");
-    for b in inputs(&yaml_seeds(), iters(), 4) {
-        let t = lossy(&b);
-        let _ = doc::load(&t);
-        let _ = doc::update_preserving_comments(&t, &target);
-    }
-}
-
-/// The file-based parsers: fewer rounds, each one writes a file.
-#[test]
-fn ssh_config_and_remmina_never_panic() {
-    let dir = std::env::temp_dir().join(format!("tg-fuzz-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("scratch");
-    let config = dir.join("config");
-    let profile = dir.join("x.remmina");
-    let n = iters() / 3;
-    for b in inputs(&file_seeds("ssh_config"), n, 5) {
-        std::fs::write(&config, &b).expect("write");
-        let _ = parse_ssh_config(&config, &dir, "me");
-    }
-    for b in inputs(&file_seeds("remmina"), n, 6) {
-        std::fs::write(&profile, &b).expect("write");
-        let _ = parse_remmina_profiles(&[&profile], &[], Path::new("/home/me"));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
+    fuzz("listing and sync", &seeds, 11, |b| {
+        let _ = parse_ls_output(b);
+        let _ = parse_remote_tree(b);
+    });
 }
 
 /// Found by this file: libyaml-safer 0.3.0 unwraps `None` on a backslash at the end of a

@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 
 // Offscreen check (tests/import_smoke.rs): the File → Import / Export actions are live; the
 // ssh_config, Remmina, PuTTY (Yes on the question) and MobaXterm imports merge, save and say what
 // they skipped; a repeat adds nothing; the ssh_config export and the backup (question about plain
 // text passwords, then the zip) write their files; the restore refuses a non-zip and puts a zip back. HOME and XDG_DATA_HOME point into the
 // fixture folder given as --u10-dir=<dir> (the Rust side writes the inputs and reads the outputs).
-// The file pickers are not opened here (native dialogs); the functions behind them are driven.
+// File pickers use their Qt Quick implementation, with paths inside the fixture directory.
 Item {
     id: check
 
@@ -17,7 +18,10 @@ Item {
     property int waits: 0
     property bool failed: false
     property int saved: 0
+    property int locks: 0
     property var yesSeen: null
+    // Windows has no Remmina, asks before reading MobaXterm / PuTTY and mixes `\\` with `/`.
+    readonly property bool windows: Qt.platform.os === "windows"
 
     function fail(reason) {
         failed = true;
@@ -30,16 +34,45 @@ Item {
             fail(what);
     }
 
+    function slashes(text) {
+        return text.replace(/\\/g, "/");
+    }
+
     function starts(text, prefix, what) {
-        expect(text.startsWith(prefix), what + ": " + text);
+        expect(slashes(text).startsWith(prefix), what + ": " + text);
+    }
+
+    // The question before another program's sessions are read: "Choose File…".
+    function chooseFile() {
+        const q = shell.vaultHost.messageWindow;
+        expect(q !== null && q.question, "no question before reading");
+        q.buttons.standardButton(QQC2.DialogButtonBox.No).click();
+    }
+
+    function action(id) {
+        shell.shellActions.actions[id].trigger();
+    }
+
+    function choose(name, file) {
+        const picker = host.pickers[name];
+        if (!picker.visible)
+            return false;
+        const path = dir + "/" + file;
+        picker.selectedFile = "file://" + (path.startsWith("/") ? "" : "/") + encodeURI(path);
+        picker.accepted();
+        picker.close();
+        return true;
     }
 
     readonly property var steps: [
         () => {
+            for (const name of ["moba", "putty", "superputty", "sshConfig", "exportSsh", "backup", "restore"])
+                host.pickers[name].options |= FileDialog.DontUseNativeDialog;
             for (const id of ["file.import.mobaxterm", "file.import.putty", "file.import.superputty", "file.import.ssh_config", "file.import.remmina", "file.export.ssh_config", "file.export.backup"])
-                expect(shell.shellActions.actions[id].enabled, id + " has no handler");
-            expect(host.backend.sshConfigPath() === dir + "/home/.ssh/config", "ssh config path " + host.backend.sshConfigPath());
-            expect(host.backend.remminaFound() && host.backend.puttyLocalCount() === 1, "remmina / putty not found");
+                expect(shell.shellActions.actions[id].enabled === !(windows && id === "file.import.remmina"), id + " enabled");
+            expect(slashes(host.backend.sshConfigPath()) === dir + "/home/.ssh/config", "ssh config path " + host.backend.sshConfigPath());
+            if (!windows)
+                expect(host.backend.remminaFound() && host.backend.puttyLocalCount() === 1, "remmina / putty not found");
         },
         // The menu action runs the import; the config is saved (configChanged) and the text shown.
         () => {
@@ -53,40 +86,58 @@ Item {
             host.importSshConfig();
             starts(host.lastMessage, "Nothing to import — all 2 host(s)", "second ssh_config");
             expect(saved === 1, "saved though nothing changed");
-            host.importRemmina();
+            if (windows)
+                return;
+            shell.shellActions.actions["file.import.remmina"].trigger();
             starts(host.lastMessage, "Imported 1 profile(s) from Remmina", "remmina");
             expect(host.lastMessage.indexOf("Not supported: 1× SPICE.") > 0, "SPICE not reported: " + host.lastMessage);
         },
         // PuTTY: Yes on "Found 1 SSH session(s)…".
         () => {
-            host.importPutty();
+            shell.shellActions.actions["file.import.putty"].trigger();
             const q = shell.vaultHost.messageWindow;
+            if (windows) {
+                chooseFile();
+                return;
+            }
             expect(q !== null && q.question && q.text.indexOf("Found 1 SSH session(s) in " + dir + "/home/.putty/sessions.") === 0, "putty question");
             expect(q.buttons.standardButton(QQC2.DialogButtonBox.Yes).text === "Import" && q.buttons.standardButton(QQC2.DialogButtonBox.No).text === "Choose File…", "putty buttons");
-            q.accept();
+            q.buttons.standardButton(QQC2.DialogButtonBox.Yes).click();
         },
         () => {
+            if (windows && !choose("putty", "box.reg"))
+                return false;
             starts(host.lastMessage, "Imported 1 new SSH connection(s) from PuTTY/SuperPuTTY.", "putty");
-            host.finish(host.backend.importMoba(dir + "/s.mxtsessions"));
+            action("file.import.mobaxterm");
+            if (windows)
+                chooseFile();
+        },
+        () => {
+            if (!choose("moba", "s.mxtsessions"))
+                return false;
             starts(host.lastMessage, "Imported 1 new connection(s) from MobaXterm.", "moba");
             host.finish(host.backend.importMoba(dir + "/missing.ini"));
             starts(host.lastMessage, "Could not read file:", "moba missing");
             expect(shell.vaultHost.messageWindow.text === host.lastMessage, "warning not shown");
         },
-        // Export: the file picker's work.
         () => {
-            expect(host.backend.sshExportCount() === 5, "export count " + host.backend.sshExportCount());
-            host.finish(host.backend.exportSshConfig(dir + "/out.conf"));
-            starts(host.lastMessage, "Exported 5 SSH host(s) to " + dir + "/out.conf", "export");
+            expect(host.backend.sshExportCount() === (windows ? 4 : 5), "export count " + host.backend.sshExportCount());
+            action("file.export.ssh_config");
+        },
+        () => {
+            if (!choose("exportSsh", "out.conf"))
+                return false;
+            starts(host.lastMessage, "Exported " + (windows ? 4 : 5) + " SSH host(s) to " + dir + "/out.conf", "export");
         },
         // Backup: plain-text passwords are asked about; No writes nothing.
         () => {
             expect(host.backend.plaintextPasswords() === 1, "plain " + host.backend.plaintextPasswords());
-            expect(/\/termigator-settings-\d{8}-\d{4}\.zip$/.test(host.backend.defaultBackupPath()), "backup name " + host.backend.defaultBackupPath());
-            host.backupSettings();
+            expect(/\/termigator-settings-\d{8}-\d{4}\.zip$/.test(slashes(host.backend.defaultBackupPath())), "backup name " + host.backend.defaultBackupPath());
+            shell.shellActions.actions["file.export.backup"].trigger();
             const q = shell.vaultHost.messageWindow;
             expect(q !== null && q.question && q.text.startsWith("1 saved password(s) are stored in plain text"), "backup question");
-            q.reject();
+            q.buttons.standardButton(QQC2.DialogButtonBox.No).click();
+            expect(!q.visible && host.lastSaved === "", "Cancel did not dismiss the backup without saving");
         },
         // Yes runs from the event loop once the question is closed, not inside its button handler:
         // the backup's FileDialog (KFileWidget) spins a nested loop that destroyed the window mid-handler.
@@ -103,8 +154,13 @@ Item {
             expect(check.yesSeen !== null && !check.yesSeen.visible, "yes after the close " + JSON.stringify(check.yesSeen));
         },
         () => {
-            const res = host.writeBackup(dir + "/backup.zip");
-            expect(!res.warn && host.lastSaved === dir + "/backup.zip", "backup " + res.text);
+            action("file.export.backup");
+            shell.vaultHost.messageWindow.buttons.standardButton(QQC2.DialogButtonBox.Yes).click();
+        },
+        () => {
+            if (!choose("backup", "backup.zip"))
+                return false;
+            expect(slashes(host.lastSaved) === dir + "/backup.zip", "backup " + host.lastMessage);
             expect(shell.statusMessage.startsWith("Backup saved: config.yaml, session.yaml, README.txt → "), "status " + shell.statusMessage);
             const bad = host.writeBackup(dir + "/no/such/dir/b.zip");
             expect(bad.warn && bad.text.startsWith("Could not write the backup:"), "bad backup " + bad.text);
@@ -118,15 +174,63 @@ Item {
             shell.vaultHost.messageWindow.close();
         },
         () => {
-            host.askRestore(dir + "/restore.zip");
+            action("file.import.restore");
+        },
+        () => {
+            if (!choose("restore", "restore.zip"))
+                return false;
             const q = shell.vaultHost.messageWindow;
             expect(q !== null && q.question && q.text.startsWith("Replace the current settings and connections"), "restore question");
-            q.accept();
+            q.buttons.standardButton(QQC2.DialogButtonBox.No).click();
+        },
+        () => {
+            expect(host.backend.sshExportCount() === (windows ? 4 : 5) && !shell.vaultHost.messageWindow, "Cancel replaced the current connections");
+            action("file.import.putty");
+            shell.vaultHost.messageWindow.buttons.standardButton(QQC2.DialogButtonBox.No).click();
+        },
+        () => {
+            if (!choose("putty", "putty.xml"))
+                return false;
+            starts(host.lastMessage, "Imported 1 new SSH connection(s)", "PuTTY file");
+            action("file.import.superputty");
+            if (shell.vaultHost.messageWindow?.question)
+                shell.vaultHost.messageWindow.buttons.standardButton(QQC2.DialogButtonBox.No).click();
+        },
+        () => {
+            if (!choose("superputty", "superputty.xml"))
+                return false;
+            starts(host.lastMessage, "Imported 1 new SSH connection(s)", "SuperPuTTY file");
+            console.info("termigator import smoke: switch ssh fixture");
+        },
+        () => {
+            if (host.backend.sshConfigPath() !== "")
+                return false;
+            action("file.import.ssh_config");
+        },
+        () => {
+            if (!choose("sshConfig", "picked.conf"))
+                return false;
+            starts(host.lastMessage, "Imported 1 host(s) from ", "selected ssh_config");
+            expect(host.backend.sshExportCount() === (windows ? 7 : 8), "selected files were not merged");
+            // A master password: the restore brings another config, so the key must not stay.
+            shell.vaultHost.passwordsLocked.connect(() => ++check.locks);
+            shell.vaultHost.start(t => shell.vaultHost.backend.startSet(t, "m"), r => expect(r.ok, "master password " + r.warning));
+        },
+        () => {
+            if (!shell.vaultHost.backend.unlocked)
+                return false;
+            action("file.import.restore");
+        },
+        () => {
+            if (!choose("restore", "restore.zip"))
+                return false;
+            shell.vaultHost.messageWindow.buttons.standardButton(QQC2.DialogButtonBox.Yes).click();
         },
         () => {
             starts(host.lastMessage, "Restored config.yaml and session.yaml from " + dir + "/restore.zip", "restore");
             expect(host.backend.sshExportCount() === 1, "reloaded: " + host.backend.sshExportCount());
             expect(shell.controller.setupState() === "done", "a restored older backup is offered the setup");
+            expect(!shell.vaultHost.backend.unlocked && check.locks === 1, "the old master key stayed after the restore");
         },
         () => {
             const grabbed = shell.contentArea.grabToImage(result => {

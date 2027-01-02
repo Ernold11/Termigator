@@ -7,14 +7,17 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use termigator_core::config::doc::Value;
-use termigator_core::config::model::{section, truthy};
-use termigator_core::credentials::{apply_credential, reveal_current, reveal_with_credential};
+use termigator_core::config::model::{section, truthy, value_str};
+use termigator_core::credentials::{
+    apply_credential, find_credential, reveal_current, reveal_with_credential,
+};
 use termigator_core::platform;
-use termigator_core::proc::transfer::ResumePlan;
 use termigator_core::proto::scp::{ScpTransfer, relay_upload_argv, scp_argv};
 use termigator_core::proto::ssh::{self, ssh_password_env};
 use termigator_core::remote::host_move::{self, MoveSource};
-use termigator_core::remote::listing::{RemoteOps, display_name, machine_key, with_typed_password};
+use termigator_core::remote::listing::{
+    Argv, RemoteOps, display_name, login_key, with_typed_password,
+};
 use termigator_core::remote::relay;
 use termigator_core::remote::transfers::{
     RelayPlan, TransferJob, TransferQueue, host_target, local_target, written_path,
@@ -94,6 +97,16 @@ pub fn reveal_conn(cfg: &Value, conn: &Value) -> Result<Revealed<'static>, Strin
     reveal_with_key(cfg, conn, vault::session_key().as_ref())
 }
 
+/// `conn` logging in with a password typed for this session: its credential gives only the user and
+/// the domain, and its name goes, or a later reveal would put the credential's password back.
+fn typed_login(cfg: &Value, conn: &Value, password: &str) -> Value {
+    let mut out = apply_credential(conn, credentials(cfg));
+    if let Value::Map(pairs) = &mut out {
+        pairs.retain(|(k, _)| !matches!(k, Value::Str(s) if s == "credential"));
+    }
+    with_typed_password(&out, password)
+}
+
 pub(super) fn reveal_with_key(
     cfg: &Value,
     conn: &Value,
@@ -108,7 +121,17 @@ pub(super) fn reveal_with_key(
     let typed = conn
         .get("password")
         .is_some_and(|p| truthy(p) && !vault::is_sealed(p));
-    let revealed = if typed {
+    // Plain text next to a sealed shared password can only have been typed; next to a plain one it
+    // may be an older copy of it.
+    let shared_sealed = conn
+        .get("credential")
+        .and_then(|name| find_credential(credentials(cfg), name))
+        .and_then(|c| c.get("password"))
+        .is_some_and(vault::is_sealed);
+    let revealed = if typed && shared_sealed {
+        let password = conn.get("password").map(value_str).unwrap_or_default();
+        reveal_with_credential(&typed_login(cfg, conn, &password), &[], key)
+    } else if typed {
         reveal_with_credential(conn, credentials(cfg), key)
     } else {
         reveal_current(cfg, conn, key)
@@ -117,6 +140,27 @@ pub(super) fn reveal_with_key(
         None => LOCKED_TEXT.to_owned(),
         Some(_) => format!("Cannot decrypt the saved password: {e}"),
     })
+}
+
+/// Where scp puts what `job` uploads: into a folder when its target ends with `/`.
+fn written_on_host(job: &TransferJob) -> Vec<u8> {
+    let mut path = job.remote.clone();
+    if path.ends_with(b"/") {
+        path.extend_from_slice(&platform::os_str_bytes(
+            job.local.file_name().unwrap_or_default(),
+        ));
+    }
+    path
+}
+
+/// [`TransferJob::links`] of an upload to the folder `target` on the host of `conn`.
+fn links_argv(conn: &Value, launch: &Value, target: &[u8]) -> Result<Argv, String> {
+    let ops = RemoteOps {
+        conn,
+        launch,
+        env: &ssh::Env::system(),
+    };
+    termigator_core::remote::upload_links::list_argv(&ops, target)
 }
 
 /// Builds the scp command now (the credentials are resolved now, so the job runs fine even when
@@ -140,30 +184,63 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
         )
     };
     let revealed = revealed.map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
-    let (Some(local), Ok(remote)) = (r.local.to_str(), std::str::from_utf8(&r.remote)) else {
-        return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
+    let container = termigator_core::remote::containers::container_of(r.conn)
+        .map_err(QueueError::Warn)?
+        .is_some();
+    let mut local_path = r.local;
+    let mut remote_path = r.remote;
+    let argv = if container {
+        if r.moving {
+            return Err(QueueError::Warn(
+                "Cannot move files between this computer and a container. Copy it instead."
+                    .to_owned(),
+            ));
+        }
+        if r.upload && remote_path.ends_with(b"/") {
+            let name = local_path
+                .file_name()
+                .ok_or_else(|| QueueError::Warn("Select a file or folder to upload.".to_owned()))?;
+            remote_path.extend_from_slice(&platform::os_str_bytes(name));
+        } else if !r.upload {
+            local_path = written_path(&local_path, &remote_path);
+        }
+        RemoteOps {
+            conn: r.conn,
+            launch: &launch,
+            env: &ssh::Env::system(),
+        }
+        .exec_argv(b"true")
+        .map_err(QueueError::Warn)?
+    } else {
+        let (Some(local), Ok(remote)) = (local_path.to_str(), std::str::from_utf8(&remote_path))
+        else {
+            return Err(QueueError::Warn(NON_UTF8_MSG.to_owned()));
+        };
+        scp_argv(
+            r.conn,
+            &launch,
+            &ScpTransfer {
+                local_path: local,
+                remote_path: remote,
+                upload: r.upload,
+                recursive: r.recursive,
+                preserve: r.preserve,
+            },
+        )
+        .map_err(|e| {
+            QueueError::Warn(if e.is_empty() {
+                "Could not build the scp command.".to_owned()
+            } else {
+                e
+            })
+        })?
+        .into_iter()
+        .map(String::into_bytes)
+        .collect()
     };
-    let argv = scp_argv(
-        r.conn,
-        &launch,
-        &ScpTransfer {
-            local_path: local,
-            remote_path: remote,
-            upload: r.upload,
-            recursive: r.recursive,
-            preserve: r.preserve,
-        },
-    )
-    .map_err(|e| {
-        QueueError::Warn(if e.is_empty() {
-            "Could not build the scp command.".to_owned()
-        } else {
-            e
-        })
-    })?;
     let env = ssh_password_env(&revealed)
         .map_err(|e| QueueError::Status(format!("{}: {e}", r.host_label)))?;
-    if r.moving && !host_move::movable(&r.local, &r.remote, r.upload) {
+    if r.moving && !host_move::movable(&local_path, &remote_path, r.upload) {
         return Err(QueueError::Warn(
             "This name cannot be moved safely (spaces at its ends, a backslash or ~). Copy it instead."
                 .to_owned(),
@@ -171,12 +248,12 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
     }
     if r.moving && termigator_core::remote::as_user::active(r.conn).is_some() {
         return Err(QueueError::Warn(
-            "Files as another user cannot move files, only copy them.".to_owned(),
+            "Files as another user cannot move files between this computer and a host.".to_owned(),
         ));
     }
     let moving = match (r.moving, r.upload) {
         (false, _) => None,
-        (true, true) => Some(MoveSource::Local(r.local.clone())),
+        (true, true) => Some(MoveSource::Local(local_path.clone())),
         (true, false) => Some(
             host_move::remote_source(
                 &RemoteOps {
@@ -184,29 +261,24 @@ pub fn queue_scp(r: ScpRequest<'_>, app: &AppStateHandle) -> Result<(), QueueErr
                     launch: &launch,
                     env: &ssh::Env::system(),
                 },
-                &r.remote,
-                &r.local,
+                &remote_path,
+                &local_path,
             )
             .map_err(QueueError::Warn)?,
         ),
     };
-    let mut job = TransferJob::new(
-        r.upload,
-        r.local.clone(),
-        r.remote.clone(),
-        r.label,
-        argv.into_iter().map(String::into_bytes).collect(),
-        env,
-    );
+    let mut job = TransferJob::new(r.upload, local_path, remote_path, r.label, argv, env);
     job.moving = moving;
+    if job.upload && !container && job.local.is_dir() {
+        job.links =
+            Some(links_argv(r.conn, &launch, &written_on_host(&job)).map_err(QueueError::Warn)?);
+    }
+    job.container = container;
+    job.limit_scp_resume(r.conn, r.recursive);
     job.writes = vec![if job.upload {
-        let mut path = job.remote.clone();
-        if path.ends_with(b"/") {
-            path.extend_from_slice(&platform::os_str_bytes(
-                job.local.file_name().unwrap_or_default(),
-            ));
-        }
-        host_target(r.conn, &path)
+        host_target(r.conn, &written_on_host(&job))
+    } else if container {
+        local_target(&job.local)
     } else {
         local_target(&written_path(&job.local, &job.remote))
     }];
@@ -246,9 +318,9 @@ pub(super) fn login_again(
         return Ok(());
     }
     let env = |conn: &Value, gone: bool| {
-        let again = typed.get(&machine_key(conn)).filter(|_| gone);
+        let again = typed.get(&login_key(conn)).filter(|_| gone);
         let conn = &match again {
-            Some(pw) => with_typed_password(conn, &String::from_utf8_lossy(pw.expose())),
+            Some(pw) => typed_login(cfg, conn, &String::from_utf8_lossy(pw.expose())),
             None => conn.clone(),
         };
         let revealed = reveal_with_key(cfg, conn, key)?;
@@ -304,6 +376,11 @@ pub struct RelayRequest<'a> {
 /// Builds the two legs of one relay item through the same scp path as [`queue_scp`] and hands
 /// the download (with the upload and its folder in [`RelayPlan`]) to the queue as ONE job.
 pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), QueueError> {
+    for conn in [r.conn_a, r.conn_b] {
+        termigator_core::remote::containers::host_only(conn, "Host-to-host relay")
+            .map_err(QueueError::Warn)?;
+    }
+    check_relay_users(r.conn_a, r.conn_b).map_err(|e| QueueError::Warn(e.to_owned()))?;
     let (launch, revealed_a, revealed_b) = {
         let state = borrow_handle(app);
         if !state.transfer_queues.contains_key(r.queue) {
@@ -322,14 +399,6 @@ pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), Queu
             "\"{}\" cannot be copied.",
             display_name(&r.name)
         )));
-    }
-    if r.moving
-        && (termigator_core::remote::as_user::active(r.conn_a).is_some()
-            || termigator_core::remote::as_user::active(r.conn_b).is_some())
-    {
-        return Err(QueueError::Warn(
-            "Files as another user cannot move files, only copy them.".to_owned(),
-        ));
     }
     let revealed_a = revealed_a.map_err(|e| QueueError::Status(format!("{}: {e}", r.label_a)))?;
     let revealed_b = revealed_b.map_err(|e| QueueError::Status(format!("{}: {e}", r.label_b)))?;
@@ -414,7 +483,8 @@ pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), Queu
         dl_env,
     );
     download.moving = moving;
-    let upload = TransferJob::new(
+    let target = [r.target_folder.as_slice(), &r.name].concat();
+    let mut upload = TransferJob::new(
         true,
         local,
         r.target_folder.clone(),
@@ -422,8 +492,11 @@ pub fn queue_relay(r: RelayRequest<'_>, app: &AppStateHandle) -> Result<(), Queu
         up_argv.into_iter().map(String::into_bytes).collect(),
         up_env,
     );
+    if r.is_dir {
+        upload.links = Some(links_argv(r.conn_b, &launch, &target).map_err(QueueError::Warn)?);
+    }
     download.relay = Some(Box::new(RelayPlan { upload, dir }));
-    download.writes = vec![host_target(r.conn_b, &[r.target_folder, r.name].concat())];
+    download.writes = vec![host_target(r.conn_b, &target)];
     let meta = Meta {
         conn: r.conn_a.clone(),
         conn_b: Some(r.conn_b.clone()),
@@ -485,6 +558,13 @@ pub(super) fn transfer_env(
     .collect()
 }
 
-/// What a resume start builds in its worker (T7): the sftp argv from the batch
-/// file; owned data only, no borrows (the worker runs it off-thread).
-pub(super) type ResumeBuild = Box<dyn FnOnce(&str) -> Result<ResumePlan, String> + Send + 'static>;
+pub(super) fn check_relay_users(a: &Value, b: &Value) -> Result<(), &'static str> {
+    if [a, b]
+        .into_iter()
+        .any(|conn| termigator_core::remote::as_user::active(conn).is_some())
+    {
+        Err("Files as another user cannot copy or move files between hosts.")
+    } else {
+        Ok(())
+    }
+}

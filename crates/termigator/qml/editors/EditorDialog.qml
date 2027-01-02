@@ -23,6 +23,7 @@ Window {
     property bool testable: false
     property int minWidth: 460
     default property alias content: body.content
+    readonly property alias scrollBody: body
     readonly property int margin: Kirigami.Units.largeSpacing * 2
 
     // fn() -> "" or why the form cannot be stored; the window stays open with the text shown.

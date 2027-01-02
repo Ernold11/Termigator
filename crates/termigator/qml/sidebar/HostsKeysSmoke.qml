@@ -318,21 +318,32 @@ Item {
             const m = panel.contextMenu;
             expect(m !== null && m.visible, "Shift+F10 menu");
             const keys = {};
+            let organize = null;
             for (let i = 0; i < m.count; ++i) {
                 const it = m.itemAt(i);
                 if (it.shortcutText)
                     keys[it.text] = it.shortcutText;
+                if (it.subMenu?.title === "Organize")
+                    organize = it.subMenu;
             }
             expect(JSON.stringify(keys) === JSON.stringify({
                 "Connect / Run": "Enter",
                 "Rename": "F2",
-                "Cut": "Ctrl+X",
-                "Copy": "Ctrl+C",
-                "Paste": "Ctrl+V",
-                "Move up": "Alt+Up",
-                "Move down": "Alt+Down",
                 "Delete…": "Del"
             }), "menu keys " + JSON.stringify(keys));
+            const organizeKeys = {};
+            for (let i = 0; i < organize.count; ++i) {
+                const it = organize.itemAt(i);
+                if (it.shortcutText)
+                    organizeKeys[it.text] = it.shortcutText;
+            }
+            expect(JSON.stringify(organizeKeys) === JSON.stringify({
+                "Cut entry": "Ctrl+X",
+                "Copy entry": "Ctrl+C",
+                "Paste entry": "Ctrl+V",
+                "Move up": "Alt+Up",
+                "Move down": "Alt+Down"
+            }), "Organize keys " + JSON.stringify(organizeKeys));
             m.close();
             // The Menu key opens it too, here on a folder.
             focusOn("lab2");

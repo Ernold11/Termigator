@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Dialogs
 
 // End-to-end check (tests/e2e_ssh.rs): the app against a real OpenSSH server (the tg-e2e container
 // of scripts/e2e-sshd.sh) reached through the test's TCP proxy, which counts the connections
@@ -64,11 +65,15 @@ Item {
         return null;
     }
 
-    // The footer in the view of `tab` has data.
     function footerShown(tab) {
         const pane = tab ? shell.panesArea.viewOf(tab) : null;
-        const view = pane ? pane.views[tab.tabId] : null;
-        return !!view && findShown("resourceFooterContent", view) !== null;
+        if (pane && pane.windowId > 0) {
+            const view = pane.views[tab.tabId];
+            return !!view && findShown("resourceFooterContent", view) !== null;
+        }
+        const footer = find("sharedResourceFooter", shell.footer);
+        return !!tab && tab === shell.panesArea.activeTab && footer.visible
+                && footer.core === shell.panesArea.activeView?.footerCore && footer.hasData;
     }
 
     // The Files side panel follows the active session; created lazily on the first visit.
@@ -81,6 +86,14 @@ Item {
 
     function listed() {
         return files.hasTarget && files.cwd !== "" && !files.busy;
+    }
+
+    // Every `name:state` of `wanted` is a row of the first host.
+    function workloadsShown(wanted) {
+        const discovery = find("hostsPanel", shell.contentItem).workloadDiscovery;
+        const rows = discovery.results[discovery.hostKeys[0]]?.rows ?? [];
+        const shown = rows.map(row => row.name + ":" + row.state);
+        return wanted.split(",").every(w => w === "" || shown.includes(w));
     }
 
     readonly property var start: {
@@ -110,6 +123,11 @@ Item {
                 }
             },
             {
+                // The one waiting for the other's login too.
+                "name": "both log in",
+                "fn": () => shell.panesArea.tabList.length === 2 && shell.panesArea.tabList.every(t => t.connecting)
+            },
+            {
                 "name": "files lists",
                 "fn": () => showFiles() && listed()
             },
@@ -119,18 +137,263 @@ Item {
                 "fn": () => check.hold(3000)
             },
             {
+                "name": "both connected",
+                "fn": () => shell.panesArea.tabList.every(t => t.live && !t.connecting)
+            },
+            {
                 // The footer reads over the tab's master (the test still counts one login).
                 "name": footer ? "footer shows the host" : "no footer",
-                "fn": () => (check.findShown("resourceFooterContent", shell.contentItem) !== null) === footer
+                "fn": () => footerShown(shell.panesArea.activeTab) === footer
             }, quit];
+    }
+
+    // ---- "tour": the Files panel's actions on the real server
+
+    function rowOf(name) {
+        for (let r = 0; r < panel.list.list.count; ++r)
+            if (panel.list.info(r).name === name)
+                return r;
+        return -1;
+    }
+
+    function localRow(name) {
+        for (let r = 0; r < panel.local.model; ++r)
+            if (panel.local.rowInfo(r).name === name)
+                return r;
+        return -1;
+    }
+
+    // Nothing running: no listing in flight and every transfer ended.
+    function idle() {
+        return !files.busy && jobs().every(j => j.state === "done" || j.state === "failed" || j.state === "cancelled");
+    }
+
+    function shown(name) {
+        return idle() && rowOf(name) >= 0;
+    }
+
+    function answer(button, role) {
+        if (!panel.askBox.visible)
+            return false;
+        panel.askBox.buttonClicked(button, role);
+        panel.askBox.close();
+        return true;
+    }
+
+    // Accepts an open file / folder picker with `path`.
+    function pick(picker, path, folder) {
+        if (!picker.visible)
+            return false;
+        if (folder)
+            picker.selectedFolder = panel.pathToUrl(path);
+        else
+            picker.selectedFile = panel.pathToUrl(path);
+        picker.accepted();
+        picker.close();
+        return true;
+    }
+
+    // A step that runs once nothing is in flight.
+    function act(name, fn) {
+        return {
+            "name": name,
+            "fn": () => idle() && fn() !== false
+        };
+    }
+
+    function when(name, fn) {
+        return {
+            "name": name,
+            "fn": fn
+        };
+    }
+
+    // As `find`, through popups too (they are no child items).
+    function findPopup(name, item) {
+        if (item.objectName === name)
+            return item;
+        for (const list of [item.children || item.data || [], item.resources || [], item.contentData || []]) {
+            for (const c of Array.from(list)) {
+                const f = findPopup(name, c);
+                if (f)
+                    return f;
+            }
+        }
+        return null;
+    }
+
+    function drag(name, dx) {
+        const g = find(name, panel);
+        g.dragTo(dx);
+        g.committed();
+    }
+
+    function columns() {
+        const l = panel.list;
+        for (const name of ["colPermissions", "colOwner"]) {
+            l.openHeaderMenu();
+            const menu = findPopup("fileHeaderMenu", l);
+            for (let i = 0; i < menu.count; ++i)
+                if (menu.itemAt(i).objectName === name)
+                    menu.itemAt(i).click();
+            menu.close();
+        }
+        expect(l.showPermissions && l.showOwner, "columns off");
+        drag("grip0", 40);
+        drag("grip1", 20);
+        find("grip0", panel).doubleClicked(null);
+        expect(l.fitWidth(0) > 0, "fit");
+        l.resetWidths();
+        expect(l.menuTexts(rowOf("a.txt")) !== "" && l.menuTexts(rowOf("sub")) !== "" && l.menuTexts(-1) !== "", "no menus");
+    }
+
+    function localColumns() {
+        const l = panel.local;
+        l.setWidth("size", 120);
+        l.saveWidths();
+        expect(l.widthFor("size") === 120 && l.fixedWidth() > 0 && l.fitWidth(0) > 0, "local widths");
+        l.resetWidths();
+        l.selection = [localRow("up2.txt")];
+        expect(l.menuTexts(localRow("up2.txt")) !== "" && l.selectedPaths().length === 1, "local selection");
+    }
+
+    function tour() {
+        const root = arg("--e2e-root");
+        const local = arg("--e2e-local");
+        let sync = null;
+        return [start, openAndList(),
+            act("enter the folder", () => {
+                for (const d of [panel.dialogs.openDialog, panel.dialogs.folderDialog, panel.saveDialog])
+                    d.options |= FileDialog.DontUseNativeDialog;
+                panel.goTo(root);
+            }),
+            when("folder listed", () => files.cwd === root && shown("a.txt")),
+            act("columns", columns),
+            act("bookmark", () => {
+                panel.fillBookmarks();
+                panel.bookmarkMenu.itemAt(0).run();
+                panel.fillBookmarks();
+                expect(panel.bookmarkMenu.count > 2, "no bookmark kept");
+            }),
+            act("new folder", () => panel.mkdir()),
+            when("name it", () => {
+                if (!panel.prompt.visible)
+                    return false;
+                panel.prompt.field.text = "newdir";
+                panel.prompt.accept();
+            }),
+            when("made", () => shown("newdir")),
+            act("rename", () => panel.rename(rowOf("newdir"))),
+            when("rename it", () => {
+                if (!panel.prompt.visible)
+                    return false;
+                panel.prompt.field.text = "renamed";
+                panel.prompt.accept();
+            }),
+            when("renamed", () => shown("renamed")),
+            act("permissions", () => panel.permissions([rowOf("a.txt")])),
+            when("set them", () => {
+                const d = panel.permissionsDialog;
+                if (!d.visible)
+                    return false;
+                const other = find("perm8", d.contentItem);
+                other.toggle();
+                other.toggled();
+                const octal = find("permOctal", d.contentItem);
+                octal.text = "0600";
+                octal.textEdited();
+                d.accept();
+            }),
+            act("delete", () => panel.deleteRows([rowOf("renamed")])),
+            when("confirm", () => answer(MessageDialog.Yes, MessageDialog.YesRole)),
+            when("deleted", () => idle() && rowOf("renamed") < 0),
+            act("upload", () => panel.uploadPaths([local + "/up1.txt"], -1)),
+            when("uploaded", () => shown("up1.txt")),
+            act("upload again", () => panel.uploadPaths([local + "/up1.txt"], -1)),
+            when("skip the clash", () => answer(MessageDialog.No, MessageDialog.NoRole)),
+            act("upload picker", () => panel.uploadFiles()),
+            when("pick a file", () => pick(panel.dialogs.openDialog, local + "/up2.txt", false)),
+            when("picked file there", () => shown("up2.txt")),
+            act("upload folder", () => panel.uploadFolder()),
+            when("pick a folder", () => pick(panel.dialogs.folderDialog, local + "/updir", true)),
+            when("folder there", () => shown("updir")),
+            act("drop files", () => expect(panel.dropUrls([panel.pathToUrl(local + "/drop.txt")], 100000), "drop refused")),
+            when("dropped", () => shown("drop.txt")),
+            act("download one", () => panel.downloadEntry(rowOf("a.txt"))),
+            when("save it", () => pick(panel.saveDialog, local + "/dl_a.txt", false)),
+            act("download many", () => panel.downloadMany([rowOf("a.txt"), rowOf("sub")])),
+            when("into a folder", () => pick(panel.dialogs.folderDialog, local + "/dlmany", true)),
+            when("overwrite sub", () => answer(MessageDialog.Yes, MessageDialog.YesRole)),
+            act("two panes", () => panel.setTwoPane(true)),
+            when("local pane", () => !!panel.local),
+            act("local folder", () => panel.local.goTo(local)),
+            when("local listed", () => localRow("up1.txt") >= 0),
+            act("local columns", localColumns),
+            act("download beside", () => {
+                panel.list.selection = [rowOf("big.bin")];
+                panel.downloadSelected();
+            }),
+            when("beside", () => idle() && localRow("big.bin") >= 0),
+            act("drop remote rows", () => panel.downloadDropped(files.dragPayload(JSON.stringify([rowOf("a.txt")])), local + "/dlmany/sub")),
+            act("upload selected", () => {
+                panel.local.selection = [localRow("side.txt")];
+                panel.local.uploadSelected();
+            }),
+            when("side uploaded", () => shown("side.txt")),
+            act("compare", () => {
+                sync = panel.synchronize(local + "/sync");
+                expect(sync !== null, "no sync dialog");
+            }),
+            when("dialog up", () => {
+                if (!sync.opened)
+                    return false;
+                sync.compare();
+            }),
+            when("plan", () => {
+                if (!sync.runnable)
+                    return false;
+                sync.synchronize(true);
+            }),
+            when("synchronized", () => idle() && check.hold(1500)),
+            act("close the dialog", () => sync.close()),
+            act("transfers", () => {
+                const view = panel.transfersView;
+                const ids = jobs().map(j => j.id);
+                view.select(ids[0], Qt.NoModifier);
+                view.select(ids[1], Qt.ShiftModifier);
+                view.select(ids[0], Qt.ControlModifier);
+                view.menu(ids[0]);
+            }),
+            act("path field", () => {
+                panel.setTwoPane(false);
+                panel.pathField.text = root + "/sub";
+                panel.pathField.accepted();
+            }),
+            when("in sub", () => files.cwd === root + "/sub" && idle()),
+            act("up", () => panel.goUp()),
+            when("back", () => files.cwd === root && shown("sub")),
+            act("enter", () => panel.activate(rowOf("sub"))),
+            when("entered", () => files.cwd === root + "/sub" && idle()),
+            quit];
     }
 
     readonly property var scenarios: ({
             // Two tabs to one host started in the same tick (like a session restore): the second
             // waits at the ControlMaster gate and rides the first one's master — one login.
             "two_tabs": twoTabs(true),
+            "tour": tour(),
             // The same with ControlMaster off: every tab logs in, and the footer never does.
             "two_tabs_apart": twoTabs(false),
+            // The login prints no greeting: the bootstrap read the system from os-release.
+            "system": [start,
+                {
+                    "name": "open",
+                    "fn": () => shell.openConnection(entryJson)
+                },
+                {
+                    "name": "the host's system",
+                    "fn": () => shell.panesArea.tabList[0]?.conn.distro === "ubuntu"
+                }, quit],
             // The footer through its own shell (Windows' way, TERMIGATOR_FOOTER_SHELL): two tabs of one
             // host share it, and a tab moved to a window of its own keeps it. The test counts logins.
             "footer_shell": [start,
@@ -222,6 +485,44 @@ Item {
                 {
                     "name": "uploading",
                     "fn": () => jobs().some(x => x.state === "running") && check.hold(1500)
+                }, quit],
+            // Containers under the host in Hosts: listed after the login with their states
+            // (`--e2e-states=web:running,…`), then again on Refresh (`--e2e-then=…`), with no login
+            // of their own. `--e2e-shot=<png>` keeps a picture.
+            "workloads": [start,
+                {
+                    "name": "open",
+                    "fn": () => shell.openConnection(entryJson)
+                },
+                {
+                    "name": "containers listed",
+                    "fn": () => workloadsShown(arg("--e2e-states")) && check.hold(500)
+                },
+                {
+                    // The login may have brought Files to the front.
+                    "name": "counter shown",
+                    "fn": () => {
+                        shell.sideTabBar.currentIndex = 0;
+                        const running = arg("--e2e-states").split(",").filter(w => w.endsWith(":running")).length;
+                        const toggle = findShown("workloadToggle", find("hostsPanel", shell.contentItem));
+                        return !!toggle && Number(toggle.text.split(" / ")[0]) >= running;
+                    }
+                },
+                {
+                    "name": "picture",
+                    "fn": () => arg("--e2e-shot") === "" || find("hostsPanel", shell.contentItem).grabToImage(r => r.saveToFile(arg("--e2e-shot")))
+                },
+                {
+                    "name": "refresh",
+                    "fn": () => {
+                        if (arg("--e2e-then") !== "")
+                            find("hostsPanel", shell.contentItem).refreshWorkloads(0);
+                        return undefined;
+                    }
+                },
+                {
+                    "name": "new states",
+                    "fn": () => workloadsShown(arg("--e2e-then")) && check.hold(500)
                 }, quit],
             // Files as another user (`sudo su - func`): the long-lived `ssh -tt` rides the
             // tab's master — one login — lists func's home, then Stop ends it.

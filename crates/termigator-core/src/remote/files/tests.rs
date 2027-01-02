@@ -85,6 +85,34 @@ fn listed_with(ctx: &FilesCtx<'_>, store: &mut Value, out: &[u8]) -> FilesServic
     svc
 }
 
+#[test]
+fn row_info_distinguishes_invalid_bytes_from_a_literal_replacement_character() {
+    let launch = Value::Null;
+    let env = fake_env();
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let svc = listed_with(
+        &ctx,
+        &mut store,
+        b"/srv\n-rw-r--r-- 1 u g 5 Jan  1 00:00 a\xff\n-rw-r--r-- 1 u g 9 Jan  1 00:00 a\xef\xbf\xbd\n",
+    );
+    let rows: Vec<J> = (1..=2)
+        .map(|r| serde_json::from_str(&svc.row_info(r)).expect("row"))
+        .collect();
+    assert!(rows.iter().all(|row| row["name"] == "a�"));
+    assert_eq!(
+        rows.iter().find(|row| row["size"] == 5).expect("invalid")["lossyName"],
+        true
+    );
+    assert_eq!(
+        rows.iter().find(|row| row["size"] == 9).expect("literal")["lossyName"],
+        false
+    );
+}
+
 /// The fingerprint of the fresh download, then of a changed working copy.
 fn changing_fingerprint() -> impl Fn(&Path) -> Option<Fingerprint> {
     let calls = Cell::new(0u32);
@@ -130,7 +158,7 @@ fn listing_status_counts_shown_total_and_folders() {
     };
     let entries = [entry("a", true), entry("b", false), entry(".c", false)];
     assert_eq!(
-        listing_status("box", b"/srv", 2, &entries),
+        listing_status("box", "/srv", 2, &entries),
         "box · /srv — 2 shown (3 total, 1 dir(s))"
     );
 }
@@ -586,7 +614,11 @@ fn host_transfer_runs_cp_or_mv_and_refreshes() {
     };
     assert_eq!(purpose, &RunPurpose::Op("Could not copy"));
     let line = String::from_utf8_lossy(argv.last().expect("command")).into_owned();
-    assert_eq!(line, "cp -R -p -- /srv/a.txt '/srv/sub b' /srv/dst/");
+    // What it does is tested on real folders in `tests/remote_listing.rs`.
+    assert!(
+        line.starts_with("exec sh -c ") && line.ends_with(" sh /srv/dst 0 /srv/a.txt '/srv/sub b'"),
+        "{line}"
+    );
     let fx = svc.command_done(&ctx, &mut store, *token, 0, b"", b"", true, "", "");
     assert_eq!(fx[0], FilesEffect::SetBusy(false));
     let [(refresh, purpose)] = runs(&fx)[..] else {
@@ -607,9 +639,82 @@ fn host_transfer_runs_cp_or_mv_and_refreshes() {
     assert_eq!(purpose, &RunPurpose::Op("Could not move"));
     let line = String::from_utf8_lossy(argv.last().expect("command")).into_owned();
     assert!(
-        line.starts_with("exec sh -c ") && line.ends_with(" sh /srv/dst /srv/a.txt"),
+        line.starts_with("exec sh -c ") && line.ends_with(" sh /srv/dst 0 /srv/a.txt"),
         "{line}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn same_host_copy_as_keeps_the_source_and_refuses_to_replace_the_target() {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let env = fake_env();
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &Value::Null,
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut svc = listed_service(&ctx, &mut store);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source file");
+    let target = dir.path().join("target's name");
+    fs::write(&source, b"source").unwrap();
+
+    for existing in [false, true] {
+        if existing {
+            fs::write(&target, b"keep").unwrap();
+        }
+        let fx = svc.host_copy_as(
+            &ctx,
+            source.as_os_str().as_bytes().to_vec(),
+            target.as_os_str().as_bytes().to_vec(),
+        );
+        let FilesEffect::Run { token, argv, .. } = &fx[0] else {
+            panic!("{fx:?}");
+        };
+        // Execute just the remote command, in this test's private directory, without SSH.
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(std::ffi::OsStr::from_bytes(argv.last().unwrap()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), !existing, "{out:?}");
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            if existing {
+                b"keep".as_slice()
+            } else {
+                b"source"
+            }
+        );
+        let fx = svc.command_done(
+            &ctx,
+            &mut store,
+            *token,
+            out.status.code().unwrap(),
+            &out.stdout,
+            &out.stderr,
+            true,
+            "",
+            "",
+        );
+        let [(refresh, RunPurpose::List(path))] = runs(&fx)[..] else {
+            panic!("{fx:?}");
+        };
+        assert_eq!(path, b"/srv");
+        let fx = svc.command_done(&ctx, &mut store, refresh, 0, LS_OUT, b"", true, "", "");
+        assert_eq!(
+            says(&fx)
+                .iter()
+                .any(|text| text.starts_with("Could not copy: ")),
+            existing,
+            "{fx:?}"
+        );
+    }
 }
 
 /// A `mv` that failed on one name may have moved the others: the folder lists again, and
@@ -703,8 +808,10 @@ fn follow_scenarios_through_the_service() {
     };
     let _ = svc.command_done(&ctx, &mut store, t, 0, LS_OUT, b"", true, "", "");
 
-    // Tab 1 active; its shell reported /srv already (the listing above).
+    // Tab 1 active; its shell reports /srv, the folder already listed above.
     let fx = svc.activate_tab(&ctx, 1);
+    assert_eq!(fx, vec![FilesEffect::FollowChanged]);
+    let fx = svc.terminal_reported(&ctx, "/srv");
     assert_eq!(fx, vec![FilesEffect::FollowChanged]);
     assert!(svc.follow_on());
 
@@ -2016,7 +2123,10 @@ fn resources_through_the_footers_own_shell() {
             return false;
         };
         assert!(shell.contains(&b"-tt".to_vec()), "{shell:?}");
-        assert_eq!(shell.last().map(Vec::as_slice), Some(b"sh".as_slice()));
+        assert_eq!(
+            shell.last(),
+            Some(&crate::remote::as_user::announced(b"sh"))
+        );
         assert!(script[0].starts_with(b"cd -- /srv || exit 1;"));
         let _ = svc.side_stat_done(*token, rc, b"");
         true
@@ -2380,7 +2490,78 @@ fn an_operation_on_a_busy_panel_says_so() {
     assert_eq!(listed_path(&fx).1, b"/srv");
 }
 
-/// The question before closing names what is still watched, and only that.
+fn first(_: &Path) -> Option<(u64, String)> {
+    Some((5, "first".to_owned()))
+}
+
+/// A copy whose last save arrived is not asked about; one with anything newer, or whose upload
+/// did not end well, is.
+#[test]
+fn edit_names_leaves_out_what_the_server_has() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let local = PathBuf::from("/c/a.txt"); // nothing is read: the fingerprints are stubs
+    let purpose = format!("save:{}", local.display());
+    let print = |text: &'static str| move |_: &Path| Some((9u64, text.to_owned()));
+    // A save seen by the poll and put into the queue.
+    let save = |svc: &mut FilesService, at: u64, text: &'static str| {
+        let meta = Some((SystemTime::UNIX_EPOCH + Duration::from_secs(at), 9));
+        let observed = [(local.clone(), meta)];
+        let _ = svc.poll_edits(&ctx, at * 1000, &observed, print(text));
+        let fx = svc.poll_edits(&ctx, at * 1000 + 900, &observed, print(text));
+        let [(token, _)] = side_runs(&fx)[..] else {
+            panic!("{fx:?}")
+        };
+        let fx = svc.side_stat_done(token, 0, b"server-stat");
+        assert!(
+            fx.iter().any(|e| matches!(e, FilesEffect::Enqueue { .. })),
+            "{fx:?}"
+        );
+    };
+    let end = |svc: &mut FilesService, state: &str| {
+        let job = job_of(state, true, &purpose, &local);
+        let fx = svc.transfer_finished(&ctx, &job, 99_000, print("x"), |_: &Path| None);
+        for (token, _) in side_runs(&fx) {
+            let _ = svc.side_stat_done(token, 0, b"server-stat");
+        }
+    };
+    let asked = ["a.txt (h)"];
+
+    let mut store = Value::Map(Vec::new());
+    let mut svc = editing_service(&ctx, &mut store, &local);
+    save(&mut svc, 10, "one");
+    assert_eq!(svc.edit_names(print("one")), asked, "still in the queue");
+    end(&mut svc, "done");
+    assert!(svc.edit_names(print("one")).is_empty());
+    assert_eq!(
+        svc.edit_names(print("two")),
+        asked,
+        "saved since the last poll"
+    );
+    assert_eq!(svc.edit_names(|_: &Path| None), asked, "cannot be read");
+
+    // A second save during an upload: the first one's end does not cover it.
+    save(&mut svc, 20, "two");
+    save(&mut svc, 30, "three");
+    end(&mut svc, "done");
+    assert_eq!(svc.edit_names(print("three")), asked);
+    end(&mut svc, "done");
+    assert!(svc.edit_names(print("three")).is_empty());
+
+    for state in ["failed", "cancelled"] {
+        let mut store = Value::Map(Vec::new());
+        let mut svc = editing_service(&ctx, &mut store, &local);
+        save(&mut svc, 10, "one");
+        end(&mut svc, state);
+        assert_eq!(svc.edit_names(print("one")), asked, "{state}");
+    }
+}
+
+/// The question before closing names a copy opened and never saved.
 #[test]
 fn edit_names_lists_the_watched_copies() {
     let env = fake_env();
@@ -2391,12 +2572,16 @@ fn edit_names_lists_the_watched_copies() {
     };
     let mut store = Value::Map(Vec::new());
     let local = PathBuf::from("/c/a.txt"); // nothing is read: the fingerprints are stubs
-    assert!(listed_service(&ctx, &mut store).edit_names().is_empty());
+    assert!(
+        listed_service(&ctx, &mut store)
+            .edit_names(first)
+            .is_empty()
+    );
     let mut svc = editing_service(&ctx, &mut store, &local);
-    assert_eq!(svc.edit_names(), ["a.txt (h)"]);
+    assert_eq!(svc.edit_names(first), ["a.txt (h)"]);
     // Edit again: watched only once the new download has arrived.
     let _ = svc.edit_entry(2, local.clone());
-    assert!(svc.edit_names().is_empty());
+    assert!(svc.edit_names(first).is_empty());
     let finish = |svc: &mut FilesService, state: &str| {
         let job = job_of(state, false, "edit:2", &local);
         let _ = svc.transfer_finished(
@@ -2408,9 +2593,9 @@ fn edit_names_lists_the_watched_copies() {
         );
     };
     finish(&mut svc, "failed");
-    assert!(svc.edit_names().is_empty());
+    assert!(svc.edit_names(first).is_empty());
     finish(&mut svc, "done");
-    assert_eq!(svc.edit_names(), ["a.txt (h)"]);
+    assert_eq!(svc.edit_names(first), ["a.txt (h)"]);
 }
 
 /// A lock forgets a password typed into Files: in the panel, for the machine and in the working
@@ -2443,6 +2628,7 @@ fn forget_typed_passwords_asks_again() {
         local: local.clone(),
         conn: typed.clone(),
         remote: b"/r".to_vec(),
+        fingerprint: (5, "first".to_owned()),
     };
     svc.side_pending.insert(99, SideStat::Check(up.clone()));
     svc.edit_conflicts.insert(local.clone(), up);
@@ -2479,4 +2665,114 @@ fn forget_typed_passwords_asks_again() {
     ] {
         assert!(kept.contains("again"), "{kept}");
     }
+}
+
+/// The list in view shows the new size and time of an edited file once its save has arrived; the
+/// same path of another machine or container, or another folder, is not listed again.
+#[test]
+fn a_finished_save_lists_the_folder_in_view_again() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let local = PathBuf::from("/c/a.txt");
+    let job = job_of("done", true, &format!("save:{}", local.display()), &local);
+    let container = crate::remote::containers::Container::from_parts("docker", "web").unwrap();
+    let inside = crate::remote::containers::with_container(&conn("h"), &container);
+    for (target, folder, listed) in [
+        (conn("h"), None, true),
+        (conn("h"), Some(&b"/elsewhere"[..]), false),
+        (conn("other"), None, false),
+        (inside, None, false),
+    ] {
+        let mut svc = listed_service(&ctx, &mut Value::Map(Vec::new()));
+        let folder = folder.unwrap_or(svc.panel.cwd()).to_vec();
+        svc.save_targets.insert(
+            local.clone(),
+            (target.clone(), remote_join(&folder, b"a.txt")),
+        );
+        let fx = svc.transfer_finished(&ctx, &job, 1, |_: &Path| None, |_: &Path| None);
+        assert_eq!(!runs(&fx).is_empty(), listed, "{target:?} {fx:?}");
+    }
+}
+
+/// A container's last folder (and its bookmarks, under the same key) belong to its name: a tab
+/// restored with the session knows only that, and a recreated container has another ID.
+#[test]
+fn a_container_remembers_its_folder_by_name() {
+    use crate::remote::containers::{Container, with_container};
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let named = |id: &str, name: &str| {
+        let mut c = Container::from_parts("docker", id).unwrap();
+        c.name = name.to_owned();
+        with_container(&conn("h"), &c)
+    };
+    let mut store = Value::Map(Vec::new());
+    let mut open = |conn: &Value| {
+        let mut svc = FilesService::new();
+        let fx = svc.set_target(&mut store, Some(conn), "box", true, &ctx);
+        let [(token, RunPurpose::List(path))] = runs(&fx)[..] else {
+            panic!("{fx:?}")
+        };
+        let path = path.clone();
+        let _ = svc.command_done(&ctx, &mut store, token, 0, LS_OUT, b"", true, "", "");
+        (path, svc.panel.cwd().to_vec())
+    };
+    let (first, listed) = open(&named("0123456789ab", "web"));
+    assert_ne!(first, listed);
+    assert_eq!(open(&named("ba9876543210", "web")).0, listed, "recreated");
+    assert_eq!(open(&named("web", "web")).0, listed, "restored by name");
+    assert_eq!(open(&named("0123456789ab", "db")).0, first, "another one");
+    assert_eq!(open(&conn("h")).0, first, "the host itself");
+}
+
+/// A server that lists a name with a path in it must not be able to write outside the folder.
+#[test]
+fn a_listed_name_that_leaves_the_folder_is_not_downloaded() {
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let out: &[u8] = b"/srv\n-rw-r--r-- 1 u g 5 Jan  1 00:00 ../../.bashrc\n\
+-rw-r--r-- 1 u g 5 Jan  1 00:00 a.txt\n";
+    let mut svc = listed_with(&ctx, &mut store, out);
+    let fx = svc.download_into(&[1, 2], "/tmp/tg-dl", false, |_| false);
+    let jobs = enqueues(&fx);
+    assert_eq!(jobs.len(), 1, "{fx:?}");
+    assert_eq!(jobs[0].remote, b"/srv/a.txt");
+    assert_eq!(
+        says(&fx),
+        ["Not downloaded: ../../.bashrc is no file name on this computer."]
+    );
+}
+
+/// The file is written under the raw bytes of its name, so those are what must be looked for.
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_utf8_is_asked_about_and_skipped() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let env = fake_env();
+    let launch = Value::Null;
+    let ctx = FilesCtx {
+        env: &env,
+        launch: &launch,
+    };
+    let mut store = Value::Map(Vec::new());
+    let out: &[u8] = b"/srv\n-rw-r--r-- 1 u g 5 Jan  1 00:00 report-\xff\n";
+    let mut svc = listed_with(&ctx, &mut store, out);
+    let there = |p: &Path| p.as_os_str().as_bytes() == b"/tmp/tg-dl/report-\xff";
+    let question = svc.download_clashes(&[1], "/tmp/tg-dl", there);
+    assert!(question.contains("report-\u{fffd}"), "{question:?}");
+    assert!(enqueues(&svc.download_into(&[1], "/tmp/tg-dl", true, there)).is_empty());
 }

@@ -22,6 +22,8 @@ PrefPage {
     required property var schemes
     // Installed Qt Quick Controls styles and the one this process started with.
     required property var styles
+    // The themes of the Termigator style (PreferencesController.themes).
+    required property var themes
     required property string runningStyle
     required property string runningTheme
     // The windows have an alpha channel now (PreferencesController.alphaWindows).
@@ -29,6 +31,9 @@ PrefPage {
     // The PreferencesDialog (Restart now applies and closes it).
     required property var dialog
     readonly property string chosenStyle: prefsWindow?.draft?.quick_style ?? ""
+    readonly property bool ownStyle: chosenStyle === "Termigator.Style"
+    // The chosen theme while that style is chosen, else null.
+    readonly property var theme: ownStyle ? themes.find(t => t.id === prefsWindow.draft.theme) ?? null : null
     // An installed style other than the running one (a configured one that is not offered any
     // more falls back to the default at start: nothing to restart for).
     readonly property bool styleChanged: page.styles.indexOf(page.chosenStyle) >= 0 && page.chosenStyle.toLowerCase() !== page.runningStyle.toLowerCase()
@@ -38,8 +43,8 @@ PrefPage {
     // Windows: see-through needs alpha windows, which are only made when it is on at start (an
     // alpha window lets the desktop show through a remote desktop in a tab).
     readonly property bool opacityNeedsRestart: page.windows && ((page.prefsWindow?.draft?.background_opacity ?? 100) < 100) !== page.runningAlpha
-    // KDE's two styles follow the palette live.
-    readonly property bool themeNeedsRestart: !["org.kde.desktop", "org.kde.breeze"].includes(page.runningStyle) && page.runningTheme !== "" && (page.dialog.draft?.ui_theme ?? page.runningTheme) !== page.runningTheme
+    // KDE's two styles and ours follow the palette live.
+    readonly property bool themeNeedsRestart: !["org.kde.desktop", "org.kde.breeze", "Termigator.Style"].includes(page.runningStyle) && page.runningTheme !== "" && (page.dialog.draft?.ui_theme ?? page.runningTheme) !== page.runningTheme
 
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
@@ -64,7 +69,7 @@ PrefPage {
     PrefCombo {
         key: "color_scheme"
         freeText: true
-        placeholder: page.windows ? qsTr("Breeze (default)") : qsTr("Konsole's default profile")
+        placeholder: page.ownStyle ? qsTr("The theme's") : page.windows ? qsTr("Breeze (default)") : qsTr("Konsole's default profile")
         model: [""].concat(page.schemes)
         Kirigami.FormData.label: qsTr("Color scheme:")
     }
@@ -91,7 +96,7 @@ PrefPage {
         text: qsTr("Blinking cursor")
     }
     PrefHint {
-        text: qsTr("An entry's own font or color scheme (its Session tab) still wins.")
+        text: qsTr("An SSH entry's own font or color scheme (in its Appearance group) still wins.")
     }
     Kirigami.Separator {
         Kirigami.FormData.isSection: true
@@ -121,15 +126,25 @@ PrefPage {
         key: "quick_style"
         // The configured style stays listed even if it is not installed (it then falls back).
         model: (page.styles.indexOf(page.chosenStyle) < 0 && page.chosenStyle !== "" ? [page.chosenStyle] : []).concat(page.styles).map(s => ({
-            text: s === (page.windows ? "org.kde.breeze" : "org.kde.desktop") ? qsTr("Breeze (KDE, default)") : s,
+            text: s === "Termigator.Style" ? "Termigator" : s === (page.windows ? "org.kde.breeze" : "org.kde.desktop") ? qsTr("Breeze (KDE)") : s,
             value: s
         }))
         Kirigami.FormData.label: qsTr("Interface style:")
     }
     PrefCombo {
+        key: "theme"
+        visible: page.ownStyle
+        model: page.themes.map(t => ({
+                    "text": t.name,
+                    "value": t.id
+                }))
+        Kirigami.FormData.label: qsTr("Theme:")
+    }
+    PrefCombo {
         id: themeCombo
 
         key: "ui_theme"
+        enabled: page.theme === null || page.theme.light !== null // else always dark
         model: [
             {
                 "text": qsTr("Automatic (follow the desktop)"),
@@ -146,11 +161,14 @@ PrefPage {
         ]
         Kirigami.FormData.label: qsTr("Colors:")
     }
-    // The accent: the desktop's (KDE's accent colour, the macOS / Windows one) or one chosen here.
+    // The accent: the theme's, the desktop's (KDE's accent colour, the macOS / Windows one) or one chosen here.
     RowLayout {
         id: accentRow
 
         readonly property string current: page.prefsWindow?.draft?.accent_color ?? ""
+        readonly property bool themed: !!page.theme?.dark.accent
+        readonly property bool custom: current.startsWith("#")
+        readonly property int index: custom ? (themed ? 2 : 1) : themed && current === "desktop" ? 1 : 0
 
         Kirigami.FormData.label: qsTr("Accent color:")
         Layout.fillWidth: true
@@ -160,20 +178,24 @@ PrefPage {
 
             objectName: "accent_color"
             Layout.fillWidth: true
-            model: [qsTr("Follow the desktop"), qsTr("Custom…")]
-            currentIndex: accentRow.current === "" ? 0 : 1
+            model: accentRow.themed ? [qsTr("The theme's"), qsTr("Follow the desktop"), qsTr("Custom…")] : [qsTr("Follow the desktop"), qsTr("Custom…")]
+            currentIndex: accentRow.index
+            // A new model resets the index without running the binding again.
+            onModelChanged: currentIndex = Qt.binding(() => accentRow.index)
             onActivated: index => {
-                if (index === 0)
-                    page.prefsWindow.edit("accent_color", "");
-                else
+                if (index === count - 1)
                     accentRow.choose();
+                else if (accentRow.themed)
+                    page.prefsWindow.edit("accent_color", index === 0 ? "" : "desktop");
+                else if (accentRow.current !== "desktop")
+                    page.prefsWindow.edit("accent_color", "");
                 // A cancelled choice shows the stored state again.
-                currentIndex = Qt.binding(() => accentRow.current === "" ? 0 : 1);
+                currentIndex = Qt.binding(() => accentRow.index);
             }
             Accessible.name: qsTr("Accent color")
         }
         QQC2.Button {
-            visible: accentRow.current !== ""
+            visible: accentRow.custom
             // org.kde.desktop leaves a custom contentItem's padding at 0, so the swatch would
             // cover the frame; other styles have their own margins.
             padding: Kirigami.Units.smallSpacing
@@ -187,14 +209,14 @@ PrefPage {
                 implicitWidth: Kirigami.Units.iconSizes.smallMedium * 2
                 implicitHeight: Kirigami.Units.iconSizes.smallMedium
                 radius: Kirigami.Units.cornerRadius
-                color: accentRow.current || "transparent"
+                color: accentRow.custom ? accentRow.current : "transparent"
                 border.color: Kirigami.Theme.textColor
                 border.width: 1
             }
         }
 
         function choose() {
-            accentDialog.selectedColor = accentRow.current || Kirigami.Theme.highlightColor;
+            accentDialog.selectedColor = accentRow.custom ? accentRow.current : Kirigami.Theme.highlightColor;
             accentDialog.open();
         }
 
@@ -215,9 +237,33 @@ PrefPage {
         text: qsTr("Two-line host list (user@host under each name)")
     }
     PrefCheck {
+        key: "active_pane_line"
+        text: qsTr("Line over the active pane when the window is split")
+    }
+    PrefCheck {
+        key: "animations"
+        text: qsTr("Animations")
+        tip: qsTr("Short ones: the side panel, folders, menus and windows.\nWith animations turned off in the system there are none here either.")
+    }
+    PrefCheck {
         key: "resource_footer"
-        text: qsTr("Resource footer under terminals and file lists (CPU, RAM, disk, network)")
+        text: qsTr("Resource footer (CPU, RAM, disk, network)")
         tip: qsTr("Off: nothing is read, and no extra connection is opened to a host for it.")
+    }
+    PrefCombo {
+        key: "resource_footer_place"
+        enabled: page.prefsWindow?.draft?.resource_footer ?? true
+        model: [
+            {
+                "text": qsTr("Once, for the active pane"),
+                "value": "one"
+            },
+            {
+                "text": qsTr("In every pane"),
+                "value": "panes"
+            }
+        ]
+        Kirigami.FormData.label: qsTr("Footer shown:")
     }
     PrefCombo {
         key: "resource_footer_style"
@@ -237,7 +283,7 @@ PrefPage {
     // Shown only once Automatic is picked here: Light and Dark apply at once and need no note.
     PrefHint {
         objectName: "auto_theme_hint"
-        visible: page.themePicked && (page.prefsWindow?.draft?.ui_theme ?? "") === "auto"
+        visible: page.themePicked && !page.ownStyle && (page.prefsWindow?.draft?.ui_theme ?? "") === "auto"
         text: page.windows ? qsTr("Automatic follows Windows' app mode.") : qsTr("Automatic takes effect after Termigator is restarted: in a KDE Plasma session it follows Plasma, on other desktops Termigator uses its own Breeze look.")
     }
 

@@ -1215,6 +1215,74 @@
      "$map": [
       [
        "label",
+       "v"
+      ],
+      [
+       "protocol",
+       "vnc"
+      ],
+      [
+       "host",
+       "h"
+      ],
+      [
+       "user",
+       "u"
+      ],
+      [
+       "terminal",
+       "embedded"
+      ]
+     ]
+    },
+    {
+     "$map": [
+      [
+       "label",
+       "t"
+      ],
+      [
+       "protocol",
+       "telnet"
+      ],
+      [
+       "host",
+       "h"
+      ],
+      [
+       "user",
+       "u"
+      ],
+      [
+       "terminal",
+       "embedded"
+      ]
+     ]
+    },
+    {
+     "$map": [
+      [
+       "label",
+       "s"
+      ],
+      [
+       "host",
+       "h"
+      ],
+      [
+       "user",
+       "u"
+      ],
+      [
+       "terminal",
+       "embedded"
+      ]
+     ]
+    },
+    {
+     "$map": [
+      [
+       "label",
        "r2"
       ],
       [
@@ -1230,9 +1298,29 @@
        "embedded"
       ]
      ]
+    },
+    {
+     "$map": [
+      [
+       "label",
+       "v2"
+      ],
+      [
+       "protocol",
+       "vnc"
+      ],
+      [
+       "host",
+       "h2"
+      ],
+      [
+       "terminal",
+       "embedded"
+      ]
+     ]
     }
    ],
-   "added": 2
+   "added": 6
   },
   {
    "name": "merge:export_rows",

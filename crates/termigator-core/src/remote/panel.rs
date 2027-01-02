@@ -22,6 +22,7 @@
 //! lowercased name (case-folding approximated by `to_lowercase`), ties broken by the raw bytes.
 
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use percent_encoding::percent_decode_str;
@@ -240,6 +241,7 @@ impl PanelState {
         }
         if !same {
             self.generation += 1;
+            self.follow_pending = None;
         }
         self.target = Some(Target::Host(HostTarget {
             key: host_key(conn),
@@ -294,6 +296,9 @@ impl PanelState {
         self.busy = false;
         let pending = self.follow_pending.take();
         if t.generation != self.generation {
+            if let Some(path) = pending {
+                self.start_dir = path;
+            }
             return Finish::Stale {
                 relist: self.stale && self.target.is_some(),
             };
@@ -517,7 +522,7 @@ pub fn parse_drag(bytes: &[u8]) -> Option<DragPayload> {
     })
 }
 
-fn hex(b: &[u8]) -> String {
+pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -674,6 +679,7 @@ pub struct EditUpload {
     pub local: PathBuf,
     pub conn: Value,
     pub remote: Vec<u8>,
+    pub fingerprint: Fingerprint,
 }
 
 /// One working copy opened for editing: bound to the host it was downloaded from, uploads only
@@ -686,6 +692,10 @@ pub struct EditSession {
     remote: Vec<u8>,
     last: Option<Fingerprint>,
     due: Option<u64>,
+    /// The saves in the transfer queue, oldest first.
+    sent: VecDeque<Fingerprint>,
+    /// The content the server has from here.
+    uploaded: Option<Fingerprint>,
 }
 
 impl EditSession {
@@ -721,6 +731,8 @@ impl EditSession {
             remote,
             last: fingerprint,
             due: None,
+            sent: VecDeque::new(),
+            uploaded: None,
         }
     }
 
@@ -735,6 +747,23 @@ impl EditSession {
     /// A file-change event at `now_ms`: (re)start the debounce.
     pub fn changed(&mut self, now_ms: u64) {
         self.due = Some(now_ms + EDIT_DEBOUNCE_MS);
+    }
+
+    /// A save goes into the transfer queue.
+    pub fn upload_queued(&mut self, fingerprint: Fingerprint) {
+        self.sent.push_back(fingerprint);
+    }
+
+    /// The oldest queued save left the queue. The job read the live file: only the newest save
+    /// is known to be what arrived.
+    pub fn upload_ended(&mut self, done: bool) {
+        let sent = self.sent.pop_front();
+        self.uploaded = sent.filter(|fp| done && self.last.as_ref() == Some(fp));
+    }
+
+    /// Whether closing could lose something: never saved, or the file is not what was uploaded.
+    pub fn unsent(&self, fingerprint: impl Fn(&Path) -> Option<Fingerprint>) -> bool {
+        self.uploaded.is_none() || fingerprint(&self.local) != self.uploaded
     }
 
     /// The user cancelled the upload of the last save: the next one goes even if it is equal.
@@ -768,11 +797,12 @@ impl EditSession {
         if self.last.as_ref() == Some(&fp) {
             return None; // touched but unchanged
         }
-        self.last = Some(fp);
+        self.last = Some(fp.clone());
         Some(EditUpload {
             local: self.local.clone(),
             conn: self.conn.clone(),
             remote: self.remote.clone(),
+            fingerprint: fp,
         })
     }
 }

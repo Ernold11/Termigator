@@ -19,6 +19,7 @@
 #include <QtCore/QResource>
 #include <QtCore/QTranslator>
 #include <QtQuickControls2/QQuickStyle>
+#include <QtQuick/QQuickWindow>
 #include <QtCore/QStandardPaths>
 #include <QtGui/QFont>
 #include <QtGui/QFontDatabase>
@@ -62,6 +63,16 @@ void initIcons();
 #define TERMIGATOR_HAVE_KICONTHEMES 1
 #else
 #define TERMIGATOR_HAVE_KICONTHEMES 0
+#endif
+
+#ifdef Q_OS_WIN
+#include <QtGui/QPlatformSurfaceEvent>
+// Last: their macros stay out of the Qt and KDE headers.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dwmapi.h>
 #endif
 
 namespace termigator::shell {
@@ -511,6 +522,42 @@ static bool plasmaThemeLoaded()
 #endif
 }
 
+// The Breeze icons for a dark or a light window, and the bundled fonts; `systemFont` keeps the text
+// of the Windows 11 theme in Windows' own.
+static void useIconsAndFonts(bool dark, bool systemFont = false)
+{
+#if TERMIGATOR_HAVE_BREEZE_ICONS
+    BreezeIcons::initIcons(); // the theme compiled into libKF6BreezeIcons
+#endif
+    const QString icons = breezeThemeFor(dark);
+    QIcon::setThemeName(icons);
+#if TERMIGATOR_HAVE_KICONTHEMES
+    KIconTheme::forceThemeForTests(icons); // KIconLoader would read [Icons] from kdeglobals
+#endif
+
+#ifdef Q_OS_WIN
+    if (systemFont) {
+        QApplication::setFont(QFont(QStringLiteral("Segoe UI"), 10));
+        return;
+    }
+#else
+    Q_UNUSED(systemFont);
+#endif
+    if (const QString share = bundledShare(); !share.isEmpty()) {
+        for (const QString &f : {QStringLiteral("NotoSans-Regular.ttf"), QStringLiteral("NotoSans-Bold.ttf"),
+                                 QStringLiteral("Hack-Regular.ttf"), QStringLiteral("Hack-Bold.ttf")})
+            QFontDatabase::addApplicationFont(share + QStringLiteral("/fonts/") + f);
+        // macOS counts 72 points per inch, not 96: 13 pt there is Linux's 10 pt (and the system size).
+#ifdef Q_OS_MACOS
+        constexpr int uiPoints = 13;
+#else
+        constexpr int uiPoints = 10;
+#endif
+        if (QFontDatabase::families().contains(QStringLiteral("Noto Sans")))
+            QApplication::setFont(QFont(QStringLiteral("Noto Sans"), uiPoints));
+    }
+}
+
 void applyFixedLook(const QString &mode, const QString &accentName)
 {
     // The platform's own accent (macOS, Windows), read before any palette of ours replaces it.
@@ -555,28 +602,128 @@ void applyFixedLook(const QString &mode, const QString &accentName)
         useScheme(accent.isValid() ? accentedScheme(scheme, accent) : scheme);
     }
 
-#if TERMIGATOR_HAVE_BREEZE_ICONS
-    BreezeIcons::initIcons(); // the theme compiled into libKF6BreezeIcons
+    useIconsAndFonts(dark);
+}
+
+// How long an animation lasts on this desktop: 1 = as designed, 0 = the user turned animations off.
+// KDE's [KDE] AnimationDurationFactor; on Windows "Animation effects".
+// shortcut: GNOME's enable-animations and macOS's "Reduce motion" are not read.
+double desktopMotion()
+{
+#ifdef Q_OS_WIN
+    BOOL on = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+    return on ? 1 : 0;
+#else
+    const QString kdeglobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals"));
+    bool ok = false;
+    const double factor = iniEntries(fileText(kdeglobals)).value(QStringLiteral("KDE/AnimationDurationFactor")).toDouble(&ok);
+    // Ours are short already: a fast desktop shortens them a little, not to nothing.
+    return !ok ? 1 : factor <= 0 ? 0 : qBound(0.7, factor, 2.0);
 #endif
-    const QString icons = breezeThemeFor(dark);
-    QIcon::setThemeName(icons);
-#if TERMIGATOR_HAVE_KICONTHEMES
-    KIconTheme::forceThemeForTests(icons); // KIconLoader would read [Icons] from kdeglobals
+}
+
+QString desktopAccent()
+{
+    // The platform's own accent (macOS, Windows), read before any palette of ours replaces it.
+    static const QColor platformAccent = QGuiApplication::palette().color(QPalette::Accent);
+    const QColor accent = systemAccent(platformAccent);
+    return accent.isValid() ? accent.name() : QString();
+}
+
+bool wantsDark(const QString &mode)
+{
+    if (mode == QLatin1String("dark") || mode == QLatin1String("light"))
+        return mode == QLatin1String("dark");
+    QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Unknown);
+    return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+#ifdef Q_OS_WIN
+namespace {
+
+// The native title bar in the scheme's Header colours, on every framed window, later ones too.
+class CaptionColours : public QObject
+{
+public:
+    using QObject::QObject;
+    COLORREF bar = 0;
+    COLORREF ink = 0;
+
+    void paint(QWindow *window) const
+    {
+        // handle(), not winId(): that one would create the platform window.
+        if (!window->isTopLevel() || !window->handle() || window->type() == Qt::Popup
+            || window->type() == Qt::ToolTip || window->type() == Qt::SplashScreen
+            || window->flags().testFlag(Qt::FramelessWindowHint))
+            return;
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        // DWMWA_CAPTION_COLOR and DWMWA_TEXT_COLOR; Windows 10 lacks them and returns an error.
+        constexpr DWORD captionColour = 35;
+        constexpr DWORD textColour = 36;
+        DwmSetWindowAttribute(hwnd, captionColour, &bar, sizeof(bar));
+        DwmSetWindowAttribute(hwnd, textColour, &ink, sizeof(ink));
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const auto type = event->type();
+        if (type == QEvent::Show
+            || (type == QEvent::PlatformSurface
+                && static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType()
+                    == QPlatformSurfaceEvent::SurfaceCreated)) {
+            if (auto *window = qobject_cast<QWindow *>(watched))
+                paint(window);
+        }
+        return false;
+    }
+};
+
+} // namespace
+
+static void colourCaptions(const QString &scheme)
+{
+    const auto entries = iniEntries(scheme);
+    const QColor bar = rgbEntry(entries.value(QStringLiteral("Colors:Header/BackgroundNormal")));
+    const QColor ink = rgbEntry(entries.value(QStringLiteral("Colors:Header/ForegroundNormal")));
+    if (!bar.isValid() || !ink.isValid())
+        return;
+    static CaptionColours *captions = nullptr;
+    if (!captions) {
+        captions = new CaptionColours(qApp);
+        qApp->installEventFilter(captions);
+    }
+    captions->bar = RGB(bar.red(), bar.green(), bar.blue());
+    captions->ink = RGB(ink.red(), ink.green(), ink.blue());
+    for (QWindow *window : QGuiApplication::topLevelWindows())
+        captions->paint(window);
+}
 #endif
 
-    if (const QString share = bundledShare(); !share.isEmpty()) {
-        for (const QString &f : {QStringLiteral("NotoSans-Regular.ttf"), QStringLiteral("NotoSans-Bold.ttf"),
-                                 QStringLiteral("Hack-Regular.ttf"), QStringLiteral("Hack-Bold.ttf")})
-            QFontDatabase::addApplicationFont(share + QStringLiteral("/fonts/") + f);
-        // macOS counts 72 points per inch, not 96: 13 pt there is Linux's 10 pt (and the system size).
-#ifdef Q_OS_MACOS
-        constexpr int uiPoints = 13;
-#else
-        constexpr int uiPoints = 10;
-#endif
-        if (QFontDatabase::families().contains(QStringLiteral("Noto Sans")))
-            QApplication::setFont(QFont(QStringLiteral("Noto Sans"), uiPoints));
+void applyTheme(const QString &scheme, bool dark, bool automatic, bool systemFont)
+{
+    // Sharp text, as Qt Widgets draw it. org.kde.desktop asks for it itself (and not at all while
+    // any screen has a fractional scale); Qt Quick's own rendering is blurred at small sizes.
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
+    // Native dialogs and title bars; Automatic keeps following the desktop.
+    if (!automatic)
+        QGuiApplication::styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+    // One file per content: KSharedConfig caches a file by its path.
+    static QTemporaryDir dir;
+    const QByteArray text = scheme.toUtf8();
+    const QString path = dir.filePath(QString::number(qHash(text), 16) + QStringLiteral(".colors"));
+    QFile f(path);
+    if (dir.isValid() && f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        f.write(text);
+        f.close();
+        useScheme(path);
+    } else {
+        qWarning("termigator: cannot write the theme's colours to %s", qPrintable(path));
     }
+    useIconsAndFonts(dark, systemFont);
+#ifdef Q_OS_WIN
+    colourCaptions(scheme);
+#endif
 }
 
 } // namespace termigator::shell

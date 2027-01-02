@@ -1,4 +1,4 @@
-//! "Add to Hosts…" on a tab: secrets dropped, an existing entry found by label or by target,
+//! "Add to Hosts…" on a tab: secrets dropped, an existing entry found by target and route,
 //! and the update keeping what only the stored entry has.
 
 use termigator_core::config::doc::{Value, load as yaml_load};
@@ -80,9 +80,86 @@ fn without_secrets_drops_sealed_tokens_under_any_key() {
 }
 
 #[test]
-fn matches_by_label_case_folded() {
-    let tab = yaml("label: LAB SWITCH\nhost: 192.0.2.1\nuser: x\n");
-    assert_eq!(matching_connection(&cfg(), &tab), Some(1));
+fn same_label_does_not_match_another_host() {
+    let tab = yaml("label: Lab Switch\nprotocol: telnet\nhost: 192.0.2.1\n");
+    assert_eq!(matching_connection(&cfg(), &tab), None);
+}
+
+#[test]
+fn same_host_does_not_match_another_jump_host() {
+    let c = yaml("connections: [{label: box, host: h, proxy_jump: jump1}]");
+    let tab = yaml("label: box\nhost: h\nproxy_jump: jump2\n");
+    assert_eq!(matching_connection(&c, &tab), None);
+}
+
+/// The way there may also stand in the extra ssh arguments; other arguments are no other way.
+#[test]
+fn same_host_does_not_match_another_way_in_the_extra_arguments() {
+    let c = yaml(
+        "connections:\n\
+         - {label: box, host: h, extra_ssh_args: -J jump1}\n\
+         - {label: box, host: h, port: 22, extra_ssh_args: [-v, -o, ProxyJump=jump2]}\n",
+    );
+    for (args, want) in [
+        ("-J jump1 -C", Some(0)),
+        ("-oProxyJump=jump2", Some(1)),
+        ("-J jump3", None),
+        ("-C", None),
+    ] {
+        let tab = yaml(&format!("{{label: box, host: h, extra_ssh_args: {args}}}"));
+        assert_eq!(matching_connection(&c, &tab), want, "{args}");
+        let current = termigator_core::hosttree::current_entry_index(&c, &tab);
+        assert_eq!(current, want, "{args}");
+    }
+}
+
+/// Hosts of one name and target in two folders, each with its own password and label.
+#[test]
+fn the_folder_tells_twins_apart() {
+    let c = yaml(
+        "connections:\n\
+         - {label: box, host: h, user: u, password: one}\n\
+         - {label: box, host: h, user: u, password: two, group: Prod}\n\
+         group_environments: {Prod: production}\n",
+    );
+    for (group, index, password, environment) in
+        [("Prod", 1, "two", "production"), ("", 0, "one", "")]
+    {
+        let tab = yaml(&format!(
+            "{{label: box, host: h, user: u, group: '{group}'}}"
+        ));
+        assert_eq!(
+            termigator_core::hosttree::current_entry_index(&c, &tab),
+            Some(index)
+        );
+        assert_eq!(
+            termigator_core::hosttree::tab_environment(&c, &tab),
+            environment
+        );
+        let login = termigator_core::credentials::reveal_current(&c, &tab, None).expect("login");
+        assert_eq!(login.get("password"), Some(&Value::Str(password.into())));
+    }
+}
+
+#[test]
+fn matching_label_beats_matching_credential() {
+    let c = yaml(
+        "connections: [{label: first, host: h, credential: shared}, {label: second, host: h}]",
+    );
+    let tab = yaml("label: SECOND\nhost: h\ncredential: shared\n");
+    assert_eq!(matching_connection(&c, &tab), Some(1));
+}
+
+#[test]
+fn effective_user_and_credential_break_ties() {
+    let c = yaml(
+        "credentials: [{name: other, user: u}, {name: shared, user: u}]\n\
+         connections: [{host: h, credential: other}, {host: h, credential: shared}]",
+    );
+    let tab = yaml("label: quick\nhost: h\ncredential: shared\n");
+    assert_eq!(matching_connection(&c, &tab), Some(1));
+    let quick = yaml("label: quick\nhost: h\nuser: u\n");
+    assert_eq!(matching_connection(&c, &quick), Some(0));
 }
 
 #[test]

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Termigator.Look
 
 // Tools → Credentials…: named logins shared by many
 // entries. Edits a working copy of `creds` (VaultBackend.credentialsJson); after accepted()
@@ -318,7 +319,7 @@ VaultDialog {
                 Kirigami.FormData.label: qsTr("Domain:")
                 Layout.fillWidth: true
                 placeholderText: qsTr("RDP only, optional")
-                placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+                placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, Look.hintAlpha)
                 onTextEdited: dlg.store()
             }
             QQC2.Label {

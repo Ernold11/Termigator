@@ -77,7 +77,9 @@ fn shell_window_runs_offscreen() {
     assert!(saved.contains("height:"), "geometry not saved:\n{saved}");
     // SmokeCheck.qml rebinds Previous tab in the shortcuts dialog.
     assert!(
-        saved.contains("shortcuts:") && saved.contains("view.prev_tab:") && saved.contains("F7"),
+        saved.contains("shortcuts:")
+            && saved.contains("view.prev_tab:")
+            && saved.contains("Ctrl+Shift+F7"),
         "shortcuts not saved:\n{saved}"
     );
     assert!(

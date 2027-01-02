@@ -29,6 +29,7 @@ pub mod shell;
 pub mod single_instance;
 pub mod terminal_background;
 pub mod text;
+pub mod theme;
 pub mod tools;
 pub mod update_check;
 pub mod update_install;

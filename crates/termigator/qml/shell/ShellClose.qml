@@ -57,6 +57,11 @@ Item {
             shell.setupWindow.open();
     }
 
+    function runningLabels() {
+        const area = shell.panesArea;
+        return area ? area.runningLabels(area.tabList) : "[]";
+    }
+
     // The one way in for a close request on the window (onClosing). A request while one of the
     // close questions is open only brings the window forward: never a second dialog. The
     // decision is `appController.closeStep` (termigator_core::close_action::close_step,
@@ -79,7 +84,7 @@ Item {
         } else if (step === "exit") {
             requestQuit();
         } else {
-            shell.closeChoiceBox.informativeText = [shell.controller.closeChoiceDetails(shell.liveSessions, shell.activeTransfers, shell.runningTunnels), shell.filesHost.quitQuestion()].filter(t => t !== "").join("\n\n");
+            shell.closeChoiceBox.informativeText = [shell.controller.closeChoiceDetails(shell.liveSessions, shell.activeTransfers, shell.runningTunnels, runningLabels()), shell.filesHost.quitQuestion()].filter(t => t !== "").join("\n\n");
             shell.closeChoiceBox.checked = false;
             shell.closeChoiceBox.open();
         }
@@ -105,7 +110,7 @@ Item {
         if (shell.closedForGood || shell.closeBox.visible)
             return;
         shell.closeChoiceBox.close();
-        const question = [shell.controller.closeQuestion(shell.liveSessions, shell.activeTransfers, shell.runningTunnels), shell.filesHost.quitQuestion()].filter(t => t !== "").join("\n\n");
+        const question = [shell.controller.closeQuestion(shell.liveSessions, shell.activeTransfers, shell.runningTunnels, runningLabels()), shell.filesHost.quitQuestion()].filter(t => t !== "").join("\n\n");
         if (question === "") {
             finishClose();
         } else {
@@ -132,7 +137,7 @@ Item {
         // Quit from the tray: the window is hidden, its state is the one it had when hidden.
         const maximized = shell.visible ? shell.visibility === Window.Maximized : shell.hiddenMaximized;
         shell.controller.setWindowPlacement(g.x, g.y, shell.onWindows, maximized);
-        shell.controller.saveWindowState(g.width, g.height, shell.side.visible ? shell.side.width : 0);
+        shell.controller.saveWindowState(g.width, g.height, shell.sidebarVisible ? shell.side.width : 0);
         shell.tray.visible = false;
         Qt.callLater(Qt.quit);
     }

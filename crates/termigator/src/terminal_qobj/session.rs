@@ -26,12 +26,14 @@ use super::{TerminalCoreRust, qobject};
 impl TerminalCoreRust {
     /// The host's own shell spoke (its folder or PID report). Not the distribution's name: a
     /// server's banner shows that before the password question.
-    fn logged_in(&mut self) {
+    fn logged_in(&mut self) -> bool {
         if !self.has_exited
             && let Some(machine) = self.footer_machine.take()
         {
             self.footer_hold = Some(footer_shell::hold(machine));
+            return true;
         }
+        false
     }
 
     /// The owner's `Pty::close()` with the attempt accounting (Stage 2.1c §7 C/D):
@@ -76,16 +78,25 @@ impl qobject::TerminalCore {
             match e {
                 SinkEvent::Distro(id) => self.as_mut().distro_detected(QString::from(id)),
                 SinkEvent::Cwd(dir) => {
-                    if !is_windows_path(dir.as_bytes()) {
-                        self.as_mut().rust_mut().logged_in();
+                    if !is_windows_path(dir.as_bytes()) && self.as_mut().rust_mut().logged_in() {
+                        self.as_mut().announce_workloads();
                     }
                     self.as_mut().directory_changed(QString::from(dir.as_str()));
                 }
                 SinkEvent::ShellPid(pid) => {
-                    self.as_mut().rust_mut().logged_in();
+                    if self.as_mut().rust_mut().logged_in() {
+                        self.as_mut().announce_workloads();
+                    }
                     self.as_mut().rust_mut().shell_pid = pid;
                 }
             }
+        }
+    }
+
+    fn announce_workloads(mut self: Pin<&mut Self>) {
+        if let Some(discovery) = &self.container_discovery {
+            let machine = QString::from(discovery.key.as_ref());
+            self.as_mut().workloads_ready(machine);
         }
     }
 
@@ -117,6 +128,8 @@ impl qobject::TerminalCore {
             return;
         };
         let r = self.as_mut().rust_mut();
+        // OpenSSH also exits 255 on a failed login. Only an observed login can be lost.
+        let transport_lost = r.ssh_session && r.footer_hold.is_some() && code == Some(255);
         // The epoch is copied out before the bridge/thread operations below (copy-then-act).
         let (id, epoch) = (r.id, r.epoch);
         // ConPTY keeps its pipe open after the child exits, so the reader thread never reaches
@@ -135,7 +148,7 @@ impl qobject::TerminalCore {
                 .get("notify_on_disconnect")
                 .is_some_and(truthy)
         });
-        self.as_mut().exited();
+        self.as_mut().exited(transport_lost);
         self.as_mut().dispatch(
             Event::Exited {
                 notify_on_disconnect: notify,
@@ -225,9 +238,6 @@ impl qobject::TerminalCore {
         platform::detach(id, epoch);
         let disarm = {
             let r = self.as_mut().rust_mut().get_mut();
-            // The epoch is zeroed with the session: deliveries queued before this fail the
-            // execution-time check (plan §7 site 5) instead of feeding a closed session.
-            r.epoch = 0;
             // Phase 3 (P3-7): the worker drains — every queued output written, the
             // recording's final flush done — and the thread is joined. The
             // generation is bumped: late batches of the closed worker are dropped.
@@ -248,12 +258,15 @@ impl qobject::TerminalCore {
                 // the attempt open for the shutdown sweep.
                 r.close_pty(&mut pty); // kills only our own child, only while it is alive
             }
+            // Invalidate queued deliveries (plan §7 site 5) after cancelling the real epoch.
+            r.epoch = 0;
             let now = r.base.elapsed();
             if let Some(state) = r.state.as_mut() {
                 state.handle(now, Event::UserClosed);
             }
             r.has_exited = true;
             r.footer_hold = None;
+            r.container_discovery = None;
             r.armed.take().is_some()
         };
         if disarm {

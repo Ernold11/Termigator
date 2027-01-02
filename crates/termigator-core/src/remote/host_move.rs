@@ -154,6 +154,7 @@ pub fn parse_check(out: &[u8]) -> Result<Snapshot, String> {
                 is_dir,
                 size,
                 mtime,
+                mtime_nanos: 0,
             },
         );
     }
@@ -180,6 +181,7 @@ pub fn snapshot_local(path: &Path) -> Result<Snapshot, String> {
                 is_dir: false,
                 size,
                 mtime,
+                mtime_nanos: 0,
             },
         );
         false

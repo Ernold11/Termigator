@@ -92,6 +92,25 @@ fn stdin_is_delivered() {
 }
 
 #[test]
+fn live_stdout_arrives_before_kept_stdin_closes() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut c = sh("IFS= read -r line; printf 'read %s\\n' \"$line\"; cat; echo EOF");
+    c.stdin = b"start\n".to_vec();
+    c.keep_stdin = true;
+    c.stdout_chunks = Some(tx);
+    c.timeout = Some(Duration::from_secs(3));
+    let mut r = spawn(c).unwrap();
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"\n") {
+        seen.extend(rx.recv_timeout(Duration::from_secs(1)).unwrap());
+    }
+    assert_eq!(seen, b"read start\n");
+    assert!(r.receiver().try_recv().is_err());
+    r.close_stdin();
+    assert_eq!(r.wait().unwrap().stdout, b"read start\nEOF\n");
+}
+
+#[test]
 fn pid_is_the_started_process() {
     // The leader is the /bin/sh itself, and `$$` inside it prints exactly that pid.
     let r = spawn(sh("echo $$")).unwrap();
@@ -103,7 +122,9 @@ fn pid_is_the_started_process() {
 
 #[test]
 fn no_stdin_is_devnull() {
-    assert!(run(sh("cat")).stdout.is_empty());
+    let out = run(sh("test ! -p /dev/fd/0 && cat"));
+    assert_eq!(out.code(), 0);
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

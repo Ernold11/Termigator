@@ -154,8 +154,6 @@ Item {
     // A Commander card; with `entryJson` (an SSH host, "Open in Commander") the right side starts
     // at that host and the left one at the last local folder, as for a plain card.
     function openCommanderTab(entryJson) {
-        if (!shell.commanderOn)
-            return null;
         const area = shell.panesArea;
         if (!area)
             return null;
@@ -234,7 +232,7 @@ Item {
 
     // The tab's SSH entry (embedded terminal tabs only — a Files tab has none), else null.
     function connOf(t) {
-        if (!t || !t.embedded || t.conn === null || typeof t.conn !== "object")
+        if (!t || !t.embedded || t.workload || t.conn === null || typeof t.conn !== "object")
             return null;
         return helper.isSsh(JSON.stringify(t.conn)) ? t.conn : null;
     }
@@ -242,20 +240,10 @@ Item {
     Component.onCompleted: {
         shell.openFilesTab = json => host.openTab(json);
         shell.openCommanderTab = json => host.openCommanderTab(json);
-        shell.commanderQuestion = commanderBox;
         shell.scpTransfer = (json, upload) => host.scpTransfer(json, upload);
         shell.shellActions.handle("file.new_commander_tab", () => {
-            if (host.shell.commanderOn)
-                host.openCommanderTab();
-            else
-                commanderBox.open();
+            host.openCommanderTab();
         });
-        // While off, the menu entry says what it is before asking.
-        const act = shell.shellActions.actions["file.new_commander_tab"];
-        const label = act.text;
-        act.text = Qt.binding(() => host.shell.commanderOn ? label : label + qsTr(" (experimental)…"));
-        const tip = act.tip;
-        act.tip = Qt.binding(() => host.shell.commanderOn ? tip : qsTr("Commander: two file columns with one shared transfer queue. Experimental, currently off. Click to turn it on…"));
         // Files for the current tab: on only for an SSH tab.
         const conn = () => connOf(shell.panesArea ? shell.panesArea.activeTab : null);
         shell.shellActions.handle("session.files", () => {
@@ -268,24 +256,6 @@ Item {
 
     FilesHelper {
         id: helper
-    }
-
-    MessageBox {
-        id: commanderBox
-
-        title: qsTr("Commander")
-        text: qsTr("The Commander is experimental. Turn it on and open a Commander tab?")
-        informativeText: qsTr("Two file columns for copying between this computer and hosts. Check the result of important copies and moves. You can turn it off in Settings → Application.")
-        buttons: MessageDialog.Yes | MessageDialog.No
-        yesText: qsTr("Turn On and Open")
-        onButtonClicked: (button, role) => {
-            if (button !== MessageDialog.Yes)
-                return;
-            host.shell.controller.setWindowBool("commander_experimental", true);
-            host.shell.controller.persist();
-            host.shell.commanderOn = true;
-            host.openCommanderTab();
-        }
     }
 
     // The window is closing for good: stop every panel's transfers.
@@ -315,16 +285,18 @@ Item {
             id: view
 
             required property var tab
+            property var panel: null
+            readonly property var footerCore: panel?.localMode ? panel.local?.core ?? null : panel?.files ?? null
 
             Component.onCompleted: {
                 const s = host.ensureSession(tab);
-                const p = panelComponent.createObject(view, {
+                panel = panelComponent.createObject(view, {
                     "session": s,
                     "files": s.files,
                     "transfers": s.transfers,
                     "focus": true
                 });
-                p.anchors.fill = view;
+                panel.anchors.fill = view;
             }
         }
     }
@@ -350,14 +322,18 @@ Item {
             id: commanderView
 
             required property var tab
+            property var card: null
+            readonly property var footerCore: card?.activeSide?.files ?? null
+            // The machine: the tab's own title does not say which side the numbers are of.
+            readonly property string footerTitle: card?.activeSide?.place ?? ""
 
             Component.onCompleted: {
                 const s = host.ensureCommanderSession(commanderView.tab);
-                const v = commanderComponent.createObject(commanderView, {
+                card = commanderComponent.createObject(commanderView, {
                     "session": s,
                     "focus": true
                 });
-                v.anchors.fill = commanderView;
+                card.anchors.fill = commanderView;
             }
         }
     }
@@ -381,6 +357,7 @@ Item {
 
     FileDialog {
         id: uploadPick
+        objectName: "scpUploadPicker"
 
         fileMode: FileDialog.OpenFile
         onAccepted: host.askRemote(helper.entryLabel(host.scpEntry), true, helper.localPath(selectedFile.toString()))
@@ -388,6 +365,7 @@ Item {
 
     FileDialog {
         id: saveDownload
+        objectName: "scpSavePicker"
 
         property string remote: ""
 

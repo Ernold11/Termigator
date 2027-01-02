@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 
 use termigator_core::{
-    remote::as_user::{Reply, Shell, Step},
+    remote::as_user::{Reply, Shell, Step, announced},
     vault::Secret,
 };
 
@@ -28,7 +28,11 @@ fn live_server() {
         panic!("set TERMIGATOR_AS_USER_SSH and TERMIGATOR_AS_USER_SWITCH");
     };
     let mut argv: Vec<OsString> = ssh.split_whitespace().map(OsString::from).collect();
-    argv.push(switch.into());
+    argv.push(
+        String::from_utf8(announced(switch.as_bytes()))
+            .unwrap()
+            .into(),
+    );
     let sh = Shell::spawn(&argv, std::env::vars_os().collect(), None).unwrap();
     let mut step = sh.settle();
     if let Step::Password(prompt) = &step {

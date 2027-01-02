@@ -5,6 +5,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import Termigator
+import Termigator.Look
 
 // Tools → Tunnels…: the saved tunnels with their live status;
 // start / stop / edit. Not modal, and one object for the whole run (ToolsHost keeps it).
@@ -310,10 +311,11 @@ ToolDialog {
                     required property var modelData
                     required property int index
                     readonly property bool current: ListView.isCurrentItem
+                    readonly property color ink: current && !Look.styled ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
 
                     width: ListView.view.width
                     height: Math.max(rowLayout.implicitHeight, checkbox.implicitHeight) + Kirigami.Units.smallSpacing * 2
-                    color: current ? Kirigami.Theme.highlightColor : (index % 2 === 1 ? Kirigami.Theme.alternateBackgroundColor : "transparent")
+                    color: current ? (Look.styled ? Look.selected : Kirigami.Theme.highlightColor) : (index % 2 === 1 ? (Look.styled ? Look.stripe : Kirigami.Theme.alternateBackgroundColor) : "transparent")
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.name + ", " + modelData.statusText
 
@@ -354,7 +356,7 @@ ToolDialog {
                             Cell {
                                 Layout.fillWidth: true
                                 text: row.modelData.statusText
-                                color: row.current ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                                color: row.ink
                                 QQC2.ToolTip.visible: statusHover.hovered
                                 QQC2.ToolTip.text: row.modelData.detail !== "" ? row.modelData.statusText + ": " + row.modelData.detail : row.modelData.statusText
 
@@ -368,19 +370,19 @@ ToolDialog {
                             Layout.minimumWidth: dlg.wName
                             Layout.maximumWidth: dlg.wName
                             text: row.modelData.name
-                            color: row.current ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                            color: row.ink
                         }
                         Cell {
                             Layout.preferredWidth: dlg.wName
                             Layout.minimumWidth: dlg.wName
                             Layout.maximumWidth: dlg.wName
                             text: row.modelData.via
-                            color: row.current ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                            color: row.ink
                         }
                         Cell {
                             Layout.fillWidth: true
                             text: row.modelData.summary
-                            color: row.current ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                            color: row.ink
                             QQC2.ToolTip.visible: fwdHover.hovered
                             QQC2.ToolTip.text: text
 

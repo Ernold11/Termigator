@@ -78,6 +78,15 @@ pub mod qobject {
         #[qinvokable]
         fn user_problem(self: &EditorBackend, user: &QString) -> QString;
 
+        #[qinvokable]
+        fn jump_problem(self: &EditorBackend, text: &QString) -> QString;
+
+        #[qinvokable]
+        fn forwards_problem(self: &EditorBackend, text: &QString) -> QString;
+
+        #[qinvokable]
+        fn socks_problem(self: &EditorBackend, text: &QString) -> QString;
+
         /// Probes the entry in `conn_json` off the GUI thread; answers with `test_finished`.
         #[qinvokable]
         fn start_test(self: &EditorBackend, token: &QString, conn_json: &QString);
@@ -147,7 +156,11 @@ impl qobject::EditorBackend {
             return QString::default();
         };
         let entry = parse_entry("prepare", &entry_json.to_string());
-        let devices = detect_serial_devices();
+        let devices = if kind == Kind::Serial {
+            detect_serial_devices()
+        } else {
+            Vec::new()
+        };
         let out = self.with_state(|app| {
             editor::prepare(
                 &app.cfg,
@@ -185,6 +198,18 @@ impl qobject::EditorBackend {
 
     fn user_problem(&self, user: &QString) -> QString {
         QString::from(editor::user_problem(&user.to_string()).as_str())
+    }
+
+    fn jump_problem(&self, text: &QString) -> QString {
+        QString::from(editor::jump_problem(&text.to_string()).as_str())
+    }
+
+    fn forwards_problem(&self, text: &QString) -> QString {
+        QString::from(editor::forwards_problem(&text.to_string()).as_str())
+    }
+
+    fn socks_problem(&self, text: &QString) -> QString {
+        QString::from(editor::socks_problem(&text.to_string()).as_str())
     }
 
     fn key_file_problem(&self, path: &QString) -> QString {

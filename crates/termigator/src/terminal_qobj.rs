@@ -70,15 +70,25 @@ pub mod qobject {
 
         /// The process exited (before the effects that follow from it).
         #[qsignal]
-        fn exited(self: Pin<&mut TerminalCore>);
+        fn exited(self: Pin<&mut TerminalCore>, transport_lost: bool);
 
-        /// The remote distro was recognised in the output (once): a canonical id.
+        /// The host reported its system, or its greeting named one: a canonical id.
         #[qsignal]
         fn distro_detected(self: Pin<&mut TerminalCore>, id: QString);
 
         /// The shell reported its directory with OSC 7.
         #[qsignal]
         fn directory_changed(self: Pin<&mut TerminalCore>, path: QString);
+
+        #[qsignal]
+        fn workloads_ready(self: Pin<&mut TerminalCore>, machine: QString);
+
+        #[qsignal]
+        fn workloads_discovered(self: Pin<&mut TerminalCore>, workloads: QVariant);
+
+        /// A manual request can use the result of a refresh already in flight.
+        #[qinvokable]
+        fn refresh_workloads(self: Pin<&mut TerminalCore>, manual: bool) -> bool;
 
         /// Arm the single-shot timer that calls `tick()` in `ms`; a negative value stops it.
         #[qsignal]
@@ -104,6 +114,10 @@ pub mod qobject {
         /// Reaps the child if it exited (QML calls it every second, and the bridge's EOF does).
         #[qinvokable]
         fn poll(self: Pin<&mut TerminalCore>);
+
+        /// Whether the ended session is one ssh itself gave up on (255), not its command.
+        #[qinvokable]
+        fn ssh_failed(self: Pin<&mut TerminalCore>) -> bool;
 
         /// The timer armed by `timerArm` fired.
         #[qinvokable]
@@ -228,6 +242,7 @@ pub mod qobject {
     impl cxx_qt::Initialize for TerminalCore {}
 }
 
+mod containers;
 mod effects;
 mod helpers;
 mod log;
@@ -264,6 +279,7 @@ pub struct TerminalCoreRust {
     size: Size,
     armed: Option<Duration>,
     has_exited: bool,
+    ssh_session: bool,
     /// The command line of the session, for [`windows_local_dir`] (which WSL distribution).
     inner: String,
     shell_pid: u32,
@@ -273,6 +289,7 @@ pub struct TerminalCoreRust {
     /// ([`termigator_core::remote::footer_shell`]).
     footer_machine: Option<String>,
     footer_hold: Option<termigator_core::remote::footer_shell::Hold>,
+    container_discovery: Option<containers::Discovery>,
     /// The handed-over application state ([`crate::inject::Injected`], injected in
     /// `initialize`): the config every launch, log and terminal look reads, borrowed for one
     /// call at a time, and the one Supervisor of this app instance. Every terminal process is
@@ -311,11 +328,13 @@ impl Default for TerminalCoreRust {
             size: Size { cols: 80, rows: 24 },
             armed: None,
             has_exited: false,
+            ssh_session: false,
             inner: String::new(),
             shell_pid: 0,
             output_count: 0,
             footer_machine: None,
             footer_hold: None,
+            container_discovery: None,
             deps: Injected::default(),
             attempt: None,
             parked: None,
@@ -330,6 +349,14 @@ impl TerminalCoreRust {
     fn with_state<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
         let mut app = self.deps.state("TerminalCore");
         f(&mut app)
+    }
+}
+
+impl qobject::TerminalCore {
+    fn ssh_failed(mut self: Pin<&mut Self>) -> bool {
+        let pty = &mut self.as_mut().rust_mut().get_mut().pty;
+        let status = pty.as_mut().and_then(|pty| pty.try_wait().ok().flatten());
+        status.is_none_or(|status| supervise::exit_code(&status) == 255)
     }
 }
 

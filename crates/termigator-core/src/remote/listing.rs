@@ -43,10 +43,14 @@ use crate::config::model::{proxy_jump, truthy, value_int, value_str};
 use crate::proto::ssh::{Env, build_ssh_command_with, normalize_proxy_jump_hops, quote_repr};
 use crate::shell::split;
 
-use super::windows;
+use super::{
+    containers::{CONTAINER_KEY, container_of, host_only},
+    windows,
+};
 
 /// Everything before this line is login-shell noise (an `echo` in `.bashrc`).
 pub const LS_MARKER: &str = "@@TERMIGATOR-LS@@";
+const CONTAINER_LS_MARKER: &[u8] = b"@@TERMIGATOR-CTR-LS@@\n";
 
 /// GNU find, one NUL-terminated field each: symbolic mode, size, sortable mtime, owner:group,
 /// name, link target.
@@ -55,7 +59,8 @@ const FIND_FIELDS: usize = 6;
 
 /// The subset of a connection a file operation needs: endpoint, auth, route. No
 /// `remote_command`, forwards or mosh: those belong to the terminal.
-const BROWSE_KEYS: [&str; 10] = [
+const BROWSE_KEYS: [&str; 11] = [
+    CONTAINER_KEY,
     "host",
     "user",
     "port",
@@ -132,7 +137,7 @@ fn rstrip_slashes(b: &[u8]) -> &[u8] {
 
 /// Shell word for `cd`. A typed `~` / `~/dir` was quoted as-is, and the shell never expands
 /// a quoted tilde, so it is rewritten to `"$HOME"`.
-fn cd_target(path: &[u8]) -> Vec<u8> {
+pub(super) fn cd_target(path: &[u8]) -> Vec<u8> {
     if path == b"~" {
         return b"\"$HOME\"".to_vec();
     }
@@ -144,6 +149,29 @@ fn cd_target(path: &[u8]) -> Vec<u8> {
         };
     }
     quote_bytes(if path.is_empty() { b"." } else { path })
+}
+
+/// Reports the working directory and its entries in the format read by `parse_ls_output`.
+fn posix_listing_body(container: bool) -> Vec<u8> {
+    let (marker, cwd) = if container {
+        (
+            CONTAINER_LS_MARKER,
+            br#"dir=$(pwd && printf .) || exit 1; dir=${dir%.}; printf '%s\0' "${dir%?}"; "#
+                .as_slice(),
+        )
+    } else {
+        (LS_MARKER.as_bytes(), b"; pwd; ".as_slice())
+    };
+    [
+        b"echo ".as_slice(),
+        marker,
+        cwd,
+        b"if find . -maxdepth 0 -printf '' >/dev/null 2>&1; then echo F; ",
+        b"find . -mindepth 1 -maxdepth 1 -printf '",
+        FIND_FMT.as_bytes(),
+        b"'; else echo L; env -u TIME_STYLE LC_ALL=C ls -lAn; fi",
+    ]
+    .concat()
 }
 
 /// The Files panel's copy of a connection: only the endpoint/auth/route keys, plus
@@ -249,8 +277,10 @@ pub fn marked_windows(conn: &Value) -> Value {
 
 /// The host of `conn` is Windows ([`REMOTE_OS_KEY`]).
 pub fn is_windows(conn: &Value) -> bool {
-    conn.get(REMOTE_OS_KEY)
-        .is_some_and(|v| value_str(v) == "windows")
+    conn.get(CONTAINER_KEY).is_none()
+        && conn
+            .get(REMOTE_OS_KEY)
+            .is_some_and(|v| value_str(v) == "windows")
 }
 
 impl RemoteOps<'_> {
@@ -263,6 +293,24 @@ impl RemoteOps<'_> {
     /// socket. The command is one argument; the remote shell does the word splitting, so paths
     /// must go through [`quote_bytes`].
     pub fn exec_argv(&self, remote_cmd: &[u8]) -> Result<Argv, String> {
+        self.exec_with_input(remote_cmd, false)
+    }
+
+    pub(crate) fn exec_with_input(&self, remote_cmd: &[u8], input: bool) -> Result<Argv, String> {
+        let container = container_of(self.conn)?;
+        let command = if let Some(container) = &container {
+            let input = if input { " -i" } else { "" };
+            let shell = format!(
+                "{} exec{input} {} sh",
+                container.runtime.executable(),
+                container.id()
+            );
+            // Docker 29 can run an exec with umask 0: what it creates would be writable by everyone.
+            let script = [b"[ \"$(umask)\" -ne 0 ] || umask 022; ", remote_cmd].concat();
+            encoded_sh(&script, shell.as_bytes())
+        } else {
+            remote_cmd.to_vec()
+        };
         let line = build_ssh_command_with(
             &browse_conn(self.conn),
             &launch_for_files(self.launch),
@@ -279,6 +327,9 @@ impl RemoteOps<'_> {
         let mut argv = split(&line).map_err(|_| SHAPE.to_owned())?;
         let i = argv.iter().position(|a| a == "ssh").ok_or(SHAPE)? + 1;
         let mut opts = vec!["-o".to_owned(), "ConnectTimeout=10".to_owned()];
+        if container.is_some() {
+            opts.push("-T".to_owned());
+        }
         if str_or(self.conn.get("password"), "").is_empty() {
             // A background op must never hang on a prompt; with a saved password sshpass
             // answers it, so BatchMode stays off there.
@@ -286,7 +337,7 @@ impl RemoteOps<'_> {
         }
         argv.splice(i..i, opts);
         let mut out: Argv = argv.into_iter().map(String::into_bytes).collect();
-        out.push(remote_cmd.to_vec());
+        out.push(command);
         Ok(out)
     }
 
@@ -294,30 +345,31 @@ impl RemoteOps<'_> {
     /// marker, the resolved `pwd`, a format tag and the entries; it runs under `sh` so a
     /// csh/fish login shell does not matter, and unsets `TIME_STYLE` for the `ls` fallback.
     pub fn list_dir_argv(&self, path: &[u8]) -> Result<Argv, String> {
+        let container = container_of(self.conn)?.is_some();
         if self.windows() {
             return self.exec_argv(&windows::list_dir(path));
         }
-        let script = [
-            b"cd -- ".as_slice(),
-            &cd_target(path),
-            b" || exit 1; echo ",
-            LS_MARKER.as_bytes(),
-            b"; pwd; if find . -maxdepth 0 -printf '' >/dev/null 2>&1; then echo F; ",
-            b"find . -mindepth 1 -maxdepth 1 -printf '",
-            FIND_FMT.as_bytes(),
-            b"'; else echo L; env -u TIME_STYLE LC_ALL=C ls -lAn; fi",
-        ]
-        .concat();
-        self.exec_sh(&script)
+        let prefix = if container && (path.is_empty() || path == b".") {
+            b"test -r . && test -x . && pwd >/dev/null || cd / || exit 1; ".to_vec()
+        } else {
+            [b"cd -- ".as_slice(), &cd_target(path), b" || exit 1; "].concat()
+        };
+        let script = [&prefix[..], &posix_listing_body(container)].concat();
+        if container {
+            self.exec_argv(&script)
+        } else {
+            self.exec_sh(&script)
+        }
     }
 
     /// The process listing [`crate::remote::terminal_user::parse_probe`] reads. Only over the
     /// terminal's shared connection: a probe follows every command typed, and without
     /// ControlMaster (turned off, Windows) each would be a fresh login in the server's auth log.
     pub fn user_probe_argv(&self) -> Result<Argv, String> {
+        host_only(self.conn, "Terminal user probing")?;
         let argv = self.exec_sh(crate::remote::terminal_user::PROBE_SCRIPT)?;
         if !argv.iter().any(|a| a.starts_with(b"ControlPath=")) {
-            return Err("No shared connection to probe through.".to_owned());
+            return Err(String::new()); // empty: nothing to tell the user
         }
         Ok(argv)
     }
@@ -325,10 +377,11 @@ impl RemoteOps<'_> {
     /// argv of the experimental Files shell ([`crate::remote::as_user`]): `switch` (e.g.
     /// `sudo su - func`) run with a forced terminal, sudo needs one and asks there.
     pub fn as_user_argv(&self, switch: &[u8]) -> Result<Argv, String> {
+        host_only(self.conn, "Files as another user")?;
         if self.windows() {
             return Err("Files as another user needs a Unix host.".to_owned());
         }
-        let mut argv = self.exec_argv(switch)?;
+        let mut argv = self.exec_argv(&super::as_user::announced(switch))?;
         let i = argv
             .iter()
             .position(|a| a == b"ssh")
@@ -360,6 +413,29 @@ impl RemoteOps<'_> {
         self.exec_argv(&[b"exec sh -c ".as_slice(), &quote_bytes(script)].concat())
     }
 
+    /// A checksum of exactly the remote prefix, followed by one byte only if `head` succeeded.
+    pub fn resume_prefix_argv(&self, path: &[u8], len: u64) -> Result<Argv, String> {
+        host_only(self.conn, "Resume")?;
+        if self.windows() || path.contains(&0) {
+            return Err("This download cannot be resumed.".to_owned());
+        }
+        let script = [
+            b"file=".as_slice(),
+            &quote_bytes(path),
+            b"; [ -f \"$file\" ] && { head -c ",
+            len.to_string().as_bytes(),
+            b" < \"$file\" && printf x; } | cksum",
+        ]
+        .concat();
+        let mut argv = self.exec_argv(&encoded_sh(&script, b"sh"))?;
+        let i = argv
+            .iter()
+            .position(|a| a == b"ssh")
+            .ok_or("Missing ssh command.")?;
+        argv.insert(i + 1, b"-T".to_vec());
+        Ok(argv)
+    }
+
     /// `df -Pk` of `path` (POSIX format); [`parse_df_output`] reads the available 1024-byte
     /// blocks from its single data line.
     pub fn free_space_argv(&self, path: &[u8]) -> Result<Argv, String> {
@@ -387,6 +463,7 @@ impl RemoteOps<'_> {
     /// MemAvailable) and free/total space of `path` (`df -Pk .`), read by
     /// [`crate::remote::files::parse_resource_output`]. Windows has no /proc or df.
     pub fn resources_script(&self, path: &[u8]) -> Result<Vec<u8>, String> {
+        host_only(self.conn, "Resource sampling")?;
         if self.windows() {
             return Err("A Windows host has no /proc.".to_owned());
         }
@@ -431,6 +508,29 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
             return Err("No shared connection to read resources through.".to_owned());
         }
         Ok(argv)
+    }
+
+    /// The Docker/Podman and Proxmox listings over an existing shared connection.
+    pub fn workloads_argv(&self) -> Result<Argv, String> {
+        let argv = self.exec_sh(&self.workloads_script()?)?;
+        if !argv.iter().any(|a| a.starts_with(b"ControlPath=")) {
+            return Err("No shared connection to discover workloads through.".to_owned());
+        }
+        Ok(argv)
+    }
+
+    /// The same listing for an existing POSIX footer shell.
+    pub fn workloads_script(&self) -> Result<Vec<u8>, String> {
+        host_only(self.conn, "Workload discovery")?;
+        if self.windows() {
+            return Err("Workload discovery requires a POSIX host.".to_owned());
+        }
+        Ok([
+            super::containers::DISCOVERY_SCRIPT,
+            super::proxmox::DISCOVERY_SCRIPT,
+            b"printf '\\nTG-WORKLOADS-END\\n'\n",
+        ]
+        .concat())
     }
 
     /// `<size> <mtime seconds>` of a remote file (GNU / BusyBox `stat`), the base an
@@ -498,14 +598,21 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
         self.exec_argv(&words(b"rm -rf --", paths))
     }
 
-    /// One `cp -R -p` of a multi-selection into `target`. Same path guards as
-    /// [`Self::delete_many_argv`], plus a folder cannot go into itself.
+    /// Copy a multi-selection into `target`, checking each item for conflicts before copying it.
     pub fn copy_many_argv<P: AsRef<[u8]>, T: AsRef<[u8]>>(
         &self,
         sources: &[P],
         target: T,
     ) -> Result<Argv, String> {
-        self.transfer_many_argv(b"cp -R -p --", sources, target.as_ref())
+        let target = target.as_ref();
+        self.transfer_many_guards(sources, target)?;
+        let script = [
+            b"item_done() { :; }; ".as_slice(),
+            COPY_WORKER,
+            COPY_MANY_SCRIPT,
+        ]
+        .concat();
+        self.exec_argv(&sh_paths(script, target, false, sources))
     }
 
     /// One `cp -R -p` of `source` onto the full path `target` (Commander Shift+F5). Never
@@ -516,27 +623,9 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
         target: T,
     ) -> Result<Argv, String> {
         let (source, target) = (source.as_ref(), target.as_ref());
-        if placeholder_path(source) || placeholder_path(target) {
-            return Err("Refusing to copy the root or a relative placeholder path.".to_owned());
-        }
-        no_backslash(source)?;
-        no_backslash(target)?;
-        if self.windows() {
-            return Err("Copying within a Windows host is not available yet.".to_owned());
-        }
-        let source_norm = normalized_remote_path(source);
-        let target_norm = normalized_remote_path(target);
-        if target_norm == source_norm
-            || (target_norm.starts_with(source_norm)
-                && target_norm.get(source_norm.len()) == Some(&b'/'))
-        {
-            return Err("A folder cannot go into itself.".to_owned());
-        }
+        self.copy_as_guards(source, target)?;
         let (s, t) = (quote_bytes(source), quote_bytes(target));
-        let base = target_norm
-            .rsplit(|b| *b == b'/')
-            .next()
-            .unwrap_or(target_norm);
+        let base = remote_basename(target);
         let msg = quote_bytes(&[b"'".as_slice(), base, b"' already exists"].concat());
         let script = [
             b"if [ -e ".as_slice(),
@@ -553,6 +642,48 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
         .concat();
         self.exec_sh(&script)
     }
+
+    fn copy_as_guards(&self, source: &[u8], target: &[u8]) -> Result<(), String> {
+        if placeholder_path(source) || placeholder_path(target) {
+            return Err("Refusing to copy the root or a relative placeholder path.".to_owned());
+        }
+        no_backslash(source)?;
+        no_backslash(target)?;
+        if self.windows() {
+            return Err("Copying within a Windows host is not available yet.".to_owned());
+        }
+        let source_norm = normalized_remote_path(source);
+        let target_norm = normalized_remote_path(target);
+        if target_norm == source_norm
+            || (target_norm.starts_with(source_norm)
+                && target_norm.get(source_norm.len()) == Some(&b'/'))
+        {
+            return Err("A folder cannot go into itself.".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The queued variant keeps stdin open for cancellation and reports each processed item.
+    pub fn host_copy_argv(
+        &self,
+        operation: super::transfers::HostOperation,
+        sources: &[Vec<u8>],
+        target: &[u8],
+        retry: bool,
+    ) -> Result<Argv, String> {
+        use super::transfers::HostOperation;
+        host_only(self.conn, "Queued host copies")?;
+        if operation == HostOperation::CopyAs {
+            let [source] = sources else {
+                return Err("Select one item to copy under a new name.".to_owned());
+            };
+            self.copy_as_guards(source, target)?;
+        } else {
+            self.transfer_many_guards(sources, target)?;
+        }
+        self.exec_argv(&host_copy_command(operation, sources, target, retry))
+    }
+
     /// One `mv` of a multi-selection into `target`; the same guards as [`Self::copy_many_argv`].
     /// Merges folders like mc/Total Commander: entry by entry and recursively; a file over a
     /// file is replaced (`mv -f`), a folder over a folder is entered and the emptied source
@@ -566,25 +697,8 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
     ) -> Result<Argv, String> {
         let target = target.as_ref();
         self.transfer_many_guards(sources, target)?;
-        // csh takes no line break inside quotes.
-        let line: Vec<u8> = MOVE_MANY_SCRIPT
-            .iter()
-            .map(|&b| if b == b'\n' { b' ' } else { b })
-            .collect();
-        let script = quote_bytes(&line);
-        let target_q = quote_bytes(target);
-        let mut cmd = [
-            b"exec sh -c ".as_slice(),
-            &script,
-            b" sh ".as_slice(),
-            &target_q,
-        ]
-        .concat();
-        for source in sources {
-            cmd.push(b' ');
-            cmd.extend(quote_bytes(source.as_ref()));
-        }
-        self.exec_argv(&cmd)
+        let script = [b"item_done() { :; }; ".as_slice(), MOVE_MANY_SCRIPT].concat();
+        self.exec_argv(&sh_paths(script, target, false, sources))
     }
 
     fn transfer_many_guards<P: AsRef<[u8]>>(
@@ -621,20 +735,6 @@ printf \"CPU %.2f\\nNET %.0f %.0f\\n\", cpu, rx, tx }'",
             }
         }
         Ok(())
-    }
-
-    fn transfer_many_argv<P: AsRef<[u8]>>(
-        &self,
-        head: &[u8],
-        sources: &[P],
-        target: &[u8],
-    ) -> Result<Argv, String> {
-        self.transfer_many_guards(sources, target)?;
-        let mut cmd = words(head, sources);
-        cmd.push(b' ');
-        cmd.extend(quote_bytes(target));
-        cmd.push(b'/');
-        self.exec_argv(&cmd)
     }
 
     pub fn chmod_argv<P: AsRef<[u8]>>(
@@ -687,11 +787,161 @@ fn normalized_remote_path(p: &[u8]) -> &[u8] {
     }
 }
 
+pub(super) fn remote_basename(path: &[u8]) -> &[u8] {
+    let path = normalized_remote_path(path);
+    path.rsplit(|b| *b == b'/').next().unwrap_or(path)
+}
+
+pub(super) fn host_copy_command(
+    operation: super::transfers::HostOperation,
+    sources: &[Vec<u8>],
+    target: &[u8],
+    retry: bool,
+) -> Vec<u8> {
+    use super::transfers::HostOperation;
+    let mut script = [
+        br#"item_done() { printf "%s\n" "#.as_slice(),
+        super::transfers::HOST_ITEM_LINE,
+        b"; }; work() { ",
+    ]
+    .concat();
+    match operation {
+        HostOperation::CopyAs => {
+            script.extend(COPY_WORKER);
+            script.extend(br#"t=$1; s=$3; if [ -e "$t" ] || [ -L "$t" ]; then printf "'%s' already exists\n" "${t##*/}" >&2; exit 17; fi; copy "$s" "$t"; r=$?; item_done; exit "$r"; "#);
+        }
+        HostOperation::Copy => {
+            script.extend(COPY_WORKER);
+            script.extend(COPY_MANY_SCRIPT);
+        }
+        HostOperation::Move => {
+            script.extend(b"trap 'exit 143' TERM; ");
+            script.extend(MOVE_MANY_SCRIPT);
+        }
+    }
+    script.extend(HOST_COPY_WATCH);
+    sh_paths(script, target, retry, sources)
+}
+
+// The login shell sees no newlines, history characters or raw path bytes. Decode inside POSIX sh,
+// where the trailing dot keeps command substitution from stripping the script's final newlines.
+pub(super) fn encoded_sh(script: &[u8], shell: &[u8]) -> Vec<u8> {
+    let mut line =
+        br#"exec sh -c 's=$(printf %b "$0.") || exit; exec "$@" -c "${s%.}"' '"#.to_vec();
+    for &b in script {
+        if matches!(b, b' '..=b'~') && !matches!(b, b'\'' | b'!' | b'\\') {
+            line.push(b);
+        } else {
+            line.extend([
+                b'\\',
+                b'0',
+                b'0' + (b >> 6),
+                b'0' + ((b >> 3) & 7),
+                b'0' + (b & 7),
+            ]);
+        }
+    }
+    line.extend(b"' ");
+    line.extend(shell);
+    line
+}
+
+fn sh_paths<P: AsRef<[u8]>>(
+    mut script: Vec<u8>,
+    target: &[u8],
+    retry: bool,
+    sources: &[P],
+) -> Vec<u8> {
+    // csh takes no line break inside quotes.
+    for b in &mut script {
+        if *b == b'\n' {
+            *b = b' ';
+        }
+    }
+    let mut cmd = [
+        b"exec sh -c ".as_slice(),
+        &quote_bytes(&script),
+        b" sh ",
+        &quote_bytes(target),
+        if retry { b" 1" } else { b" 0" },
+    ]
+    .concat();
+    for source in sources {
+        cmd.push(b' ');
+        cmd.extend(quote_bytes(source.as_ref()));
+    }
+    cmd
+}
+
+const COPY_MANY_SCRIPT: &[u8] = br#"t=$1; shift 2;
+while [ "$t" != / ] && [ "${t%/}" != "$t" ]; do t=${t%/}; done;
+if [ -L "$t" ]; then printf 'Cannot copy into a link: %s\n' "$t" >&2; exit 1; fi;
+status=0;
+for s do
+  b=$s;
+  while [ "${b%/}" != "$b" ]; do b=${b%/}; done;
+  d=${t%/}/${b##*/};
+  copy "$s" "$d" "${t%/}/" || status=1; item_done;
+done;
+exit "$status"; "#;
+
+// `wait` is interruptible for a background cp. The trap also covers TERM just before wait.
+// shortcut: a separate process can change the destination after the preflight; use a
+// descriptor-relative copy worker if the same directory must be protected from concurrent edits.
+const COPY_WORKER: &[u8] = br#"p=; stopped=0;
+stop_copy() { stopped=1; if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; };
+trap stop_copy TERM;
+clash() { printf 'Cannot replace this destination: %s\n' "$1" >&2; };
+check_pair() {
+  if [ -L "$2" ]; then clash "$2"; return 1; fi;
+  [ -e "$2" ] || return 0;
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    [ -d "$2" ] || { clash "$2"; return 1; };
+  elif [ -d "$2" ]; then
+    clash "$2"; return 1;
+  fi;
+};
+check_tree() (
+  check_pair "$1" "$2" || exit 1;
+  if [ -d "$1" ] && [ ! -L "$1" ] && [ -d "$2" ]; then
+    [ -r "$1" ] && [ -x "$1" ] ||
+      { printf 'Cannot read this folder: %s\n' "$1" >&2; exit 1; };
+    for entry in "${1%/}"/* "${1%/}"/.*; do
+      name=${entry##*/}; case $name in .|..) continue;; esac;
+      [ -e "$entry" ] || [ -L "$entry" ] || continue;
+      if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+        check_tree "$entry" "$2/$name" || exit 1;
+      else
+        check_pair "$entry" "$2/$name" || exit 1;
+      fi;
+    done;
+  fi;
+);
+copy() {
+  [ "$stopped" = 0 ] || exit 143;
+  check_tree "$1" "$2" || return 1;
+  [ "$stopped" = 0 ] || exit 143;
+  cp -R -p -- "$1" "${3-$2}" & p=$! ;
+  if [ "$stopped" = 1 ]; then stop_copy; fi;
+  wait "$p"; r=$?;
+  if [ "$stopped" = 1 ]; then wait "$p" 2>/dev/null; exit 143; fi;
+  p=; [ "$stopped" = 0 ] || exit 143;
+  return "$r";
+};
+"#;
+
+// The initial line distinguishes a live control pipe from a login with StdinNull.
+const HOST_COPY_WATCH: &[u8] = br#"};
+exec 3<&0; work "$@" 3<&- & c=$! ;
+( if IFS= read -r line <&3; then while IFS= read -r line <&3; do :; done; kill "$c" 2>/dev/null; fi; ) & w=$! ;
+exec 3<&-; wait "$c"; r=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; exit "$r"
+"#;
+
 /// Merge-move one entry at a time over real folders. Between `[ -e "$d" ]` and `mv`, someone
 /// may create folder `d`; `mv` then puts the entry inside it, nothing is lost.
 // Sent as one line (see `move_many_argv`): every statement ends itself, and "!" stands only before
 // a blank or "=", which csh leaves alone.
-const MOVE_MANY_SCRIPT: &[u8] = br#"t=$1; shift;
+const MOVE_MANY_SCRIPT: &[u8] = br#"t=$1; retry=$2; shift 2;
 m() (
 s=$1; d=$2;
 if [ ! -e "$d" ] && [ ! -L "$d" ]; then
@@ -733,9 +983,14 @@ for s do
   b=$s;
   while [ "${b%/}" != "$b" ]; do b=${b%/}; done;
   b=${b##*/};
-  m "$s" "$t/$b" || status=1;
+  d=$t/$b;
+  if [ "$retry" = 1 ] && [ ! -e "$s" ] && [ ! -L "$s" ] && { [ -e "$d" ] || [ -L "$d" ]; }; then
+    item_done; continue;
+  fi;
+  m "$s" "$d" || status=1;
+  item_done;
 done;
-exit "$status"
+exit "$status";
 "#;
 
 /// `head` followed by every path, quoted, each after a space.
@@ -833,8 +1088,25 @@ pub fn display_name(name: &[u8]) -> String {
     String::from_utf8_lossy(name).into_owned()
 }
 
-/// Stable per-host key for remembered Files-panel state (bookmarks, last folder).
+/// Stable per-host key for remembered Files-panel state (bookmarks, last folder). A container goes
+/// by its name here: recreated, or restored with the last session, it has another ID.
 pub fn host_key(conn: &Value) -> String {
+    let key = host_login(conn);
+    match container_of(conn) {
+        Ok(Some(c)) => format!("{key}\n{}:{}", c.runtime.executable(), c.name),
+        _ => container_key(conn, key),
+    }
+}
+
+fn container_key(conn: &Value, key: String) -> String {
+    match container_of(conn) {
+        Ok(Some(c)) => format!("{key}\n{}:{}", c.runtime.executable(), c.id()),
+        Ok(None) => key,
+        Err(_) => format!("{key}\ninvalid container"),
+    }
+}
+
+fn host_login(conn: &Value) -> String {
     format!(
         "{}@{}:{}",
         str_or(conn.get("user"), ""),
@@ -843,17 +1115,60 @@ pub fn host_key(conn: &Value) -> String {
     )
 }
 
-/// Which machine `conn` reaches, for choosing a route, typed passwords and checks before a
-/// transfer: [`host_key`] with the jump hosts, since one private address behind two of them is
-/// two machines. Never stored: the remembered folders and bookmarks stay under [`host_key`].
+/// Which filesystem `conn` reaches, including its route and container identity.
 pub fn machine_key(conn: &Value) -> String {
+    container_key(conn, login_key(conn))
+}
+
+/// Which SSH login `conn` needs, independent of the container executed after login.
+pub fn login_key(conn: &Value) -> String {
     let hops =
         normalize_proxy_jump_hops(conn).map_or_else(|_| proxy_jump(conn), |hops| hops.join(","));
-    if hops.is_empty() {
-        host_key(conn)
-    } else {
-        format!("{} via {hops}", host_key(conn))
+    let mut key = host_login(conn);
+    if !hops.is_empty() {
+        key = format!("{key} via {hops}");
     }
+    for option in route_options(conn) {
+        key = format!("{key} {option}");
+    }
+    key
+}
+
+/// The extra ssh options that send the login to another server or user than the entry names.
+pub(crate) fn route_options(conn: &Value) -> Vec<String> {
+    let args = extra_args_list(conn);
+    let mut args = args.iter();
+    let mut out = Vec::new();
+    while let Some(arg) = args.next() {
+        let Some(flag) = ["-o", "-p", "-l", "-J", "-F"]
+            .into_iter()
+            .find(|f| arg.starts_with(f))
+        else {
+            continue;
+        };
+        let glued = &arg[flag.len()..];
+        let value = if glued.is_empty() {
+            args.next().map_or("", String::as_str)
+        } else {
+            glued
+        }
+        .trim();
+        if flag != "-o" {
+            out.push(format!("{flag} {value}"));
+            continue;
+        }
+        let (name, value) = value
+            .split_once(|c: char| c == '=' || c.is_whitespace())
+            .unwrap_or((value, ""));
+        let name = name.to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "hostname" | "port" | "user" | "proxycommand" | "proxyjump"
+        ) {
+            out.push(format!("{name}={}", value.trim_start_matches(['=', ' '])));
+        }
+    }
+    out
 }
 
 /// Whether an ssh run failed because the server wanted a password (or key) it did not get:
@@ -930,7 +1245,7 @@ fn cache_path(conn: &Value, remote_path: &[u8], root: PathBuf) -> PathBuf {
     .concat();
     // Behind other jump hosts it is another machine; without hops the path stays as it was.
     let machine = machine_key(conn);
-    if machine != host_key(conn) {
+    if conn.get(CONTAINER_KEY).is_some() || machine != host_key(conn) {
         key.push(0);
         key.extend_from_slice(machine.as_bytes());
     }
@@ -1160,12 +1475,20 @@ static LS_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 pub fn parse_ls_output(text: &[u8]) -> Result<(Vec<u8>, Vec<RemoteEntry>), String> {
     let unexpected =
         |cwd: &[u8]| format!("Unexpected response (no absolute path): {}", repr80(cwd));
-    let joined;
-    let mut text = text;
-    if find_sub(text, LS_MARKER.as_bytes()).is_some() {
-        let key = [LS_MARKER.as_bytes(), b"\n"].concat();
-        let after = find_sub(text, &key).map_or(text, |i| &text[i + key.len()..]);
-        let (cwd, rest) = partition_nl(after);
+    let container = find_sub(text, CONTAINER_LS_MARKER);
+    let (cwd, text) = if container.is_some() || find_sub(text, LS_MARKER.as_bytes()).is_some() {
+        let (cwd, rest) = if let Some(i) = container {
+            let after = &text[i + CONTAINER_LS_MARKER.len()..];
+            let split = after
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or_else(|| unexpected(after))?;
+            (&after[..split], &after[split + 1..])
+        } else {
+            let key = [LS_MARKER.as_bytes(), b"\n"].concat();
+            let after = find_sub(text, &key).map_or(text, |i| &text[i + key.len()..]);
+            partition_nl(after)
+        };
         let (tag, body) = partition_nl(rest);
         if !cwd.starts_with(b"/") {
             return Err(unexpected(cwd));
@@ -1173,15 +1496,27 @@ pub fn parse_ls_output(text: &[u8]) -> Result<(Vec<u8>, Vec<RemoteEntry>), Strin
         if tag == b"F" {
             return Ok((cwd.to_vec(), parse_find_records(body)));
         }
-        joined = [cwd, b"\n", body].concat(); // "L": ls -lAn, parsed below
-        text = &joined;
-    }
-    let mut lines = splitlines(text).into_iter().peekable();
-    while lines.next_if(|l| strip_space_bytes(l).is_empty()).is_some() {}
-    let Some(first) = lines.next() else {
-        return Err("Empty response from the remote host.".to_owned());
+        (
+            Some(if container.is_some() {
+                cwd
+            } else {
+                strip_space_bytes(cwd)
+            }),
+            body,
+        )
+    } else {
+        (None, text)
     };
-    let cwd = strip_space_bytes(first);
+    let mut lines = splitlines(text).into_iter().peekable();
+    let cwd = if let Some(cwd) = cwd {
+        cwd
+    } else {
+        while lines.next_if(|l| strip_space_bytes(l).is_empty()).is_some() {}
+        let Some(first) = lines.next() else {
+            return Err("Empty response from the remote host.".to_owned());
+        };
+        strip_space_bytes(first)
+    };
     if !cwd.starts_with(b"/") {
         return Err(unexpected(cwd));
     }
@@ -1315,6 +1650,27 @@ mod cache_path_tests {
         }
         let p = edit_cache_path(&conn, b"/srv/a.txt", Some(&root));
         assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("a.txt"));
+    }
+
+    #[test]
+    fn edit_cache_distinguishes_host_and_containers() {
+        use crate::remote::containers::{Container, with_container};
+
+        let host = Value::from_json(&serde_json::json!({"host": "h", "user": "u"}));
+        let root = PathBuf::from("/tmp/tg-cache-root");
+        let a = with_container(
+            &host,
+            &Container::from_parts("docker", "0123456789ab").unwrap(),
+        );
+        let b = with_container(
+            &host,
+            &Container::from_parts("docker", "0123456789ac").unwrap(),
+        );
+        let paths: std::collections::HashSet<_> = [&host, &a, &b]
+            .into_iter()
+            .map(|conn| edit_cache_path(conn, b"/etc/app.conf", Some(&root)))
+            .collect();
+        assert_eq!(paths.len(), 3);
     }
 
     #[test]

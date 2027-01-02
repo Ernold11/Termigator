@@ -7,12 +7,13 @@ use std::time::SystemTime;
 use serde_json::Value as J;
 
 use crate::config::model::value_str;
+use crate::platform::os_str_from_bytes;
 use crate::remote::listing::{
-    RemoteEntry, display_name, parse_ls_output, remote_join, remote_parent,
+    RemoteEntry, display_name, machine_key, parse_ls_output, remote_join, remote_parent,
 };
 use crate::remote::panel::Fingerprint;
 
-use super::{FilesCtx, FilesEffect, FilesService, RunPurpose, SideStat, TransferJob, err_text};
+use super::{FilesCtx, FilesEffect, FilesService, RunPurpose, SideStat, TransferJob};
 
 /// The yes / no / cancel question about names that already exist.
 pub fn clash_question(names: &[String], place: &str) -> String {
@@ -108,8 +109,8 @@ impl FilesService {
         let names: Vec<String> = self
             .entries_of(rows)
             .iter()
+            .filter(|e| present(&Path::new(target).join(os_str_from_bytes(&e.name))))
             .map(|e| display_name(&e.name))
-            .filter(|n| present(Path::new(target).join(n).as_path()))
             .collect();
         if names.is_empty() {
             String::new()
@@ -140,7 +141,7 @@ impl FilesService {
                 )));
                 continue;
             }
-            if skip_clashes && present(target_dir.join(&name).as_path()) {
+            if skip_clashes && present(&target_dir.join(os_str_from_bytes(&e.name))) {
                 continue;
             }
             let remote = remote_join(self.panel.cwd(), &e.name);
@@ -254,7 +255,7 @@ impl FilesService {
         let listed = if rc == 0 {
             parse_ls_output(out)
         } else {
-            Err(err_text(err, rc))
+            Err(self.operation_error(err, rc))
         };
         let entries = match listed {
             Ok((_, entries)) => entries,
@@ -421,7 +422,11 @@ impl FilesService {
                 .unwrap_or_default()
                 .to_owned()
         };
-        if let Some(operation) = job.get("onComputer").and_then(J::as_str) {
+        if let Some(operation) = job
+            .get("onComputer")
+            .and_then(J::as_str)
+            .or_else(|| job.get("onHost").and_then(J::as_str))
+        {
             if text("state") != "failed" {
                 return Vec::new();
             }
@@ -467,6 +472,11 @@ impl FilesService {
             .strip_prefix("upload:")
             .and_then(|t| t.parse::<u64>().ok())
             .and_then(|t| self.upload_tickets.remove(&t));
+        if let Some(local) = purpose.strip_prefix("save:")
+            && let Some(s) = self.edits.get_mut(Path::new(local))
+        {
+            s.upload_ended(state == "done");
+        }
         if state == "failed"
             && let Some(local) = purpose.strip_prefix("save:")
         {
@@ -487,6 +497,13 @@ impl FilesService {
             && let Some((conn, remote)) = self.save_targets.remove(&local)
         {
             fx.extend(self.side_stat(ctx, &conn, &remote, SideStat::Base(local)));
+            // The list in view has the old size and time.
+            if self.panel.conn().map(machine_key) == Some(machine_key(&conn))
+                && self.panel.cwd() == remote_parent(&remote)
+            {
+                let shown = self.panel.ticket();
+                fx.extend(self.note_upload_done(ctx, &shown));
+            }
         }
         if state == "failed" {
             let what = if upload { "Upload" } else { "Download" };
@@ -531,6 +548,9 @@ impl FilesService {
             self.edit_pending.remove(purpose);
         } else if let Some(local) = purpose.strip_prefix("save:").map(PathBuf::from) {
             self.save_targets.remove(&local);
+            if let Some(s) = self.edits.get_mut(&local) {
+                s.upload_ended(false);
+            }
             self.edit_upload_failed(&local, now);
         } else if let Some(tag) = purpose.strip_prefix("upload:").and_then(|t| t.parse().ok()) {
             self.upload_tickets.remove(&tag);

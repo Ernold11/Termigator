@@ -113,6 +113,94 @@ fn folder_tracking_end_to_end_in_a_real_shell() {
     }
 }
 
+/// The bootstrap asks the host for its system; the greeting is not needed for the icon.
+#[test]
+fn bootstrap_reports_the_system() {
+    let _g = live::serial();
+    let home = live::scratch("os");
+    let os_release = home.join("os-release");
+    let script = include_str!("../src/text/osc7_bootstrap.sh");
+    assert_eq!(script.matches("/etc/os-release").count(), 1);
+    assert_eq!(script.matches("[ -d /etc/pve ]").count(), 1);
+    let script = script
+        .replace("/etc/os-release", os_release.to_str().expect("utf-8"))
+        .replace("/etc/pve", home.join("pve").to_str().expect("utf-8"))
+        .replace("/etc/rpi-issue", home.join("rpi").to_str().expect("utf-8"));
+    std::fs::write(
+        &os_release,
+        "NAME=\"Tuxedo OS\"\nID=tuxedo\nID_LIKE=\"ubuntu debian\"\n",
+    )
+    .expect("os-release");
+    for want in ["ubuntu", "proxmox"] {
+        let mut env = shell_env(&home);
+        env.push(("ERN_NO_MOTD".into(), "1".into()));
+        env.push(("SHELL".into(), "/bin/sh".into()));
+        let mut tab = Term::start(
+            ShellCommand::Argv(vec!["sh".into(), "-c".into(), script.clone()]),
+            env,
+            &[],
+            Some("dumb"),
+        );
+        let mut sink = SessionSink::new();
+        let mut seen = Vec::new();
+        wait_until(SECS, || {
+            for c in tab.new_chunks() {
+                seen.extend(sink.feed(&c));
+            }
+            seen.iter().any(|e| matches!(e, SinkEvent::Distro(_)))
+        });
+        assert!(
+            seen.contains(&SinkEvent::Distro(want)),
+            "{want}: {seen:?}; output:\n{}",
+            tab.text()
+        );
+        tab.close();
+        std::fs::create_dir_all(home.join("pve")).expect("pve dir");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// sh, dash and ash: `cd` is reported, and nothing of the report is in the prompt, where the shell
+/// would count it as text and wrap the command line too early.
+#[test]
+fn bootstrap_keeps_the_report_out_of_the_prompt_of_sh() {
+    let _g = live::serial();
+    let home = live::scratch("sh-prompt");
+    let target = home.join("my dir");
+    std::fs::create_dir(&target).expect("dir");
+    let mut env = shell_env(&home);
+    env.push(("ERN_NO_MOTD".into(), "1".into()));
+    env.push(("SHELL".into(), "/bin/sh".into()));
+    let script = include_str!("../src/text/osc7_bootstrap.sh");
+    let mut tab = Term::start(
+        ShellCommand::Argv(vec!["sh".into(), "-c".into(), script.into()]),
+        env,
+        &[],
+        Some("dumb"),
+    );
+    let mut sink = SessionSink::new();
+    let mut seen = Vec::new();
+    std::thread::sleep(Duration::from_millis(500));
+    tab.send(&format!("cd '{}'\n", target.display()));
+    let want = SinkEvent::Cwd(target.to_string_lossy().into_owned());
+    let found = wait_until(SECS, || {
+        for c in tab.new_chunks() {
+            seen.extend(sink.feed(&c));
+        }
+        seen.contains(&want)
+    });
+    assert!(found, "reported {seen:?}; output:\n{}", tab.text());
+    tab.send(
+        "eval \"p=\\\"$PS1\\\"\"; case \"$p\" in *file:*) echo PROMPT-'DIRTY';; *) echo PROMPT-'CLEAN';; esac\n",
+    );
+    wait_until(SECS, || {
+        tab.text().contains("PROMPT-DIRTY") || tab.text().contains("PROMPT-CLEAN")
+    });
+    assert!(tab.text().contains("PROMPT-CLEAN"), "{}", tab.text());
+    tab.close();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn recording_a_real_terminal() {
     let _g = live::serial();

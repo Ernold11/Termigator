@@ -7,6 +7,30 @@ use crate::config::save::merge_defaults;
 
 const SEALED: &str = "enc:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
+#[test]
+fn ssh_routing_warnings_allow_empty_and_normal_inputs() {
+    assert_eq!(jump_problem("  "), "");
+    assert_eq!(jump_problem("bastion, user@[::1]:2222"), "");
+    assert_eq!(
+        forwards_problem("\r\n 8080:127.0.0.1:80\r9090:host:90\n"),
+        ""
+    );
+    for text in ["", " OFF ", "1", "65535", "[::1]:1080"] {
+        assert_eq!(socks_problem(text), "", "{text}");
+    }
+}
+
+#[test]
+fn ssh_routing_warnings_report_bad_input() {
+    assert!(jump_problem("good, bad host").contains("must not contain spaces"));
+    assert!(jump_problem("-bad").contains("must not start with '-'"));
+    assert!(forwards_problem("8080:localhost:80\r\n\n -bad").contains("'-bad'"));
+    for text in ["0", "65536", "999999999999999999999999"] {
+        assert_eq!(socks_problem(text), "Port must be 1–65535.");
+    }
+    assert!(socks_problem("-bad").contains("must not start with '-'"));
+}
+
 fn cfg(yaml: &str) -> Value {
     merge_defaults(&doc::load(yaml).expect("test yaml"))
 }

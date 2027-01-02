@@ -5,7 +5,9 @@
 //! width, style), the cursor, the mode flags, key encoding and the drained events. Assertions carry
 //! the case name, so a failure says which rule broke.
 
-use termigator_term::engine::{Engine, EngineEvent, Key, KeyInput, Rgb, Snapshot, Underline};
+use termigator_term::engine::{
+    CursorShape, Damage, Engine, EngineEvent, Key, KeyInput, Rgb, Snapshot, Underline,
+};
 
 /// One screen case: feed `input` into a `cols` x `rows` engine, then check every row (the rest must
 /// be empty) and the cursor.
@@ -330,6 +332,34 @@ fn sgr_and_cell_shape_conformance() {
         cells[1].text.is_empty(),
         "combining mark: the mark took a second cell"
     );
+}
+
+#[test]
+fn underlines_and_bar_cursor_survive_renderer_acknowledgement() {
+    let mut engine = Engine::new(20, 5, None, (8, 16)).expect("engine");
+    engine.feed(b"\x1b[4mA\x1b[24mB\x1b[5 q");
+    let drawn = engine.snapshot().expect("frame");
+    assert_ne!(drawn.damage, Damage::Clean);
+    assert_eq!(
+        drawn.row_data[0].cells[0].style.underline,
+        Underline::Single
+    );
+    assert_eq!(drawn.row_data[0].cells[1].style.underline, Underline::None);
+    assert_eq!(drawn.cursor.shape, CursorShape::Bar);
+    assert!(drawn.cursor.blinking);
+
+    engine.clean().expect("acknowledge drawn frame");
+    let unchanged = engine.snapshot().expect("unchanged frame");
+    assert_eq!(unchanged.damage, Damage::Clean);
+    assert_eq!(unchanged.row_data, drawn.row_data);
+    assert_eq!(unchanged.cursor, drawn.cursor);
+
+    engine.feed(b"\x1b[6 qC");
+    let changed = engine.snapshot().expect("updated frame");
+    assert_ne!(changed.damage, Damage::Clean);
+    assert_eq!(row_text(&changed, 0), "ABC");
+    assert_eq!(changed.cursor.shape, CursorShape::Bar);
+    assert!(!changed.cursor.blinking);
 }
 
 #[test]

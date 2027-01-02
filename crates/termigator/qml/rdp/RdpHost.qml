@@ -33,6 +33,8 @@ Item {
         });
         plans[tab.tabId] = plan.rdp;
         tab.live = Qt.binding(() => session.state === RdpSession.Connecting || session.state === RdpSession.Connected);
+        tab.connecting = Qt.binding(() => session.state === RdpSession.Connecting);
+        tab.connectionFailed = Qt.binding(() => session.state === RdpSession.Disconnected && session.message !== "");
         tab.iconName = Qt.binding(() => session.state === RdpSession.Disconnected ? "network-disconnect" : "");
         tab.toolTip = Qt.binding(() => {
             switch (session.state) {
