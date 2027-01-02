@@ -5,6 +5,166 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-02
+
+### Added
+
+- **A look of its own.** Settings > Appearance > Interface style: Termigator, with twelve themes (Termigator, the default, Neutral, Breeze, Black, Navy, Windows 11,
+  Catppuccin, Rosé Pine, Tokyo Night, Kanagawa, Gruvbox, Vesper), most of them dark and light; they and the accent
+  color change at once. The terminal stays dark and takes the theme's colors unless a color scheme is chosen. New
+  installations start with it; an existing one keeps its look and is offered the new one once.
+- Tool bar: the **New** arrow lists the local shells, **Split** has an arrow for right or down, and a **Connect** button
+  stands beside Quick connect.
+- The **Side panel** toolbar button shows or hides Hosts / Files, including in Commander.
+- The line over the active pane of a split window can be turned off: Settings > Appearance.
+- Termigator style: a connection's tab shows its state after the title: a green square when connected, a hollow amber
+  one while it logs in, a red plug when the connection failed and a gray one when the session ended.
+- Tool bar: Commander, Split, Tunnels and MultiExec are icons with tooltips, and their names are in the ☰ menu.
+  MultiExec shows its name while it is on.
+- **Connect side by side** in the menu of two to four selected hosts opens them in equal panes of the split window.
+- Settings > Labels: **Ask before closing**, on for Production. Closing or reconnecting a running session with such a
+  label always asks and names the host, even with the general questions off.
+- Use Alt+Shift and an arrow key to focus the pane in that direction (#23).
+- The host list shows a green status mark in a dedicated column while a session is open. An SSH
+  session reported as lost, or one that never connected, shows red until its tab is closed or the host has a live session again.
+- Hosts groups Docker and Podman containers and Proxmox VE guests under their SSH host, with status,
+  a running count and a menu to open a shell or console or copy the name or ID. Expanded hosts refresh
+  while Hosts is visible and the window is active, without opening a new SSH connection.
+- Docker and Podman terminal tabs use the regular Files sidebar to browse and manage container files.
+  Copy files and folders in either direction with the transfer queue.
+  Bookmarks and the last folder are remembered per container name.
+  **Edit** opens a file of the container in your editor and sends each save back.
+- **Show Logs** in a container's menu follows its log in a window of its own, with search, saving to a file
+  and **Open as Tab**. It also works for a container that has stopped or failed.
+- **Open Shell** starts `bash` in a container that has it, otherwise `sh`.
+- **Search hosts** and the Connect to… window (Ctrl+Shift+P) find the containers and Proxmox VE guests of connected hosts by name.
+- Container and Proxmox VE tabs come back with the last session. A container is found by its name, so one
+  recreated in the meantime opens too; a stopped one shows the engine's message.
+- **Refresh containers** in a host's menu says why there is no list, for example on Windows with the resource footer off.
+- The empty main pane offers recent hosts, a new local shell and Add host in the Termigator style.
+- Pin a saved host to the top of the list from its context menu. Its original row stays in its folder.
+- Settings > Connections can opt in to periodic TCP availability checks in the Hosts panel, with a
+  separate ring from the open-session mark. The checks are off by default and skip routed entries.
+
+### Changed
+
+- Short animations: the Hosts / Files panel slides in and out, folders and container lists fold, menus and
+  highlights fade. **Settings → Appearance → Animations** turns them off, and they are off when KDE or Windows has
+  animations turned off.
+- The host list is faster and takes less memory with hundreds of hosts, most of all in the Termigator style.
+- Hosts has shorter right-click menus. Files and Commander stay on the SSH menu; one-shot transfers,
+  clipboard actions and list organization move into submenus.
+- Commander is no longer experimental: it is always available, without a switch in Settings.
+- Commander queues copies and moves within one SSH host, so you can keep browsing, see item progress and cancel the job.
+- The SSH, RDP, VNC, Telnet and Serial editors each use one page. Collapsible groups summarize what you’ve
+  configured in SSH, RDP, VNC and Serial. Invalid jump hosts, forwards and missing SSH gateways are flagged
+  before you connect.
+- The resource footer now shows the active pane in the status bar. To restore a footer under each terminal or file list,
+  choose **In every pane** under **Settings > Appearance > Footer shown**.
+- Settings opens at the height of Appearance; longer pages scroll without resizing the window.
+- The **Tunnels** toolbar button lists saved tunnels to start or stop; **Tools > Tunnels** still opens the manager.
+- The MultiExec warning fits on one line and has a **Stop** button in main and detached windows.
+- Files and Commander use matching rows, path bars and aligned Name, Size and Modified columns in
+  the Termigator style. The Files tool bar there is one row of icons that stay in place (actions on a file are greyed
+  out without one), with the rest and the view switches in the ⋮ menu.
+- Termigator style, tool bar: a count of running tunnels, MultiExec greyed out while there is no remote session and
+  marked in warning colors with the number of sessions while on; names stay longer in a narrow window.
+- A theme with its own accent color also offers "Follow the desktop" again (`window.accent_color: desktop`).
+- Termigator style, terminal tabs: the tab takes its label's colour (the accent without one) and the dot is gone;
+  a labelled tab has a bar before its title, follows a label changed while it is open, and the label's name is in the tooltip. **Connect** is
+  filled with the accent, and the text in the label pills is sharp again.
+- Tool bar: Files moved to the menu.
+- **Test connection** opens the same window from the host list, a tab and the editors.
+
+### Fixed
+
+- Files: two quick saves of a file open in an editor are sent one after the other. Sent together, the older one could end last and
+  leave its text on the server.
+- Files: a password typed for one host is no longer used on Retry for another entry with the same host, user and port whose extra SSH
+  arguments (`HostName`, `ProxyCommand`, `-J`…) lead to a different server.
+- Files: downloading a container's file whose name is not valid UTF-8 asks before it replaces a local file of that name, and Skip
+  leaves the local file alone.
+- New folder, Rename and the other windows with one field keep OK off until something is typed. Quick SSH says what is
+  missing and stays open.
+- Linux: an RDP login without a domain no longer sends the user name to MIT's Kerberos servers. FreeRDP 3 did that where
+  `/etc/krb5.conf` is MIT's sample file, as on Arch and CachyOS. The password was never sent.
+- Servers whose login shell is `sh` or `ash` (Alpine, routers with BusyBox): long commands no longer wrap 30 to 40 characters too early.
+- Windows: the status bar shows a local folder as `C:\Users`, like the path field, not `/C:/Users`.
+- The side buttons of a mouse no longer reach programs in the terminal (`mc`, `vim`) as a button that does not exist.
+- Split panes keep their proportions when the side panel hides or the window changes size. The last pane took all of the room.
+- The tooltip of the Tunnels and ☰ buttons no longer covers the first entries of the menu they opened.
+- Windows: a saved SSH password works for accounts with a long name too (from about 11 letters it could fail).
+- Closing Termigator during a copy between two hosts no longer leaves a temporary copy of the files on this computer.
+- Files next to a local shell stays in the folder you opened. On Windows it kept jumping back to the shell's folder.
+- The system icon of a host is reliable: Termigator reads the system's name from the server itself (`/etc/os-release`) when an
+  SSH tab opens. The output of a command, such as `docker ps` listing an `ubuntu` image, no longer changes it.
+- **Move to folder** takes the name at once, with no click into its field first.
+- Commander: after a side's place is chosen with its button, the keyboard is in that side's list.
+- Windows: a system tool that hangs (`icacls`, `whoami`, `taskkill`) is stopped after 5 seconds and no longer holds up the app.
+- Windows: warnings in Files, such as the one asking for a password, are readable: a tinted background instead of full orange or red.
+- Files shows the new size and date of a file as soon as a save from **Edit** has been uploaded.
+- Windows: a transfer could show no progress until it ended, with Git's scp first in PATH and the console host of
+  some Windows versions.
+- Transfer progress is no longer one update (a second) behind.
+- The transfer list in a sidebar of the usual width shows the file names again; the speed takes the place of the state
+  while a job runs.
+- Windows: Files no longer says "No shared connection to probe through." in the status bar.
+- A tab opened from the connection picker (Ctrl+Shift+T on Windows, Ctrl+Shift+P) has the keyboard at once; it went back to
+  the tab before it. ([#22](https://github.com/Ernold11/Termigator/issues/22))
+- A session ending in a hidden tab while you use another program no longer takes the keyboard from the tab in front.
+- Import keeps hosts with the same address behind different jump hosts, SSH gateways, RD Gateways or `ProxyCommand`s; it
+  took all but the first for duplicates.
+- Splitting a pane or detaching a tab no longer squeezes a running terminal to a few cells on the way, which left broken
+  text on the screen on Windows.
+- Commander shows selections as accent text with bold names, keeps the cursor distinct, and counts even one selection.
+- `Alt+letter` typed in a terminal reaches the shell (readline's `Alt+B`, `Alt+F`, `Alt+D`) instead of pressing a
+  button of the window, which KDE's style gives such a key. Your own `Alt` shortcuts, `Alt+1`…`Alt+9` and, while the
+  menu bar shows, the letters of its menus stay with the window.
+- The app could crash on choosing an entry of a menu, most easily Label > (a label) of a folder or host: entries of
+  an open menu could be deleted by memory clean-up.
+- **Add to Hosts > Update** no longer picks another server's entry just because the name matches.
+- Imports keep RDP, VNC, Telnet and SSH entries of the same host and user apart, and every serial device.
+- Retrying a transfer, and Files itself, use the password you typed instead of the one of the host's shared credential.
+- Closing a tab asks about files opened with Edit here only while one was never saved or its last save is not on the
+  server.
+- Recent keeps different protocols and jump hosts separate even when the host, user and port match.
+- **Resume** first checks that the partial download matches the file on the server; before, it could join parts of two
+  different files. If they differ, nothing is touched and **Retry** is offered. After a lost connection Resume stays.
+- Uploading a folder into one that exists on the server no longer writes through links inside that folder, to wherever they
+  point. Nothing is uploaded then, and the message names the link. Also for moves and copies between two hosts.
+- **Restore settings** refuses a backup without `session.yaml` when the current `session.yaml` cannot be read. The next
+  change in the program could write over the restored settings.
+- Commander: a copy within one host looks through the whole folder first and refuses to write through a link anywhere in the
+  destination, or to replace a file with a folder.
+- Container folder transfers report a file and a folder of the same name before anything in the destination changes.
+- Container transfers no longer send the server's login shell commands of several lines, which csh and tcsh refuse, and
+  end with `ssh` even when a program it started stays behind. Quitting cancels all running transfers at once and waits a second at most.
+- A transfer that prints very long output without line breaks no longer takes more and more memory.
+- Copying between two hosts is refused with a clear message while either side uses Files as another user.
+- Files as another user waits until the login is over before it types anything. With a login banner or a server slow to
+  ask for the password, its own first line was taken for the password and the attempt failed.
+- Files as another user no longer reports an upload, delete, rename or permission change as done when the server's
+  temporary folder is full.
+- Synchronize compares again before it starts. If a selected file changed since **Compare**, it shows the new plan first.
+- Commander refuses a file name that is not valid UTF-8 instead of acting on a name that only looks like it.
+- Tabs of the last session no longer reopen through another saved entry with the same name and address but a different
+  protocol or jump host.
+- Windows: closing a tab in the middle of a flood of output could leave its reader waiting forever.
+- A list of Proxmox VE guests that arrives incomplete keeps the fresh rows and no longer shows older ones in their place.
+- A saved password is no longer sent to a server that asks for a new password.
+- If saving new passwords fails halfway, no session file stays behind with passwords that cannot be opened. A password that
+  could not be encrypted is reported.
+- Restoring a backup locks the saved passwords, so the previous master password is not used for the restored settings. A
+  restore that fails halfway puts the previous files back.
+- Export as ssh_config writes commands and options of several words without quotes, which OpenSSH read as part of them.
+- Import of an ssh_config file you pick also leaves out `SmartcardDevice` and `XAuthLocation`. PuTTY and Remmina files you
+  pick no longer turn on agent or X11 forwarding; the result names what was left out.
+- Duplicating a host twice gives "(copy)" and "(copy 2)". Two cut folders with the same name are no longer merged when
+  pasted together, and a folder cannot be named "(top level)".
+- A FreeRDP client that hangs on its version check no longer blocks the window.
+- Windows: temporary output files are removed when a program does not start.
+- Windows: an SSH key that others can read works again after the system was too busy to protect Termigator's private copy of it.
+
 ## [0.12.2] - 2026-12-28
 
 ### Added
