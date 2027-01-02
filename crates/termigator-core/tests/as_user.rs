@@ -110,7 +110,8 @@ fn a_late_question_is_still_asked() {
 fn an_end_before_or_after_the_login_shows_the_servers_words() {
     let h = home("ended");
     let refused = login("echo 'Permission denied.' >&2; exit 255".into(), &h);
-    let gone = shell("echo 'sudo: a terminal is required' >&2; exit 1", &h);
+    // `-tt` sends both streams of the command down one pipe, in order; two pipes here would race.
+    let gone = shell("echo 'sudo: a terminal is required'; exit 1", &h);
     for (sh, words) in [
         (refused, "Permission denied."),
         (gone, "sudo: a terminal is required"),

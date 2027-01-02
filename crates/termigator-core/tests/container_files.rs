@@ -256,6 +256,8 @@ fn cancel_after_data(handle: TransferHandle) {
 }
 
 #[test]
+// Containers run Linux; here this machine's tools stand in, and macOS has BSD's.
+#[cfg(not(target_os = "macos"))]
 fn listing_and_mutations_stay_in_the_container() {
     let s = Stub::new();
     let ops = s.opts();
