@@ -200,6 +200,12 @@ exec /bin/sh -c "$3"
     }
 }
 
+/// `name` without its last byte on macOS: APFS refuses names that are not UTF-8.
+fn odd_name(name: &[u8]) -> &std::ffi::OsStr {
+    let end = name.len() - usize::from(cfg!(target_os = "macos"));
+    std::ffi::OsStr::from_bytes(&name[..end])
+}
+
 fn bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }
@@ -254,7 +260,7 @@ fn listing_and_mutations_stay_in_the_container() {
     let s = Stub::new();
     let ops = s.opts();
     let folder = s.folder();
-    let source = folder.join(std::ffi::OsStr::from_bytes(b"-a b'c\n\xff"));
+    let source = folder.join(odd_name(b"-a b'c\n\xff"));
     fs::write(&source, b"sample").unwrap();
     let out = s.run(ops.list_dir_argv(b"."));
     let (cwd, entries) = parse_ls_output(&out.stdout).unwrap();
@@ -469,7 +475,7 @@ fn file_upload_and_download_replace_without_touching_the_wrong_target() {
     let s = Stub::new();
     let folder = s.folder();
     let src = s.root.path().join("src");
-    let dest = folder.join(std::ffi::OsStr::from_bytes(b"-a b'c\n\xff"));
+    let dest = folder.join(odd_name(b"-a b'c\n\xff"));
     fs::write(&src, b"binary\xff\0data").unwrap();
     fs::set_permissions(&src, Permissions::from_mode(0o755)).unwrap();
     done(s.transfer(true, &src, &dest, ""));
@@ -686,9 +692,7 @@ fn folder_upload_script_survives_login_shells() {
             ),
         );
         let local = s.root.path().join("local");
-        let remote = s
-            .folder()
-            .join(std::ffi::OsStr::from_bytes(b"target !a'\\\n\xff"));
+        let remote = s.folder().join(odd_name(b"target !a'\\\n\xff"));
         fs::create_dir(&local).unwrap();
         fs::create_dir(&remote).unwrap();
         fs::write(local.join("file"), b"new").unwrap();
