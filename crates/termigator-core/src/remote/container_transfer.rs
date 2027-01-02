@@ -490,6 +490,8 @@ struct UploadInput<'a> {
 }
 
 impl Write for UploadInput<'_> {
+    // Windows never has to wait for the pipe, so there the loop ends in its first turn.
+    #[cfg_attr(windows, allow(clippy::never_loop))]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         loop {
             check_cancel(self.cancelled)?;
