@@ -5,8 +5,9 @@ description: Tabs, split panes, copy and paste, session logs and what happens wh
 
 # Terminal
 
-The built-in terminal uses Ghostty's terminal engine. On Linux it starts with the font and colour scheme of your default
-Konsole profile. You can choose others, and make the background see-through, under **Settings → Configure
+The built-in terminal uses Ghostty's terminal engine. On Linux it starts with the font of your default Konsole profile.
+In the Termigator style the colours come from the [theme](settings.md#themes); in other styles they come from that
+profile. You can choose a font and a colour scheme, and make the background see-through, under **Settings → Configure
 Termigator… → Appearance**.
 
 ## Tabs and panes
@@ -20,11 +21,20 @@ Termigator… → Appearance**.
 | <kbd>Ctrl+Shift+E</kbd> | Split to the right |
 | <kbd>Ctrl+Shift+D</kbd> | Split downwards |
 | <kbd>Ctrl+Shift</kbd> + arrow key | Move the tab to the next pane, or split at the edge |
+| <kbd>Alt+Shift</kbd> + arrow key | Focus the next pane in that direction, without wrapping |
 | <kbd>Ctrl+Shift+X</kbd> | Close the pane and its tabs |
 | <kbd>Ctrl+Shift+L</kbd> | Detach the tab into its own window |
 | <kbd>Ctrl+Alt+S</kbd> | Rename the tab |
 
-You can also drag tabs between panes. Sessions keep running when a tab moves, splits off or detaches.
+You can also drag tabs between panes. Sessions keep running when a tab moves, splits off or detaches. A line marks the
+active pane of a split window.
+
+In the Termigator style, the tab of a connection also shows its state after the title: a green square when connected, a
+hollow amber one while it logs in, a red plug when the connection failed and a grey one when the session ended.
+
+The toolbar has **Connect** next to the **Quick connect** field, arrows on **New** for a local shell or a new
+connection and on **Split** for right or down, and icons for the Commander, tunnels and MultiExec. Point at an icon to
+see its name.
 
 ## Copy, paste and search
 
@@ -64,7 +74,11 @@ Logs and recordings are not encrypted and contain everything the terminal showed
 - **Edit → Snippets** keeps commands you type often.
 - **Session → Broadcast line…** sends one line to all open remote sessions.
 - **Session → MultiExec — type into all remote sessions** (<kbd>Ctrl+Alt+M</kbd>) sends every key to all of them. A
-  banner shows while it is on.
+  one-line banner with a **Stop** button shows while it is on. Sessions opened later stay out until you include them
+  from their tab menu.
+
+> [!CAUTION]
+> Both reach every open remote session, also in tabs you cannot see. For MultiExec you can exclude a tab in its menu.
 
 ## Use an external terminal instead
 

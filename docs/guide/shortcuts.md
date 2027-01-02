@@ -21,7 +21,7 @@ accepts mouse buttons and wheel gestures too, and lists actions without a key wh
 | <kbd>Ctrl+Shift+O</kbd> | Quick connect |
 | <kbd>Ctrl+Shift+P</kbd> | Connect to a saved host or recent target |
 | <kbd>Ctrl+Shift+H</kbd> | Search hosts |
-| <kbd>Ctrl+Shift+B</kbd> | Show or hide the sidebar |
+| <kbd>Ctrl+Shift+B</kbd> | Show or hide the Hosts / Files panel (also on the toolbar) |
 | <kbd>Ctrl+Shift+M</kbd> | Show or hide the menu bar |
 | <kbd>F11</kbd>, <kbd>Ctrl+Shift+F11</kbd> | Full screen |
 | <kbd>Ctrl+,</kbd>, <kbd>Ctrl+Shift+,</kbd> | Settings |
@@ -31,7 +31,7 @@ accepts mouse buttons and wheel gestures too, and lists actions without a key wh
 
 | Key | Action |
 |---|---|
-| <kbd>Ctrl+Shift+T</kbd> | New tab |
+| <kbd>Ctrl+Shift+T</kbd> | New tab (in a detached window too) |
 | <kbd>Ctrl+Shift+W</kbd>, <kbd>Ctrl+F4</kbd> | Close tab |
 | <kbd>Ctrl+Tab</kbd>, <kbd>Ctrl+PgDown</kbd> | Next tab |
 | <kbd>Ctrl+Shift+Tab</kbd>, <kbd>Ctrl+PgUp</kbd> | Previous tab |
@@ -39,9 +39,11 @@ accepts mouse buttons and wheel gestures too, and lists actions without a key wh
 | <kbd>Alt+9</kbd> | Go to the last tab |
 | <kbd>Ctrl+Alt+S</kbd> | Rename tab |
 | <kbd>Ctrl+Shift+L</kbd> | Detach tab |
+| <kbd>Ctrl+Shift+A</kbd> | In a detached window: attach the tab to the main window |
 | <kbd>Ctrl+Shift+E</kbd>, <kbd>Ctrl+(</kbd> | Split right |
 | <kbd>Ctrl+Shift+D</kbd>, <kbd>Ctrl+)</kbd> | Split down |
 | <kbd>Ctrl+Shift</kbd> + arrow key | Move tab to the next pane |
+| <kbd>Alt+Shift</kbd> + arrow key | Focus the pane in that direction |
 | <kbd>Ctrl+Shift+X</kbd> | Close pane |
 
 ## Terminal
@@ -55,6 +57,10 @@ accepts mouse buttons and wheel gestures too, and lists actions without a key wh
 | <kbd>Ctrl++</kbd>, <kbd>Ctrl+-</kbd>, <kbd>Ctrl+0</kbd> | Zoom in, zoom out, reset |
 | <kbd>Ctrl</kbd> + mouse wheel | Zoom |
 | <kbd>Ctrl+Alt+M</kbd> | MultiExec on or off |
+
+<kbd>Alt</kbd> + letter goes to the program in the terminal, except for the shortcuts you set yourself. While the menu bar
+shows, <kbd>Alt+F</kbd>, <kbd>E</kbd>, <kbd>V</kbd>, <kbd>S</kbd>, <kbd>T</kbd> and <kbd>H</kbd> open its menus instead;
+hide it (<kbd>Ctrl+Shift+M</kbd>) to use them in the shell.
 
 ## Fixed keys
 

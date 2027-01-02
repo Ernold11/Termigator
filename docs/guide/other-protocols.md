@@ -29,9 +29,9 @@ password; Termigator does not save it.
 
 ## Reach a desktop through SSH
 
-If a desktop is only visible from a server you can reach with SSH, choose that server under **SSH gateway** in the
-RDP or VNC entry. Termigator opens a port forward for as long as the session runs. This is also the way to encrypt a
-VNC connection.
+If a desktop is only visible from a server you can reach with SSH, open **Gateway** in the RDP or VNC entry and
+choose that server under **SSH gateway**. Termigator opens a port forward for as long as the session runs. This is
+also the way to encrypt a VNC connection.
 
 ## Telnet
 
@@ -40,7 +40,8 @@ Windows, turn on the Windows feature "Telnet Client" first.
 
 ## Serial
 
-Set the device, speed and line settings in the entry. Termigator uses `picocom`, `tio` or `screen`. On Linux, the names in `/dev/serial/by-id/` stay the same when you plug the
+Set the device, speed and line settings in the entry. Termigator uses `picocom`, `tio` or `screen`. On Linux, the
+names in `/dev/serial/by-id/` stay the same when you plug the
 adapter in again.
 
 Serial connections are not supported on Windows yet.

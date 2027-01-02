@@ -27,10 +27,20 @@ More: [Connections and folders](connections.md).
 1. Open a session to each host.
 2. Choose **Session → Broadcast line…** to send a single line to all of them, or
    **Session → MultiExec — type into all remote sessions** (<kbd>Ctrl+Alt+M</kbd>) to send every key you type.
+   To see them next to each other, select two to four hosts and choose **Connect side by side**.
 3. Turn MultiExec off again as soon as you are done.
 
-> Both reach **every** open remote session, including tabs you cannot see. Close the ones that should not
-> receive the command first.
+> [!CAUTION]
+> Both reach every open remote session, including tabs you cannot see. The exceptions are tabs you excluded from
+> MultiExec and, while it is on, tabs opened later. Close the ones that should not receive the command first.
+
+## Look into a failing container
+
+1. Connect to the Docker or Podman host. Its containers appear under it.
+2. Right-click the container and choose **Show Logs**.
+3. If it is still running, choose **Open Shell** to look inside, and open **Files** to edit its configuration file.
+
+More: [Containers and Proxmox VE](containers.md).
 
 ## Reach a database behind a bastion
 
@@ -61,7 +71,7 @@ More: [Files](files.md).
 ## Bring a local folder and a server in line
 
 1. Connect to the host, open **Files** and go to the remote folder.
-2. Press the synchronize button in the Files toolbar and choose the local folder.
+2. Choose **Synchronize…** (in the **⋮** menu in the Termigator style) and pick the local folder.
 3. Choose a direction: to the server, from the server, or both ways with the newer file winning.
 4. Press **Compare** and read the plan. Nothing has been copied yet.
 5. Press **Synchronize**. Files are never deleted.
@@ -70,9 +80,8 @@ More: [Synchronize folders](files.md#synchronize-folders).
 
 ## Copy between two servers
 
-1. Turn on the Commander under **Settings → Configure Termigator… → Application → Experimental**.
-2. Choose **File → New Commander Tab** and pick a host for each column.
-3. Select files with <kbd>Insert</kbd>, press <kbd>F5</kbd> and confirm the destination.
+1. Choose **File → New Commander Tab** and pick a host for each column.
+2. Select files with <kbd>Insert</kbd>, press <kbd>F5</kbd> and confirm the destination.
 
 The data passes through your computer, so it needs the disk space and the bandwidth. More:
 [Commander](commander.md).

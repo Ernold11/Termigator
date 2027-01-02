@@ -6,8 +6,8 @@ Only the latest release gets security fixes.
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Use GitHub's private vulnerability reporting instead:
-the repository's **Security** tab → **Report a vulnerability**.
+Please **do not open a public issue**.
+[Report a vulnerability privately on GitHub](https://github.com/Ernold11/Termigator/security/advisories/new).
 
 Include the version (`termigator --version`), the platform, what an attacker can do and the steps to
 reproduce. Remove real host names, user names, keys and passwords from anything you send.

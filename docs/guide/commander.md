@@ -13,16 +13,13 @@ transfer queue. If you know Midnight Commander or Total Commander, you know the 
 <figcaption>The left side is active. Two of its files are selected and would be copied to web-01 with F5.</figcaption>
 </figure>
 
-> The Commander is **experimental** and off by default. Check the result of important copies and moves.
+## Open it
 
-## Turn it on
+Click the Commander icon on the toolbar, or choose **Commander…** in the **New** button's menu or
+**New Commander Tab** in **File**. A host's right-click menu has **Open in Commander**.
 
-Click the Commander button on the toolbar, or choose **Commander…** in the **New**
-button's menu or **New Commander Tab (experimental)…** in **File**, and answer **Turn On and Open**.
-
-You can also tick **Commander tabs (two file columns)** under **Settings → Configure Termigator… →
-Application → Experimental**, and turn it off there. Once it is on,
-a host's right-click menu also has **Open in Commander**.
+The Hosts / Files panel starts hidden in a new Commander tab. Click **Side panel** next to
+**Commander** on the main toolbar to show or hide it.
 
 ## Keys
 
@@ -52,7 +49,11 @@ Start typing to jump to a file by name; <kbd>Esc</kbd> ends the search.
 `*.conf`. You can also drag files between the columns, or from your file manager into a host column.
 
 - **Between this computer and a host** the files go over SSH.
-- **Within one host** the copy runs on the host itself.
+- **Within one host** the files stay on the host. One queue entry covers the selection, and you can keep browsing
+  while it runs. The queue counts items as they finish (except on Windows clients). Cancel may leave the last
+  copied item incomplete; a move finishes its current item before stopping. If SSH is configured to ignore
+  standard input, the host cannot receive Cancel. **Files as another user** still uses its own shell instead of
+  the queue.
 - **Between two hosts** the files pass through a private temporary folder on your computer.
 
 Between this computer and a host, or between two hosts, a move deletes an original only after its copy has finished
@@ -60,8 +61,8 @@ without errors and the original is unchanged. A download is
 also compared with the original by file names and sizes; an upload, and the second half of a move between two hosts,
 rely on what `scp` reports. Within one host the move is done there with `mv`.
 
-Termigator refuses to write through a link, and asks before it overwrites something: **Overwrite**, **Skip** or cancel,
-one answer for all the names listed. For a folder that already exists:
+Termigator refuses to write through a link that stands where a copied item goes. Within one host it also checks the folders
+below. It asks before it overwrites something: **Overwrite**, **Skip** or cancel, one answer for all the names listed. For a folder that already exists:
 
 - **Overwrite** merges into it: files with the same name are replaced, the others stay.
 - **Skip** leaves the whole folder out. The exception is a move between two local folders, which still merges and keeps
@@ -69,5 +70,8 @@ one answer for all the names listed. For a folder that already exists:
 
 ## Limits
 
+- Before a folder is uploaded into one that exists, Termigator looks for links inside it on the server. If a file would go
+  through one, nothing is uploaded and the message names the link. A link made during the upload is not noticed.
+- Files whose names are not valid UTF-8 can be renamed and deleted, but not copied or moved to the other side.
 - Synchronize works only between this computer and an SSH host.
 - The [limits of the Files panel](files.md#limits) apply here too.

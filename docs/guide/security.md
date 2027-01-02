@@ -92,6 +92,9 @@ prompt, not the jump host's.
 ## What connects where
 
 - **Your hosts**, when you open a session, a file panel, a tunnel, a connection test or a network tool.
+- **Container lists:** while the Hosts list is visible, Termigator runs `docker`, `podman` or `pvesh` on connected hosts
+  over the existing connection (on Windows, the resource footer's). See [Containers](containers.md).
+- **Availability checks**, only if you turn them on: a TCP connection to the port of listed hosts, without a login.
 - **At startup:** tunnels set to **Start with Termigator**, and restored tabs if you turned on reopening the
   last session.
 - **One login is shared** between terminal and files on Linux and macOS (OpenSSH ControlMaster). The shared
@@ -114,5 +117,6 @@ itself is not Authenticode-signed, so [check your first download](install.md#che
   They are not encrypted.
 - **Clipboard:** by default a program in the terminal, also on a remote host, can set your clipboard
   (OSC 52). Turn it off in the Clipboard settings, or with `launch.allow_clipboard_write: false`.
+  A container's log can never set it.
 - **Agent forwarding** lets the remote host's administrator use your SSH keys while you are connected. Enable
   it only for hosts you trust.

@@ -22,6 +22,7 @@ scripting and repairs.
 
 The two main files are `session.yaml` (connections) and `config.yaml` (everything else).
 
+> [!IMPORTANT]
 > **Quit Termigator before you edit a file by hand**, or it may overwrite your change.
 
 Comments in `config.yaml` survive when the app saves it. `session.yaml` is written anew, so comments there are
@@ -74,6 +75,8 @@ A list of connections:
 | `remote_locale` | sets `LANG` / `LC_ALL` |
 | `use_mosh`, `auto_reconnect`, `files_only` | on / off |
 | `files_switch_command` | experimental: browse files as the user this switches to |
+| `pinned` | kept at the top of the list |
+| `icon` | icon chosen with **Set icon** |
 
 The commented template
 [`session.example.yaml`](https://github.com/Ernold11/Termigator/blob/main/config/session.example.yaml) shows
@@ -91,6 +94,11 @@ window:
   quick_history_limit: 0        # default 20; 0 remembers nothing
   vault_lock_on_sleep: true     # forget the master password before a sleep; default true
   vault_lock_idle_minutes: 15   # and when idle: 5, 15, 30 or 60; default 0, never
+  quick_style: Termigator.Style # interface style; the program's own look
+  theme: termigator             # theme of that style
+  ui_theme: auto                # auto, light or dark
+  accent_color: ""              # "#rrggbb", "desktop", or empty: the theme's
+  session_restore: true         # reopen tabs and splits; default false
 
 launch:
   ssh_keepalive_seconds: 15
@@ -98,6 +106,8 @@ launch:
   confirm_multiline_paste: true
   allow_clipboard_write: false  # default true
   session_log_auto: false
+  host_status_poll: false       # TCP availability checks of listed hosts
+  host_status_interval: 300     # seconds, 60 to 3600
   session_log_template: "~/termigator-logs/{label}/{date}_{time}.log"
 
 credentials:
@@ -119,18 +129,19 @@ snippets:
 
 | Section or key | Holds |
 |---|---|
-| `window` | window size and behaviour, tray, update check, confirmations |
+| `window` | window size and behaviour, look, tray, update check, confirmations |
 | `launch` | terminal, shell (empty: `$SHELL`), editor, clipboard, logging, SSH and client programs (`rdp_client`, `vnc_client`, `serial_client`) |
 | `favorites` | favorite commands |
 | `credentials` | shared logins: `name`, `user`, `password`, `domain` |
-| `environments` | the labels: `id`, `name`, `color` |
+| `environments` | the labels: `id`, `name`, `color`, and optional `ask_close`. A live session with this label asks before closing or reconnecting even when general confirmations are off. Defaults to `true` for the `production` id (case-insensitive) and `false` for other labels. |
 | `group_environments`, `group_order` | labels of folders and the manual folder order |
 | `tunnels`, `snippets` | **Tools → Tunnels…** and **Edit → Snippets** |
 | `shortcuts` | changed keyboard shortcuts |
 | `quick_history` | recent Quick connect targets (passwords are never kept) |
 | `vault` | master password parameters. Do not edit |
 
-The app also keeps state there (such as the last session's tabs) and in other files in the same folder, such
+The app also keeps state there (such as the last session's tabs, recent targets and expanded folders) and in other
+files in the same folder, such
 as `update-check.json`.
 
 ## Passwords in these files

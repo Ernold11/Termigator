@@ -1,21 +1,26 @@
 ---
 title: Resource footer
-description: The row with CPU, memory, disk and network under terminals and file lists.
+description: The row with CPU, memory, disk and network for the active pane.
 ---
 
 # Resource footer
 
-The row under a terminal or file list shows how busy that machine is.
+The main window's status bar shows how busy the active pane's machine is, with the tab's title
+(in Commander, the active side's machine) beside the numbers and in the tooltip. It stays available when the side panel is hidden.
 
 <figure>
-<img src="../images/footer.png" width="770" height="22" alt="Footer with CPU 1%, RAM 41%, disk 41%, and network download and upload rates">
+<img src="../images/footer.png" width="488" height="22" alt="The footer names web-02 and shows its CPU, RAM and disk use and the network download and upload rates">
 <figcaption>CPU, memory, disk, and network down and up. Point at it for sizes in GB.</figcaption>
 </figure>
 
 It refreshes every 5 seconds while it is visible. Above 80% a value turns to the warning colour and its icon becomes a
-triangle; above 90% it turns red. In a narrow panel the graphs disappear first, then the network rates.
+triangle; above 90% it turns red. In a narrow window the graphs disappear first, then the network rates, then the tab title.
 
 ## Where it appears
+
+By default only the active pane's machine is read in the main window. To show a row under each terminal
+or file list instead, choose **In every pane** under **Settings → Configure Termigator… → Appearance → Footer shown:**
+(or set `window.resource_footer_per_pane: true`). Detached windows keep their own footers in either mode.
 
 | Machine | From Linux | From Windows | From macOS |
 |---|---|---|---|
@@ -25,9 +30,11 @@ triangle; above 90% it turns red. In a narrow panel the graphs disappear first, 
 
 The row is hidden whenever there is no data, for example on a host without Linux's `/proc`.
 
+**Footer style** on the same page is **Colorful** or **Quiet (color only on warnings)**.
+
 ## Turn it off
 
-Untick **Settings → Configure Termigator… → Appearance → Resource footer under terminals and file lists**, or set
+Untick **Settings → Configure Termigator… → Appearance → Resource footer (CPU, RAM, disk, network)**, or set
 `resource_footer: false` under `window` in the configuration. Nothing is read then, no extra connection is opened, and
 connections the footer had are closed.
 
@@ -41,3 +48,5 @@ share a connection, so the footer **opens one more per host**. You will see an a
 - If the server refuses the login, it does not try again while sessions to that host stay open.
 - It is not shown if you type the password, key passphrase or 2FA code by hand, or if the shell does not report its
   folder (folder tracking off, or an entry with its own remote command).
+
+The [container list](containers.md) on Windows is read over this connection too.

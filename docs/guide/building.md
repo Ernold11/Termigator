@@ -77,6 +77,22 @@ The DMG appears in `target/macos/`. It is ad-hoc signed and not notarized.
 The [release workflow](https://github.com/Ernold11/Termigator/blob/main/.github/workflows/release.yml) builds all
 packages on GitHub's machines in the same way.
 
+## Tests and coverage
+
+`cargo test --workspace` runs the tests of the logic and starts the real program offscreen for the tests of the
+interface. `scripts/e2e-sshd.sh` starts an OpenSSH server in a container for the end-to-end tests, and
+`scripts/rdp-server.sh` an RDP server for `live_rdp_tab`, which you run by hand on Windows.
+[CONTRIBUTING.md](https://github.com/Ernold11/Termigator/blob/main/CONTRIBUTING.md) lists every check.
+
+| Code | Covered | What counts | Measured on |
+|---|---|---|---|
+| Rust | 93.8% | Lines outside the tests that ran at least once | Linux |
+| Rust | 88.6% | The same; many tests need Unix tools and do not run there | Windows 11 |
+| QML | 92.2% | Functions and signal handlers that ran at least once | Windows 11 |
+
+The badges in the README show the first and the last number. All were measured by hand before 0.13.0, on 1 January 2027, with the
+end-to-end tests included. The C++ code that connects Rust to Qt is not measured.
+
 ## Contribute
 
 [CONTRIBUTING.md](https://github.com/Ernold11/Termigator/blob/main/CONTRIBUTING.md) has the checks to run before a

@@ -25,7 +25,10 @@
 <div class="shell{% if page.url == '/' %} home{% endif %}">
   <nav class="side" aria-label="Pages">{% include nav.html %}</nav>
   <main id="content">
-{{ content }}
+{% assign body = content %}{% assign kinds = "Note,Tip,Important,Warning,Caution" | split: "," %}
+{% comment %} GitHub's alert boxes: "> [!NOTE]" on the first line of a quote. {% endcomment %}
+{% for kind in kinds %}{% assign mark = kind | upcase | prepend: "<p>[!" | append: "]" %}{% capture title %}<p class="alert {{ kind | downcase }}">{{ kind }}</p><p>{% endcapture %}{% assign body = body | replace: mark, title %}{% endfor %}
+{{ body }}
 {% assign prev = nil %}{% assign next = nil %}{% assign seen = false %}
 {% for section in site.data.nav %}{% for p in section.pages %}
 {% if p.url == page.url %}{% assign seen = true %}{% elsif seen and next == nil %}{% assign next = p %}{% elsif seen == false %}{% assign prev = p %}{% endif %}

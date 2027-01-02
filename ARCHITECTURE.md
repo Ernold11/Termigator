@@ -511,9 +511,12 @@ The local file pane lists folders in Rust (`remote::local_list`), like the remot
 
 **Status:** Accepted. One action table in `core::actions` feeds menus, shortcuts, the "Keyboard
 shortcuts" dialog and the uniqueness test. Widget-scoped shortcuts are `Keys.onPressed` in the
-relevant FocusScope; application shortcuts while the terminal has focus go through an override in
-the bridge; zoom and R/Enter/S use `Keys.priority: Keys.BeforeItem`. Key routing is covered by tests
-(Ctrl+L, Ctrl+_, terminal-focus shortcuts).
+relevant FocusScope; application shortcuts win over the focused terminal, except that the terminal
+claims Alt+letter and Alt+digit (`Keys.onShortcutOverride` in `TerminalView.qml`), because
+qqc2-desktop-style gives every button such a key. It runs the action bound to the key itself and leaves
+the letters of a menu bar that shows to the menus.
+Zoom and R/Enter/S use `Keys.priority: Keys.BeforeItem`. Key routing is covered by tests (Ctrl+L,
+Ctrl+_, terminal-focus shortcuts, Alt+letter).
 
 ### ADR-12: Remote names are bytes
 

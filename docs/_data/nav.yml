@@ -10,6 +10,7 @@
     - {title: Terminal, url: /guide/terminal.html}
     - {title: Files, url: /guide/files.html}
     - {title: Commander, url: /guide/commander.html}
+    - {title: Containers and Proxmox VE, url: /guide/containers.html}
     - {title: SSH and tunnels, url: /guide/ssh.html}
     - {title: "RDP, VNC, telnet, serial", url: /guide/other-protocols.html}
     - {title: Passwords and keys, url: /guide/passwords.html}

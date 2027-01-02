@@ -8,19 +8,34 @@ description: What each settings page controls, and the options worth knowing.
 Open the settings with **Settings → Configure Termigator…** or <kbd>Ctrl+,</kbd>.
 
 <figure class="dialog">
-<img src="../images/settings.png" width="600" height="709" alt="The settings window on the Appearance page, with terminal font, colour scheme, opacity, panel side, interface colours and accent">
+<img src="../images/settings.png" width="792" height="905" alt="The settings window on the Appearance page, with terminal font, colour scheme, opacity, panel side, interface colours and accent">
 <figcaption>The Appearance page. Changes that need a restart say so, and Termigator offers to restart for you.</figcaption>
 </figure>
 
 | Page | What it controls |
 |---|---|
-| **Appearance** | Terminal font, colour scheme and transparency; side of the Hosts / Files panel; light or dark interface and accent colour |
+| **Appearance** | Terminal font, colour scheme, transparency and cursor; side of the Hosts / Files panel; interface style, theme, light or dark, accent colour; host list, active pane line, animations and resource footer |
 | **Terminal** | Scrollback, bell, folder tracking for Files, the local shell and the external terminal |
 | **Clipboard** | Copy on select, right-click and middle-click paste, the question before a multi-line paste |
 | **Logging** | Automatic session logs: file name, plain text, timestamps |
-| **Connections** | Timeouts, RDP and VNC programs, the editor for remote files |
-| **Labels** | Names and colours of labels, the frame around the terminal |
-| **Application** | Start-up, tabs, tray, close button, update check, experimental features |
+| **Connections** | Timeouts, host availability checks, RDP and VNC programs, the editor for remote files |
+| **Labels** | Names and colours of labels, **Ask before closing**, the frame around the terminal, the label's name in the host list |
+| **Application** | Start-up, hosts and tabs, tray, close button, update check, locking of saved passwords |
+
+## Themes
+
+**Settings → Configure Termigator… → Appearance → Interface style: Termigator** is the program's own look. New
+installations start with it; an existing one keeps its look and is offered the new one once.
+
+It has twelve themes: Termigator (the default), Neutral, Breeze, Black, Navy, Windows 11, Catppuccin, Rosé Pine, Tokyo
+Night, Kanagawa, Gruvbox and Vesper. The last four are dark only; the others have a light half too. The **accent
+colour** is the theme's own, the desktop's or one you pick. Themes, light or dark and the accent change at once. Another
+interface style needs a restart. The terminal stays dark in every theme, unless you choose a colour scheme for it.
+
+<figure>
+<img src="../images/themes.png" width="1200" height="640" alt="The main window shown in several themes of the Termigator style, dark and light">
+<figcaption>The same window in different themes.</figcaption>
+</figure>
 
 ## Worth knowing
 
@@ -31,13 +46,19 @@ Open the settings with **Settings → Configure Termigator…** or <kbd>Ctrl+,</
 - **Let programs copy to the clipboard** (Clipboard) is on. Programs on a remote host can then set your clipboard, but
   never read it.
 - **Scrollback** (Terminal) can be unlimited. A very chatty session then uses a lot of memory.
-- **Resource footer under terminals and file lists** (Appearance) is on. Off, nothing is measured and no
-  [extra connection](resource-footer.md) is opened.
-- A host can override font, colour scheme and keepalive on the **Session** tab of its entry.
+- **Line over the active pane when the window is split** (Appearance) shows where you type. It is on by default.
+- **Animations** (Appearance) can be turned off. With animations off in KDE or Windows there are none in Termigator either.
+- **Ask before closing** (Labels) is set per label and is on for Production.
+- **Resource footer (CPU, RAM, disk, network)** (Appearance) is on. **Footer shown:** defaults to **Once, for
+  the active pane** in the status bar; choose **In every pane** for a row under each terminal or file list.
+  **Footer style** is **Colorful** or **Quiet**, which colours only warnings. With the footer off, nothing is measured
+  and no [extra connection](resource-footer.md) is opened.
+- An SSH entry can override the font and colour scheme under **Appearance**, and keepalive under **Jump host and network**.
 
 ## Tray and window
 
-With **Show an icon in the system tray (a click shows / hides the window)** turned on, the close button asks whether to hide the window in the
+With **Show an icon in the system tray (a click shows / hides the window)** turned on, the close button asks whether
+to hide the window in the
 tray or exit. Sessions, transfers and tunnels keep running while the window is hidden. <kbd>Ctrl+Shift+Q</kbd> always quits.
 
 To show and hide Termigator with a global key, bind this command in your desktop's shortcut settings (on KDE:

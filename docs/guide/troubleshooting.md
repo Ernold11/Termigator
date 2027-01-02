@@ -50,6 +50,12 @@ SFTP cannot switch users. See [After sudo or su](files.md#after-sudo-or-su).
 
 The server needs GNU `find`. BusyBox, common on routers and in containers, does not have the needed option.
 
+## Containers
+
+### No containers under a host
+
+Choose **Refresh containers** in the host's menu; it says why. See [Containers](containers.md#when-there-is-no-list).
+
 ## Window
 
 ### The menu bar is missing
@@ -75,6 +81,7 @@ Report security problems privately, as described in
 - Mosh entries cannot use a saved password.
 - Packages exist only for x86-64 Linux and Windows, and for Apple Silicon Macs.
 - Linux desktops other than KDE Plasma get less testing.
-- The macOS build, the Commander and browsing files as another user are experimental.
+- The macOS build and browsing files as another user are experimental.
 - Limits of single features are on their pages: [Files](files.md#limits), [Commander](commander.md#limits),
+  [Containers](containers.md),
   [Windows and macOS](windows-macos.md).

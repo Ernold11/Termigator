@@ -1,9 +1,9 @@
 title: Termigator
-description: Manage SSH, RDP, VNC, telnet and serial connections with a built-in terminal and file transfers. For Linux, Windows 11 and macOS (experimental).
+description: Free, open-source alternative to MobaXterm for Linux, Windows 11 and, experimentally, macOS. SSH, RDP, VNC, telnet and serial with a terminal, files and containers.
 url: https://ernold11.github.io
 baseurl: /Termigator
 repository: Ernold11/Termigator
-version: 0.12.2
+version: 0.13.0
 theme: null
 markdown: kramdown
 plugins:

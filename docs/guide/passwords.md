@@ -5,6 +5,7 @@ description: Set a master password, share logins between entries, and decide bet
 
 # Passwords and keys
 
+> [!WARNING]
 > **Saved passwords are plain text until you set a master password.** Termigator asks before it saves the first one.
 
 SSH keys are the better choice wherever the server accepts them. [SSH and tunnels](ssh.md#keys) shows how to create
@@ -28,7 +29,7 @@ You can set a master password at any time later. Passwords you saved before this
 2. Press **Set master password…** and type it twice.
 
 <figure class="dialog">
-<img src="../images/master-password.png" width="480" height="220" alt="The master password window says that saved passwords are stored in plain text because no master password is set">
+<img src="../images/master-password.png" width="562" height="237" alt="The master password window says that saved passwords are stored in plain text because no master password is set">
 <figcaption>Without a master password the window warns that saved passwords are not encrypted.</figcaption>
 </figure>
 

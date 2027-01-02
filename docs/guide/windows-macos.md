@@ -13,6 +13,7 @@ Termigator is developed on Linux. This page lists what is different elsewhere.
 | Files share the terminal's login | Yes | No, a separate login | Yes |
 | Notice after `sudo su` in Files | Yes | No | Yes |
 | Saved passwords for files and tunnels | Needs `sshpass` | Built in | Built in |
+| [Container list](containers.md) | Terminal's connection | Footer's connection | Terminal's connection |
 | Serial connections | Yes | Not yet | Yes |
 | Port scan in the network tools | Yes | No | Yes |
 | Installs its own updates | No | Yes | No |

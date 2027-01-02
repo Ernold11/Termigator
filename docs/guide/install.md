@@ -19,6 +19,11 @@ Every [release on GitHub](https://github.com/Ernold11/Termigator/releases) carri
 
 There are no packages for 32-bit or ARM Linux, ARM Windows or Intel Macs.
 
+> [!IMPORTANT]
+> The AUR package [`termigator-bin`](https://aur.archlinux.org/packages/termigator-bin) is a community package. It is
+> **not** prepared, maintained or checked by the author of Termigator. Read its `PKGBUILD` before you install it, and
+> report problems with it to its AUR maintainer.
+
 ## Check the download
 
 Download `SHA256SUMS` from the same release into the same folder, then run:
@@ -27,7 +32,7 @@ Download `SHA256SUMS` from the same release into the same folder, then run:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-On Windows, compare the output of `Get-FileHash .\termigator-0.12.2-setup.exe` in PowerShell with the line in
+On Windows, compare the output of `Get-FileHash .\termigator-0.13.0-setup.exe` in PowerShell with the line in
 `SHA256SUMS` (use the name of the file you downloaded).
 
 From version 0.12.2 you can also check that a file was built by this repository's release workflow and not
@@ -35,8 +40,11 @@ replaced later. This needs the [GitHub CLI](https://cli.github.com/), signed in;
 example:
 
 ```bash
-gh attestation verify termigator-0.12.2-setup.exe --repo Ernold11/Termigator
+gh attestation verify termigator-0.13.0-setup.exe --repo Ernold11/Termigator
 ```
+
+Starting with 0.13.0, you can also download `termigator.intoto.jsonl` from the same
+release and pass `--bundle termigator.intoto.jsonl` to verify using the downloaded bundle.
 
 ## Linux
 
@@ -91,8 +99,9 @@ everything in this list.
 
 Run `termigator-<version>-setup.exe`. It installs for your account without administrator rights, or for all users.
 
-The installer is not signed with a Microsoft-trusted certificate, so SmartScreen warns before the first start.
-Check the file against `SHA256SUMS`, then choose **More info** and **Run anyway**.
+> [!NOTE]
+> The installer is not signed with a Microsoft-trusted certificate, so SmartScreen warns before the first start.
+> Check the file against `SHA256SUMS`, then choose **More info** and **Run anyway**.
 
 SSH uses the OpenSSH client of Windows. VNC needs a viewer such as TigerVNC, and
 telnet the Windows feature "Telnet Client". Serial connections are not supported on Windows yet.
@@ -101,8 +110,10 @@ Some features differ from Linux: see [Windows and macOS](windows-macos.md).
 ## macOS (experimental)
 
 The DMG is built and started on GitHub's build machines, and one user has reported that it works on their Mac.
-One report does not cover much, so [tell us how it goes](https://github.com/Ernold11/Termigator/issues). It is not
-notarized, so the first time right-click the app and choose **Open**.
+One report does not cover much, so [tell us how it goes](https://github.com/Ernold11/Termigator/issues).
+
+> [!NOTE]
+> The app is not notarized, so the first time right-click it and choose **Open**.
 
 RDP and VNC need clients from [Homebrew](https://brew.sh):
 
