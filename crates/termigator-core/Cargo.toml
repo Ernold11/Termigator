@@ -20,7 +20,7 @@ libyaml-safer = "0.3.0"
 minisign-verify = "0.3"
 percent-encoding = "2"
 portable-pty = "0.9"
-quick-xml = "0.42"
+quick-xml = "0.43"
 regex = "1"
 # Keeps the vault key out of swap (mlock / VirtualLock) behind a safe API.
 region = "4"
