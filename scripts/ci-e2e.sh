@@ -29,8 +29,12 @@ case "${1:-test}" in
         ;;
     inside)
         setup
+        # /src is read-only, and the build writes crates/termigator/.qmlls.ini beside the code.
+        mkdir /work
+        tar -C /src --exclude=./target -cf - . | tar -C /work -xf -
         # From /: in a mounted worktree git stops at its .git file.
-        (cd / && git config --global --add safe.directory /src)
+        (cd / && git config --global --add safe.directory /work)
+        cd /work
         export PATH=$HOME/.cargo/bin:$PATH
         export GHOSTTY_RELEASE_DIR="$HOME/.cache/ghostty-vt-release" QT_QPA_PLATFORM=offscreen
         export CARGO_TARGET_DIR=/tmp/termigator-target CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
