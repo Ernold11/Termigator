@@ -433,6 +433,9 @@ Item {
                 const header = find("listHeader0", panel).parent;
                 const owner = find("listHeader4", panel);
                 const atFrame = () => Math.abs(owner.x + owner.width - header.width) < 0.5;
+                // Laid out with the next frame, later on a busy machine.
+                if (!atFrame())
+                    return false;
                 expect(l.nameWidth + l.fixedWidth() === l.columnsRoom && l.rowWidth === l.viewWidth, "not fitted: " + l.nameWidth + " + " + l.fixedWidth() + " / " + l.columnsRoom);
                 expect(atFrame(), "owner ends at " + (owner.x + owner.width) + ", header " + header.width);
                 const drag = (name, dx) => {
